@@ -48,7 +48,7 @@ function flashFeedback(button: HTMLElement, label?: string) {
   button.dataset.copyTimer = String(timer);
 }
 
-export function setupStoryShare(reader: HTMLElement) {
+export function setupStoryShare(reader: HTMLElement, signal: AbortSignal) {
   const copy: StoryShareCopy = JSON.parse(reader.dataset.shareCopy!);
   const find = <T extends HTMLElement>(selector: string) => reader.querySelector<T>(selector)!;
   const maybe = <T extends HTMLElement>(selector: string) => reader.querySelector<T>(selector);
@@ -394,8 +394,8 @@ export function setupStoryShare(reader: HTMLElement) {
     window.clearTimeout(popTimer);
     popTimer = window.setTimeout(syncTextSelection, 90);
   };
-  document.addEventListener("selectionchange", scheduleSelectionSync);
-  window.addEventListener("scroll", hidePopover, { passive: true });
+  document.addEventListener("selectionchange", scheduleSelectionSync, { signal });
+  window.addEventListener("scroll", hidePopover, { passive: true, signal });
   popover?.addEventListener("mousedown", event => event.preventDefault());
 
   popCard?.addEventListener("click", () => {
@@ -425,7 +425,7 @@ export function setupStoryShare(reader: HTMLElement) {
 
   document.addEventListener("keydown", event => {
     if (event.key === "Escape" && active && !dialog.open && !event.defaultPrevented) cancel();
-  });
+  }, { signal });
 
   generate.addEventListener("click", () => renderCard(true));
 
@@ -485,8 +485,11 @@ export function setupStoryShare(reader: HTMLElement) {
     }
   });
 
-  window.addEventListener("pagehide", () => {
+  const dispose = () => {
     generation++;
+    clearTimeout(popTimer);
     releaseImage();
-  });
+  };
+  window.addEventListener("pagehide", dispose, { signal });
+  signal.addEventListener("abort", dispose, { once: true });
 }

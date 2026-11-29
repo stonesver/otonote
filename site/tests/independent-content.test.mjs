@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {checkedJson,validatePointer,snapshot,artifact,pageContext,otherEditionArtifact,editionArtifact} from '../src/runtime/content.mjs';
+import {checkedJson,validatePointer,snapshot,artifact,artifactGlob,pageContext,otherEditionArtifact,editionArtifact} from '../src/runtime/content.mjs';
 
 test('an unavailable pinned counterpart stays unavailable without reading a moving pointer',async()=>{
   const key=Symbol.for('ournotes.content.snapshot.v1');
@@ -97,4 +97,31 @@ test('sealed snapshots without upgrade tables use their own version-bound band-i
     assert.equal((await editionArtifact('jp','supplemental/formal-scoring-rules.json')).tables.BandItemLevel[0]._level,20);
     assert.equal((await state.documents.get(root+'rules.json')).tables.BandItemLevel,undefined);
   } finally {if(previous)globalThis[key]=previous;else delete globalThis[key];globalThis.location=location;}
+});
+
+test('one reader can switch between episodes using only their pinned text records', async () => {
+  const stateKey = Symbol.for('ournotes.content.snapshot.v1');
+  const original = globalThis[stateKey], originalFetch = globalThis.fetch, originalLocation = globalThis.location;
+  const root = '/content/releases/' + 'a'.repeat(24) + '/';
+  const episodes = ['first', 'second', 'unread'];
+  const files = Object.fromEntries(episodes.map(id => ['projection/story-text/' + id + '.json', {
+    path: id + '.json', sha256: createHash('sha256').update(JSON.stringify({ id })).digest('hex')
+  }]));
+  const reads = [];
+  globalThis[stateKey] = { documents: new Map(), promise: Promise.resolve({ root, locales: { en: { files } } }) };
+  globalThis.location = { pathname: '/jp/en/stories/episodes/first/' };
+  globalThis.fetch = async url => {
+    reads.push(url);
+    return Response.json({ id: url.slice(root.length, -5) });
+  };
+  try {
+    const loaders = await artifactGlob('@projection-data/story-text/*.json', { eager: false, import: 'default' });
+    assert.deepEqual(reads, []);
+    for (const id of ['first', 'second', 'first']) assert.deepEqual(await loaders['@projection-data/story-text/' + id + '.json'](), { id });
+    assert.deepEqual(reads, [root + 'first.json', root + 'second.json']);
+  } finally {
+    if (original) globalThis[stateKey] = original; else delete globalThis[stateKey];
+    globalThis.fetch = originalFetch;
+    globalThis.location = originalLocation;
+  }
 });

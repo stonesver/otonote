@@ -65,7 +65,8 @@ export async function compilePairingModels(rules, input, { signal, yieldControl,
     slots[index] = { memberCardId: member, supportCardId: support };
     return calculator.calculateSlotUpperBound({ ...input.draft, slots }, index);
   };
-  const cacheKey = pairCacheKey == null ? null : JSON.stringify([pairCacheKey, leaderIds]);
+  // The event worker persists candidate formations and skips this model namespace.
+  const cacheKey = pairCacheKey == null ? null : "power:" + JSON.stringify([pairCacheKey, leaderIds]);
   const cached=cacheKey==null?null:pairCache?.get(cacheKey);
   if(cached){
     const musicBonuses=new Map();

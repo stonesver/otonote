@@ -21,9 +21,12 @@ function chartPartitions(rules,candidates,count){
 
 export function createEventYieldParallel({rules,eventId,input,onMessage,createWorker=()=>new Worker(new URL('./event-yield-task-worker.mjs',import.meta.url),{type:'module'}),size=eventYieldParallelism(input)}){
  if(size<2)return {close(){}};
+ // Keep the same chart partitions and seed order when fewer jobs run at once.
+ // Each active task owns a full scoring heap, including native replay buffers.
+ const workerLimit=Math.min(2,size);
  let active;
  async function phase(tasks,progress,completed=()=>{}){
-  const pool=createCalculationWorkerPool({size:Math.min(size,tasks.length),createWorker});active=pool;
+  const pool=createCalculationWorkerPool({size:Math.min(workerLimit,tasks.length),createWorker,reuseWorkers:false});active=pool;
   try{return await Promise.all(tasks.map((task,index)=>pool.run({rules,eventId,...task},p=>progress(index,p)).then(result=>{completed(index,result);return result;})));}
   finally{pool.close();if(active===pool)active=null;}
  }
@@ -31,13 +34,13 @@ export function createEventYieldParallel({rules,eventId,input,onMessage,createWo
   close:()=>active?.close(),
   runWitnessJobs:async({candidates,input:stage,challengeRows,done,total})=>{
    const jobs=chartPartitions(rules,candidates,size).map(partition=>({kind:'witness',input:stage,...partition,challengeRows}));
-   const outputs=await phase(jobs,(_index,p)=>onMessage({type:'progress',done,total,stage:'准备逐曲收益起点',detail:p,parallelism:Math.min(size,jobs.length)}));
+   const outputs=await phase(jobs,(_index,p)=>onMessage({type:'progress',done,total,stage:'准备逐曲收益起点',detail:p,parallelism:Math.min(workerLimit,jobs.length)}));
    return outputs.flatMap(output=>output.records);
   },
   runChallengeJobs:async({candidates,input:stage,goals,total})=>{
    let done=0;
    const jobs=candidates.map(candidate=>({kind:'challenge',candidate,input:stage}));
-   const parallelism=Math.min(size,jobs.length);
+   const parallelism=Math.min(workerLimit,jobs.length);
    const outputs=await phase(jobs,(index,p)=>onMessage({type:'progress',done,total,title:candidates[index].title,stage:p.stage??p.phase,detail:p,parallelism}),()=>{done++;onMessage({type:'progress',done,total,title:'后续挑战',stage:'完成一张挑战谱面',parallelism});});
    // Validate the complete ordered task domain before publishing any result.
    if(outputs.length!==candidates.length||outputs.some((o,i)=>o.candidateId!==candidates[i].id||o.records?.length!==goals.length||o.records.some((r,j)=>r.goal!==goals[j])))throw Error('Incomplete parallel challenge results');
@@ -56,7 +59,7 @@ export function createEventYieldParallel({rules,eventId,input,onMessage,createWo
    };
    const report=(index,p)=>{
     const goal=tasks[index].goal;progress.set(index,{...progress.get(index),...p});latestByGoal.set(goal,p);if(p.bestCandidate)onCandidate(goal,p.bestCandidate);
-    onMessage({type:'progress',done,total,goal,stage:p.stage??p.phase,detail:p,parallelism:Math.min(size,tasks.length),parallelGoals:goals.map(combinedProgress)});
+    onMessage({type:'progress',done,total,goal,stage:p.stage??p.phase,detail:p,parallelism:Math.min(workerLimit,tasks.length),parallelGoals:goals.map(combinedProgress)});
    };
    const proofs=await phase(tasks,
     report,(index,proof)=>report(index,{phase:'event-group-proof',groups:proof.stats?.groups,groupsCompleted:proof.stats?.groupsCompleted,visited:proof.stats?.visited}));

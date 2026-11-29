@@ -13,7 +13,7 @@ test('completed individual comparisons describe every song rather than provision
   globalProofs:{badges:{bestProven:true},eventPoints:{bestProven:true}}});
  assert.equal(summary.individual,true);
  assert.match(summary.status,/逐曲证明 97 \/ 97/);
- assert.match(summary.status,/全部方案可分页查看/);
+ assert.match(summary.status,/可选曲查看全部方案/);
  assert.doesNotMatch(summary.status,/备选供参考/);
 });
 test('global proof status distinguishes covered charts, alternatives and expected-score ties',()=>{

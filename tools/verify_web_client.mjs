@@ -30,9 +30,6 @@ const rules=ruleRecord ? JSON.parse(await readFile(join(snapshotRoot,ruleRecord.
 const toolsExpected=scoringRulesAvailable(rules,manifest.contentReleaseId);
 globalThis[Symbol.for('ournotes.content-root.v1')]=manifest.root;
 const story=Object.keys(manifest.locales[locale].files).find(n=>n.startsWith('projection/story-text/'))?.split('/').at(-1).replace('.json','');
-// ESM modules are cached within a document. Start with the episode so its
-// lazy text import sees the same URL it would see in a fresh browser document.
-app.routes.sort((a,b)=>Number(b.pattern==='stories/episodes/[id]')-Number(a.pattern==='stories/episodes/[id]'));
 const results=[];
 for(const route of app.routes) {
   try {
@@ -46,6 +43,15 @@ for(const route of app.routes) {
     globalThis.location=new URL(`http://preview.invalid/${region}/${locale}/${path}/`);
     const html=await renderToString(renderContext(location,entry.params,app),page.default,entry.props??{},{},true);
     if(!(html instanceof Response) && !(route.pattern.startsWith('database/details/') ? html.includes('data-db-detail') : html.includes('<main'))) throw Error('Missing page content');
+    if (route.pattern === 'stories/episodes/[id]') {
+      const nextEntry = paths.find(item => item.params.id !== entry.params.id);
+      if (nextEntry) {
+        const nextUrl = new URL('../' + nextEntry.params.id + '/', location);
+        const next = await renderToString(renderContext(nextUrl, nextEntry.params, app), page.default, nextEntry.props ?? {}, {}, true);
+        if (!next.includes(`data-story-id="${nextEntry.params.id}"`) || !next.includes('data-story-line'))
+          throw Error('Episode switch did not render the requested transcript');
+      }
+    }
     const calculatorMarkers={'tools/deck-builder/index':'data-team-draft-data','tools/optimizer/index':'data-team-draft-data',
       'tools/song-calculator/index':'data-scoring-research-data'};
     const marker=calculatorMarkers[route.pattern] ?? calculatorMarkers[route.pattern+'/index'];

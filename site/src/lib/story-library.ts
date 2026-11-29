@@ -55,12 +55,13 @@ storyLibrary.entries.sort((a, b) => categoryOrder[a.category] - categoryOrder[b.
 export const storyEntries = new Map(storyLibrary.entries.map((entry) => [entry.id, entry]));
 export const storyCharacters = new Map(storyLibrary.characters.map((entry) => [entry.id, entry.name]));
 export const storyBands = new Map(storyLibrary.bands.map((entry) => [entry.id, entry.name]));
-const storyDocuments = import.meta.glob<{ id: string; sourceReleaseId: string; locale: string; lines: TextStoryLine[] }>(
-  "@projection-data/story-text/*.json", { eager: true, import: "default" });
-export function readTextStory(id: string): TextStoryLine[] {
+type StoryDocument = { id: string; sourceReleaseId: string; locale: string; lines: TextStoryLine[] };
+const storyDocuments = import.meta.glob<StoryDocument>("@projection-data/story-text/*.json", { eager: false, import: "default" });
+const storyLoaders = new Map(Object.entries(storyDocuments).map(([path, load]) => [path.split("/").at(-1)!, load]));
+export async function readTextStory(id: string): Promise<TextStoryLine[]> {
   if (!storyEntries.has(id)) throw new Error("Unknown story");
-  const document = Object.values(storyDocuments).find(document => document.id === id);
-  if (!document || document.sourceReleaseId !== storyLibrary.sourceReleaseId
+  const document = await storyLoaders.get(id + ".json")?.();
+  if (!document || document.id !== id || document.sourceReleaseId !== storyLibrary.sourceReleaseId
       || document.locale !== storyLibrary.locale || !Array.isArray(document.lines) || !document.lines.length) {
     throw new Error("Story document does not match this release and locale");
   }

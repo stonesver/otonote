@@ -73,6 +73,17 @@ export async function artifactGlob(pattern, options = {}) {
   }
   let values;
   if (pattern === '@projection-data/story-text/*.json') {
+    if (options.eager === false) {
+      const loaders = {};
+      for (const [name, record] of Object.entries(records.files)) {
+        if (!name.startsWith('projection/story-text/') || !name.endsWith('.json')) continue;
+        loaders[prefix + name.slice('projection/'.length)] = async () => {
+          const value = await readRecord(record);
+          return options.import === 'default' ? value : {default:value};
+        };
+      }
+      return loaders;
+    }
     const id = pageContext().route.match(/^\/stories\/episodes\/([^/]+)\/?$/)?.[1];
     if (!id) return {};
     const name = 'projection/story-text/' + id + '.json';

@@ -26,7 +26,7 @@ export function eventYieldCompletionText(data){
  const individual=complete&&data.allProven===true;
  const covered=individual?`已逐曲证明 ${data.fullyOptimizedCharts} / ${data.available} 张谱面的最优收益`:data.prunedCharts?`已证明 ${data.fullyOptimizedCharts} 张谱面的单曲第一名，按全局上界覆盖 ${data.prunedCharts} 张谱面`:`已比较 ${data.done} / ${data.available} 张谱面`;
  const ties=proofs.every(p=>p.scoreTieOptimality==='proven');
- const evidence=proven?`${individual?'所选歌曲的逐曲收益均已证明，全部方案可分页查看':'所选条件的收益第一名已证明；备选供参考'}${ties?'，同收益的期望分排序已证明':'；已继续比较同收益队伍的稳定性，分数排序未证明全局最优'}`:'当前结果尚未证明所选条件下的第一名';
+ const evidence=proven?`${individual?'所选歌曲的逐曲收益均已证明，可选曲查看全部方案':'所选条件的收益第一名已证明；备选供参考'}${ties?'，同收益的期望分排序已证明':'；已继续比较同收益队伍的稳定性，分数排序未证明全局最优'}`:'当前结果尚未证明所选条件下的第一名';
  const continuation=proofs.some(p=>p.scope==='all_selected_charts_given_challenge_rows')?'；后续挑战以本次已计算方案为范围':'';
  return {complete,proven,individual,label:complete?'活动收益比较完成':'活动收益推荐完成',detail:covered,
    status:`${covered}。${evidence}${continuation}。共找到 ${data.rows.length} 个队伍＋歌曲方案${data.cacheHits?`，复用 ${data.cacheHits} 次估分`:''}。${data.failures.length?'有计算失败，结果不完整。':complete?'':'可重新开始完整比较，已保存的估分缓存可复用。'}`};
@@ -53,13 +53,12 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
  const root=tool.q('yield-optimizer'),q=s=>tool.querySelector(`[data-yield-${s}]`);
  const feedback=createCalculationProgress(q('status'),'yield');
  q('continue').textContent='重新开始完整比较';
- let worker=null,key='',result=null,renderKey='',displayGoal='badges',page=0,selectedPlan=null;
+ let worker=null,key='',result=null,displayGoal='badges',selectedPlan=null;
  let displayFilters=emptyEventResultFilters(),filtersOpen=false;
- const bandIcons=new Map();
+ const bandIcons=new Map(),planChoices=new Map();
  let mainScope,challengeScope,runScopes=null;
- let articleCache=new Map(),viewCache=new Map(),challengePlannerKey='',challengePlanners=[];
+ let mountedPlan=null,viewCache=new Map(),challengePlannerKey='',challengePlanners=[];
  const referenceCache=new Map(),syncReferences=()=>syncEventMistakeReferences(q('results'),!worker||Boolean(selectedPlan));
- const resultKey=data=>JSON.stringify([data.rows,data.challengeRows,data.failures]);
  const updates=createCalculationLiveUpdates({hasResults:()=>Boolean(result?.rows.length),
    onResult:data=>{result={...data,calculationScopes:runScopes};render();},onProgress:data=>{
      const progress=eventYieldProgressText(data);feedback.update({label:data.label??progress.stage,completed:data.done,total:data.total,detail:`${data.title??'所有候选歌曲'} · ${progress.detail}`});
@@ -78,7 +77,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
  function sync(){
    if(tool.q('mode').value==='challenge'&&q('goal').value==='grade')q('goal').value='badges';
    const c=context();mainScope?.refresh();challengeScope?.refresh();const next=JSON.stringify([c,mainScope?.snapshot?.fingerprint,challengeScope?.snapshot?.fingerprint]);
-   if(next!==key){stop();feedback.reset();key=next;result=null;articleCache.clear();viewCache.clear();referenceCache.clear();challengePlannerKey='';challengePlanners=[];selectedPlan=null;renderKey='';q('continue').hidden=true;q('results').replaceChildren();q('status').textContent='条件改变后需重新计算；原有卡组不会自动被替换。';}
+   if(next!==key){stop();feedback.reset();key=next;result=null;mountedPlan=null;planChoices.clear();viewCache.clear();referenceCache.clear();challengePlannerKey='';challengePlanners=[];selectedPlan=null;q('continue').hidden=true;q('results').replaceChildren();q('status').textContent='条件改变后需重新计算；原有卡组不会自动被替换。';}
    scopeControls?.refresh?.();
    const unsupported=c.mode==='gekisou',needsSong=c.mode==='challenge'&&c.songs==='selected'&&!c.draft.selectedSongId;q('run').disabled=!!worker||unsupported||needsSong;tool.q('suggest').disabled=!!worker||unsupported||needsSong;q('run').title=needsSong?'先点选本期活动曲与难度':'';
    q('challenge-settings').hidden=c.mode!=='ordinary'||!c.includeChallenge;
@@ -93,9 +92,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
  }
  function render(){
    scopeControls?.refresh?.();
-   const next=JSON.stringify([displayFilters,displayGoal,page,Boolean(worker),resultKey(result)]);
-   if(next===renderKey)return;renderKey=next;
-   const view=[],nextArticles=new Map(),focusedPlan=document.activeElement?.dataset?.yieldPlanKey,focusedFilter=document.activeElement?.dataset?.yieldResultFilter;
+   const view=[],focusedPlan=document.activeElement?.dataset?.yieldPlanKey,focusedFilter=document.activeElement?.dataset?.yieldResultFilter;
    const scopeNotes=[];
    if(q('rewards')?.checked&&tool.q('pool').value!=='reference')scopeNotes.push(`本期兑换 / pt 奖励卡已纳入候选，并不保证入选队伍。${eventRewardGrowthNote(q('reward-growth').value)}按获取后队伍比较，未扣兑换成本。`);
    if(tool.q('pool').value==='reference')scopeNotes.push('当前阶段使用全卡库满养成参考；账号加成沿用页面设置，不代表实际持有。');
@@ -116,11 +113,11 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
      challengePlannerKey=challengeSignature;
    }
    const ordered=orderEventYieldRows(filterEventYieldRows(eligible,displayFilters,{tracks:tool.data.tracks,goal:target}),target),{reference,gap}=eventYieldGaps(eligible,target);
-   const changeFilters=filters=>{displayFilters=filters;page=0;selectedPlan=null;render();};
+   const changeFilters=filters=>{displayFilters=filters;selectedPlan=null;render();};
    const alternatives=el('details',null,'event-alternatives'),comparisonHeading=el('summary');comparisonHeading.append(el('span',`比较方案 · ${ordered.length} 套`),boundary);alternatives.append(comparisonHeading);alternatives.open=ordered.length>1||Boolean(filtering);
    view.push(alternatives);
    const toolbar=el('div',null,'task-event-plan-sort');
-   if(q('goal').value==='both'){const goals=el('div',null,'task-event-result-tabs task-event-goal-tabs');goals.setAttribute('role','group');goals.setAttribute('aria-label','收益优先候选');for(const [goal,name] of [['badges','道具优先'],['eventPoints','pt 优先']]){const button=el('button',name);button.type='button';button.setAttribute('aria-pressed',String(target===goal));button.addEventListener('click',()=>{displayGoal=goal;page=0;selectedPlan=null;render();});goals.append(button);}toolbar.append(goals);}
+   if(q('goal').value==='both'){const goals=el('div',null,'task-event-result-tabs task-event-goal-tabs');goals.setAttribute('role','group');goals.setAttribute('aria-label','收益优先候选');for(const [goal,name] of [['badges','道具优先'],['eventPoints','pt 优先']]){const button=el('button',name);button.type='button';button.setAttribute('aria-pressed',String(target===goal));button.addEventListener('click',()=>{displayGoal=goal;selectedPlan=null;render();});goals.append(button);}toolbar.append(goals);}
    const controls=eventResultFilterControls({rows:eligible,tracks:tool.data.tracks,filters:displayFilters,open:filtersOpen,onOpen:open=>{filtersOpen=open;if(open)mountEventBandIcons(q('results'),bandIcons);},onChange:changeFilters});
    const count=el('small');toolbar.append(controls.trigger,count);
    if(scopeNotes.length){
@@ -157,15 +154,35 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
    count.hidden=!filtering;count.textContent=filtering?`${ordered.length} / ${eligible.length}`:'';
    if(!ordered.length){const empty=el('div',null,'event-results-empty'),clear=el('button','清除筛选','ui-btn-soft');clear.type='button';clear.addEventListener('click',()=>changeFilters(emptyEventResultFilters()));empty.append(el('p','没有符合筛选条件的方案。'),clear);alternatives.append(empty);}
    const shortDiff={easy:'EZ',normal:'NM',hard:'HD',expert:'EX'};
-   const visible=ordered,selected=visible.find(r=>r.id===selectedPlan?.id&&r.song.id===selectedPlan?.song)??visible.find(r=>r.song.id===selectedPlan?.song)??visible[0];
-   for(const row of visible){
-     const signature=JSON.stringify([{...row,search:undefined},challengeSignature]),cached=articleCache.get(row.id+'|'+row.song.id),reuse=cached?.signature===signature;
-     const article=reuse?cached.article:el('article',null,'challenge-opt-result task-event-plan-result');article.hidden=row!==selected;
-     if(!reuse)article.className+=' task-event-plan-enter';
-     nextArticles.set(row.id+'|'+row.song.id,{signature,article});
-     const differenceLabel=gap(row);
-     const tab=el('button',null,'task-event-plan-choice'),title=el('span',row.song.title,'task-event-choice-title'),meta=el('span',null,'task-event-choice-meta');const diffTag=el('small',shortDiff[row.song.difficulty]??row.song.difficulty.toUpperCase(),'task-event-chart-label');if(row.song.difficulty)diffTag.dataset.difficulty=row.song.difficulty;meta.append(diffTag,el('small',row.song.seconds==null?'—':`${fmt(row.song.seconds)}s`));tab.append(title,meta);tab.dataset.yieldPlanKey=row.id+'|'+row.song.id;tab.title=row.song.title+' · '+row.song.difficulty.toUpperCase();tab.type='button';tab.setAttribute('aria-pressed',String(row===selected));tab.addEventListener('click',()=>{selectedPlan={id:row.id,song:row.song.id};for(const n of q('results').querySelectorAll('.task-event-plan-result'))n.hidden=n!==article;for(const b of tabs.children)b.setAttribute('aria-pressed',String(b===tab));syncReferences();article.scrollIntoView({block:'start',behavior:'instant'});});tabs.append(tab);
+   const selected=ordered.find(row=>row.id===selectedPlan?.id&&row.song.id===selectedPlan?.song)
+     ??ordered.find(row=>row.song.id===selectedPlan?.song)??ordered[0];
+   for(const row of ordered){
+     const differenceLabel=gap(row),plan={id:row.id,song:row.song.id};
+     const tab=el('button',null,'task-event-plan-choice'),title=el('span',row.song.title,'task-event-choice-title');
+     const meta=el('span',null,'task-event-choice-meta'),difficulty=shortDiff[row.song.difficulty]??row.song.difficulty.toUpperCase();
+     const diffTag=el('small',difficulty,'task-event-chart-label');
+     if(row.song.difficulty)diffTag.dataset.difficulty=row.song.difficulty;
+     meta.append(diffTag,el('small',row.song.seconds==null?'—':`${fmt(row.song.seconds)}s`));
+     tab.append(title,meta);tab.dataset.yieldPlanKey=plan.id+'|'+plan.song;
+     tab.title=row.song.title+' · '+row.song.difficulty.toUpperCase();tab.type='button';
+     tab.setAttribute('aria-pressed',String(row===selected));
+     tab.addEventListener('click',()=>{
+       selectedPlan=plan;render();
+       mountedPlan?.article.scrollIntoView({block:'start',behavior:'instant'});
+     });
+     tabs.append(tab);
      const gapRow=el('span',null,'task-event-choice-gap');for(const [key,label] of [['badges','道具'],['eventPoints','pt']]){const value=differenceLabel[key],cell=el('span');cell.dataset.gap=value===0?'equal':value>0?'less':'more';cell.append(el('small',label),el('b',value===0?'持平':`${value>0?'−':'+'}${fmt(Math.abs(value))}`));gapRow.append(cell);}tab.append(gapRow);
+   }
+   if(!selected)mountedPlan=null;
+   else {
+     const row=selected,planKey=row.id+'|'+row.song.id;
+     const cached=mountedPlan?.key===planKey?mountedPlan:null;
+     const signature=JSON.stringify({...row,search:undefined});
+     const reuse=cached?.signature===signature&&cached.challengeSignature===challengeSignature;
+     const article=reuse?cached.article:el('article',null,'challenge-opt-result task-event-plan-result');
+     article.hidden=false;
+     if(!reuse)article.className+=' task-event-plan-enter';
+     mountedPlan={key:planKey,article,signature,challengeSignature};
      if(reuse){for(const [index,node] of article.querySelectorAll('.task-event-yield-gap').entries()){const value=gap(row)[['badges','eventPoints'][index]];const text=`比收益第一${gapText(value)}`;if(node.textContent!==text)node.textContent=text;node.hidden=value===0;}}
      if(!reuse){
      const differences=gap(row),metrics=el('div',null,'task-event-total-grid');for(const [key,label] of [['badges','道具总收益'],['eventPoints','活动 pt 总收益']]){const cell=el('div');cell.append(el('small',`${row.continuation?'默认推荐 · ':''}${label}`),el('strong',fmt(row.total[key])),el('small',`比收益第一${gapText(differences[key])}`,'task-event-yield-gap'));cell.children[2].hidden=differences[key]===0;metrics.append(cell);}article.append(metrics);
@@ -194,9 +211,11 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
          section.append(switcherBar);
        }
        section.append(stageArea);
-       const priorSong=cached?.article.querySelector?.('[data-yield-challenge-song][aria-pressed="true"]')?.dataset.yieldChallengeSong;
-       const activeSong=options.some(option=>option.id===priorSong)?priorSong:'default';
-       const priorCost=cached?.article.querySelector?.('[data-yield-stage-cost][aria-pressed="true"]')?.dataset.yieldStageCost;
+       const choices=planChoices.get(planKey)??{};
+       const rememberChoice=(field,value)=>{
+         choices[field]=value;planChoices.set(planKey,choices);
+         selectedPlan={id:row.id,song:row.song.id};syncReferences();
+       };
        const showSong=(option,cost)=>{
          const continuation=option.plan();stageArea.replaceChildren();
          for(const button of songTabs.children)button.setAttribute('aria-pressed',String(button.dataset.yieldChallengeSong===option.id));
@@ -216,7 +235,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
          const activeCost=continuation.stages.some(stage=>String(stage.cost)===cost)?cost:String(continuation.stages[0]?.cost),stagePanels=[];
          for(const stage of continuation.stages){
            const panel=el('section');panel.hidden=String(stage.cost)!==activeCost;stagePanels.push(panel);
-           const stageTab=el('button',`${stage.cost} pt × ${stage.plays} 次`);stageTab.type='button';stageTab.dataset.yieldStageCost=String(stage.cost);stageTab.setAttribute('aria-pressed',String(String(stage.cost)===activeCost));stageTab.addEventListener('click',()=>{for(const n of stagePanels)n.hidden=n!==panel;for(const b of stageTabs.children)b.setAttribute('aria-pressed',String(b===stageTab));selectedPlan={id:row.id,song:row.song.id};syncReferences();});stageTabs.append(stageTab);
+           const stageTab=el('button',`${stage.cost} pt × ${stage.plays} 次`);stageTab.type='button';stageTab.dataset.yieldStageCost=String(stage.cost);stageTab.setAttribute('aria-pressed',String(String(stage.cost)===activeCost));stageTab.addEventListener('click',()=>{for(const n of stagePanels)n.hidden=n!==panel;for(const b of stageTabs.children)b.setAttribute('aria-pressed',String(b===stageTab));rememberChoice('cost',String(stage.cost));});stageTabs.append(stageTab);
            const r=stage.row;
            panel.append(eventPlanHeading(tool.data,r,{label:'挑战演出',plays:stage.plays,referenceCache}),eventChallengeBreakdown(stage),eventTeamDetails(tool,r));
            const use=el('button','使用挑战方案','ui-btn-soft');use.type='button';use.addEventListener('click',()=>{tool.q('cost').value=String(stage.cost);applyEventPlan(tool,r,'challenge');});const stageActions=el('div',null,'event-result-actions');stageActions.append(use,eventTeamSaveButton(r.draft,`${r.song.title} · 后续挑战`));panel.append(stageActions);stageArea.append(panel);
@@ -226,14 +245,14 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
          const button=el('button',null,'event-challenge-song-pill');button.type='button';button.dataset.yieldChallengeSong=option.id;button.title=option.label;
          button.append(el('span',option.title,'event-challenge-song-name'));
          if(option.difficulty){const d=el('span',option.difficulty.toUpperCase(),'task-event-chart-label');d.dataset.difficulty=option.difficulty;button.append(d);}
-         button.addEventListener('click',()=>{showSong(option);selectedPlan={id:row.id,song:row.song.id};syncReferences();});
+         button.addEventListener('click',()=>{showSong(option);delete choices.cost;rememberChoice('song',option.id);});
          songTabs.append(button);
        }
-       showSong(options.find(option=>option.id===activeSong),priorCost);
+       showSong(options.find(option=>option.id===choices.song)??options[0],choices.cost);
        const phases=el('div',null,'event-phase-tabs');phases.setAttribute('role','tablist');phases.setAttribute('aria-label','演出阶段');
        const phaseEntries=[['ordinary','普通演出',ordinaryPanel],['challenge','后续挑战',section]],phaseButtons=[];
-       const activePhase=cached?.article.querySelector?.('[data-yield-phase][aria-selected="true"]')?.dataset.yieldPhase??'ordinary';
-       const selectPhase=(value,refresh=true)=>{for(const [index,[phase,,panel]] of phaseEntries.entries()){const active=phase===value;panel.hidden=!active;phaseButtons[index].setAttribute('aria-selected',String(active));phaseButtons[index].tabIndex=active?0:-1;}if(refresh){selectedPlan={id:row.id,song:row.song.id};syncReferences();}};
+       const activePhase=choices.phase??'ordinary';
+       const selectPhase=(value,refresh=true)=>{for(const [index,[phase,,panel]] of phaseEntries.entries()){const active=phase===value;panel.hidden=!active;phaseButtons[index].setAttribute('aria-selected',String(active));phaseButtons[index].tabIndex=active?0:-1;}if(refresh)rememberChoice('phase',value);};
        for(const [index,[phase,label,panel]] of phaseEntries.entries()){
          const tab=el('button',label),id=`event-phase-${++phasePanelId}`;tab.type='button';tab.dataset.yieldPhase=phase;tab.id=id;tab.setAttribute('role','tab');tab.setAttribute('aria-controls',`${id}-panel`);panel.id=`${id}-panel`;panel.setAttribute('role','tabpanel');panel.setAttribute('aria-labelledby',id);
          tab.addEventListener('click',()=>selectPhase(phase));tab.addEventListener('keydown',event=>{const next=event.key==='Home'?0:event.key==='End'?1:['ArrowLeft','ArrowRight'].includes(event.key)?1-index:null;if(next==null)return;event.preventDefault();selectPhase(phaseEntries[next][0]);phaseButtons[next].focus();});phaseButtons.push(tab);phases.append(tab);
@@ -248,7 +267,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
    const nextView=new Map();
    for(const [index,node] of view.entries()){
      if(node.className?.includes('task-event-plan-result'))continue;
-     const signature=node.outerHTML+((node===alternatives)?JSON.stringify([...nextArticles].map(([key,value])=>[key,value.signature])):'');
+     const signature=node.outerHTML;
      const cached=viewCache.get(index);if(cached?.signature===signature&&node.outerHTML!==undefined)view[index]=cached.node;
      nextView.set(index,{signature,node:view[index]});
    }
@@ -256,7 +275,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
    if(filtersOpen)mountEventBandIcons(container,bandIcons);
    if(focusedPlan)for(const button of container.querySelectorAll('.task-event-plan-choice'))if(button.dataset.yieldPlanKey===focusedPlan&&document.activeElement!==button)button.focus({preventScroll:true});
    if(focusedFilter)for(const control of container.querySelectorAll('.event-result-filter-control'))if(control.dataset.yieldResultFilter===focusedFilter&&document.activeElement!==control)control.focus({preventScroll:true});
-   articleCache=nextArticles;viewCache=nextView;syncReferences();
+   viewCache=nextView;syncReferences();
 
  }
  function run(){
@@ -279,7 +298,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
      runScopes={main:{...main,candidates,songCount:new Set(candidates.map(r=>r.trackId)).size,chartCount:candidates.length},challenge};
      c.calculationScopes=runScopes;
      if(c.mode==='challenge'&&c.goal==='grade')c.goal='badges';
-     result=null;articleCache.clear();viewCache.clear();referenceCache.clear();challengePlannerKey='';challengePlanners=[];selectedPlan=null;renderKey='';page=0;q('continue').hidden=true;q('results').replaceChildren();worker=new Worker(new URL('./event-yield-worker.mjs',import.meta.url),{type:'module'});
+     result=null;mountedPlan=null;planChoices.clear();viewCache.clear();referenceCache.clear();challengePlannerKey='';challengePlanners=[];selectedPlan=null;q('continue').hidden=true;q('results').replaceChildren();worker=new Worker(new URL('./event-yield-worker.mjs',import.meta.url),{type:'module'});
      feedback.update({label:'准备活动收益比较',detail:'正在读取卡库、实际养成与谱面'});
      const active=worker;q('cancel').hidden=false;q('run').disabled=true;tool.q('suggest').disabled=true;root.setAttribute('aria-busy','true');q('status').textContent='正在准备卡库、实际养成与谱面…';
      worker.addEventListener('message',({data})=>{

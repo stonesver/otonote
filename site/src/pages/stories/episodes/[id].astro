@@ -16,7 +16,7 @@ import "../../../styles/story-share.css";
 export function getStaticPaths() { return storyLibrary.entries.map(entry => ({ params: { id: entry.id } })); }
 const entry = storyEntries.get(Astro.params.id!)!;
 const libraryEntry = sharedStories.entries.find(row=>row.id===entry.id);
-const lines = readTextStory(entry.id);
+const lines = await readTextStory(entry.id);
 const href = (path: string) => import.meta.env.BASE_URL === "/" ? path : siteHref(path, activeReleaseContext);
 const previous = entry.previousId ? storyEntries.get(entry.previousId) : undefined;
 const next = entry.nextId ? storyEntries.get(entry.nextId) : undefined;
@@ -470,72 +470,79 @@ const blocks = groupStoryBlocks(preparedLines);
 <script>
   import "../../../lib/story-reader-tools.mjs";
   import { setupStoryShare } from "../../../lib/story-share";
-  const reader = document.querySelector<HTMLElement>("[data-text-reader]");
-  const header = reader?.querySelector<HTMLElement>("[data-reader-header]");
-  const toolbar = reader?.querySelector<HTMLElement>("[data-reader-toolbar]");
-  const directory = reader?.querySelector<HTMLDetailsElement>(".st-directory");
-  const fontButtons = [...(reader?.querySelectorAll<HTMLButtonElement>("[data-story-font-btn]") ?? [])];
-  const progressBar = reader?.querySelector<HTMLElement>("[data-reading-progress]");
+  import { installStoryNavigation } from "../../../lib/story-navigation.mjs";
 
-  const applyFont = (size: string) => {
-    if (!reader) return;
-    const normalized = size === "large" ? "large" : "normal";
-    reader.dataset.font = normalized;
-    fontButtons.forEach(btn => btn.setAttribute("aria-pressed", String(btn.dataset.storyFontBtn === normalized)));
-    try { sessionStorage.setItem("otonote:story-font", normalized); } catch {}
-  };
+  function setupReader(reader: HTMLElement, signal: AbortSignal) {
+    const header = reader.querySelector<HTMLElement>("[data-reader-header]");
+    const toolbar = reader.querySelector<HTMLElement>("[data-reader-toolbar]");
+    const directory = reader.querySelector<HTMLDetailsElement>(".st-directory");
+    const fontButtons = [...(reader.querySelectorAll<HTMLButtonElement>("[data-story-font-btn]") ?? [])];
+    const progressBar = reader.querySelector<HTMLElement>("[data-reading-progress]");
 
-  try {
-    const savedFont = sessionStorage.getItem("otonote:story-font");
-    if (savedFont) applyFont(savedFont);
-  } catch {}
-
-  fontButtons.forEach(btn => btn.addEventListener("click", () => applyFont(btn.dataset.storyFontBtn || "normal")));
-
-  document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && directory?.open) {
-      event.preventDefault();
-      directory.open = false;
-      directory.querySelector("summary")?.focus();
-    }
-  });
-  document.addEventListener("click", event => {
-    if (directory?.open && event.target instanceof Node && !directory.contains(event.target)) {
-      directory.open = false;
-    }
-  });
-
-  if (header && toolbar && typeof IntersectionObserver !== "undefined") {
-    const observer = new IntersectionObserver(
-      entries => {
-        const scrolledPast = !entries[0].isIntersecting;
-        toolbar.toggleAttribute("data-scrolled", scrolledPast);
-      },
-      { rootMargin: "-64px 0px 0px 0px", threshold: 0 },
-    );
-    observer.observe(header);
-  }
-
-  if (progressBar && reader) {
-    let raf = 0;
-    const updateProgress = () => {
-      raf = 0;
-      if (header && toolbar) {
-        toolbar.toggleAttribute("data-scrolled", header.getBoundingClientRect().bottom < 72);
-      }
-      const sheet = reader.querySelector<HTMLElement>(".st-reading-sheet");
-      if (!sheet) return;
-      const rect = sheet.getBoundingClientRect();
-      const total = Math.max(1, sheet.offsetHeight - window.innerHeight * 0.65);
-      const passed = Math.min(total, Math.max(0, -rect.top + window.innerHeight * 0.15));
-      progressBar.style.transform = `scaleX(${(passed / total).toFixed(4)})`;
+    const applyFont = (size: string) => {
+      const normalized = size === "large" ? "large" : "normal";
+      reader.dataset.font = normalized;
+      fontButtons.forEach(btn => btn.setAttribute("aria-pressed", String(btn.dataset.storyFontBtn === normalized)));
+      try { sessionStorage.setItem("otonote:story-font", normalized); } catch {}
     };
-    const onScroll = () => { if (!raf) raf = requestAnimationFrame(updateProgress); };
-    window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll, { passive: true });
-    window.addEventListener("hashchange", onScroll);
-    updateProgress();
+
+    try {
+      const savedFont = sessionStorage.getItem("otonote:story-font");
+      if (savedFont) applyFont(savedFont);
+    } catch {}
+
+    fontButtons.forEach(btn => btn.addEventListener("click", () => applyFont(btn.dataset.storyFontBtn || "normal")));
+
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && directory?.open) {
+        event.preventDefault();
+        directory.open = false;
+        directory.querySelector("summary")?.focus();
+      }
+    }, { signal });
+    document.addEventListener("click", event => {
+      if (directory?.open && event.target instanceof Node && !directory.contains(event.target)) {
+        directory.open = false;
+      }
+    }, { signal });
+
+    if (header && toolbar && typeof IntersectionObserver !== "undefined") {
+      const observer = new IntersectionObserver(
+        entries => {
+          const scrolledPast = !entries[0].isIntersecting;
+          toolbar.toggleAttribute("data-scrolled", scrolledPast);
+        },
+        { rootMargin: "-64px 0px 0px 0px", threshold: 0 },
+      );
+      observer.observe(header);
+      signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+    }
+
+    if (progressBar) {
+      let raf = 0;
+      const updateProgress = () => {
+        raf = 0;
+        if (header && toolbar) {
+          toolbar.toggleAttribute("data-scrolled", header.getBoundingClientRect().bottom < 72);
+        }
+        const sheet = reader.querySelector<HTMLElement>(".st-reading-sheet");
+        if (!sheet) return;
+        const rect = sheet.getBoundingClientRect();
+        const total = Math.max(1, sheet.offsetHeight - window.innerHeight * 0.65);
+        const passed = Math.min(total, Math.max(0, -rect.top + window.innerHeight * 0.15));
+        progressBar.style.transform = `scaleX(${(passed / total).toFixed(4)})`;
+      };
+      const onScroll = () => { if (!raf) raf = requestAnimationFrame(updateProgress); };
+      window.addEventListener("scroll", onScroll, { passive: true, signal });
+      window.addEventListener("resize", onScroll, { passive: true, signal });
+      window.addEventListener("hashchange", onScroll, { signal });
+      signal.addEventListener("abort", () => cancelAnimationFrame(raf), { once: true });
+      updateProgress();
+    }
+
+    setupStoryShare(reader, signal);
   }
 
-  if (reader) setupStoryShare(reader);
+  const reader = document.querySelector<HTMLElement>("[data-text-reader]");
+  if (reader) installStoryNavigation(reader, setupReader);
 </script>

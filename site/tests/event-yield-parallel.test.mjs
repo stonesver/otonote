@@ -96,3 +96,23 @@ test('a shard cannot claim charts outside its assigned proof domain',async()=>{
  try{await assert.rejects(parallel.runGroupProofs({input:f.input,candidates:f.candidates,goals:['badges','eventPoints'],initialRows:[],challengeRows:[],done:0,total:2,individualProofs:true}),/Incomplete/);}
  finally{parallel.close();}
 });
+
+test('large chart pools queue witness jobs with at most two active scoring workers',async()=>{
+ const candidates=Array.from({length:12},(_,i)=>({id:'chart-'+i,trackId:'music-'+i}));
+ const rules={tables:{LiveMusic:candidates.map((_,i)=>({_id:i,_musicType:i}))}};
+ let active=0,peak=0;
+ const createWorker=()=>{
+  const listeners={};
+  return {addEventListener:(type,fn)=>{listeners[type]=fn;},terminate(){},postMessage({id,task}){
+   peak=Math.max(peak,++active);
+   setImmediate(()=>{
+    active--;
+    listeners.message({data:{id,type:'result',result:{records:task.candidates.map(c=>c.id)}}});
+   });
+  }};
+ };
+ const parallel=createEventYieldParallel({rules,size:8,onMessage:()=>{},createWorker});
+ const records=await parallel.runWitnessJobs({candidates,input:{},done:0,total:candidates.length});
+ assert.deepEqual(records.sort(),candidates.map(c=>c.id).sort());
+ assert.ok(peak<=2,'observed '+peak+' concurrent scoring workers');
+});

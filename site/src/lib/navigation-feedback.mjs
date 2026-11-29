@@ -42,7 +42,7 @@ export function installNavigationFeedback({css, art}) {
   const prefetchLink = event => {
     if (globalThis.navigator?.connection?.saveData || prefetched.size >= 16) return;
     const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
-    if (!link) return;
+    if (!link || link.dataset.astroPrefetch === 'false') return;
     const url = documentNavigationTarget({defaultPrevented: false, button: 0}, link, location.href);
     if (!url || prefetched.has(url.href)) return;
     prefetched.add(url.href);

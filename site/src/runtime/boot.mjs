@@ -4,31 +4,13 @@ import { pageContext } from './content.mjs';
 import { renderToString, renderContext } from './astro.mjs';
 import { localizeHtmlWithStats } from '../lib/html-localizer.ts';
 import { routeParams } from './routes.mjs';
+import { resolvePageUrls } from './page-urls.mjs';
+import { renderPageResource } from './prerender-resource.mjs';
 import { startPageInputs } from './startup.mjs';
 import { loadStylesheet } from './page-readiness.mjs';
 import { stageClientTools } from './tool-startup.mjs';
 
-export { routeParams, renderToString, renderContext };
-
-export async function renderPageResource(input, app, context, options = {}) {
-  options.signal?.throwIfAborted();
-  const url = new URL(input, location.href);
-  if (url.origin !== location.origin || !url.pathname.startsWith(context.base)) throw new Error('Unsupported page resource');
-  const logical = url.pathname.slice(context.base.length).replace(/\/$/, '');
-  const endpoint = app.endpoints[logical];
-  if (endpoint) return (await import(new URL(endpoint.module, app.root).href)).GET();
-  const route = app.routes.find(r => r.pattern === 'database/details/[...record]');
-  const params = routeParams(route.pattern, logical);
-  if (!params) throw new Error('Unknown page resource');
-  const page = await import(new URL(route.module, app.root).href);
-  const paths = await page.getStaticPaths({});
-  const entry = paths.find(p => p.params.record === params.record);
-  if (!entry) return new Response('', {status:404});
-  let html = await renderToString(renderContext(url, params, app),page.default,entry.props,{},false);
-  if (context.locale === 'en') html = localizeHtmlWithStats(html,'en').html;
-  options.signal?.throwIfAborted();
-  return new Response(html,{headers:{'Content-Type':'text/html; charset=utf-8'}});
-}
+export { routeParams, renderToString, renderContext, renderPageResource };
 
 async function start() {
   currentServerContext(); // Reject mismatched explicit server links before loading data.
@@ -54,21 +36,7 @@ async function start() {
   const documentNext = new DOMParser().parseFromString(html, 'text/html');
   const revealTools = stageClientTools(documentNext, context.locale);
   restoreServerLabels(documentNext, GAME_SERVERS);
-  for (const element of documentNext.querySelectorAll('[href],[src],[poster],[data-src]')) {
-    for (const name of ['href','src','poster','data-src']) {
-      const value = element.getAttribute(name);
-      const resource = value?.replace(/^\/(?:global|jp)\/(zh-CN|en)/, '');
-      if (/^\/(vendor|brand|images)\//.test(resource ?? '') || resource === '/favicon.svg') {
-        element.setAttribute(name, new URL(resource.slice(1), root).href);
-        continue;
-      }
-      if (/^\/(media|gallery|live2d|auto-stage|growth|system-banners|mission-rewards)\//.test(resource ?? '') || /^\/immersive\/.*\.[a-z0-9]+$/i.test(resource ?? '')) {
-        element.setAttribute(name, content.root + 'public' + resource);
-        continue;
-      }
-      if (value?.startsWith('/') && !/^\/(?:\/|global\/|jp\/|content\/|app\/|anontokyo\/)/.test(value)) element.setAttribute(name, context.base + value.slice(1));
-    }
-  }
+  resolvePageUrls(documentNext, context.base, root, content.root);
   // Download independent interaction modules together, preserving execution order.
   const preloads = [];
   for (const script of documentNext.querySelectorAll('script[type="module"][src]')) {

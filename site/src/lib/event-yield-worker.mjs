@@ -9,7 +9,7 @@ self.addEventListener('message',async({data})=>{
  let chartLoader,parallel;
  try{
    const {rules,eventId,candidates,challengeCandidates,input}=data;
-   const partition=await eventSearchPartition(rules,eventId,input),preparedKey=partition+':prepared';
+   const partition=await eventSearchPartition(rules,eventId,input),preparedKey=partition+':prepared-v2';
    const candidateCache=new Map(await store.get(preparedKey)??[]),storedScores=new Map();
    let storedCandidates=candidateCache.size,reportedAt=-Infinity,reportedStage='';
    const startedAt=Date.now();

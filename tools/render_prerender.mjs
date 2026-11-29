@@ -53,8 +53,7 @@ const {renderToString, renderContext} = await import(new URL(boot, fileRoot));
 const loadingArt = await prerenderLoadingArt({store, contentRoot:content.root, codeRoot});
 const results = [];
 for (const route of app.routes) {
-  // Story text is selected at module evaluation using the document URL. It
-  // cannot be reused across story ids in a single renderer process.
+  // Readers load each episode from the pinned snapshot; publishing keeps one shared reader shell.
   if (['stories/episodes/[id]','database/details/[...record]','404'].includes(route.pattern)) continue;
   globalThis.location = new URL('https://prerender.invalid' + base + route.pattern.replace(/\[.*?\]/g, 'index'));
   const page = await import(new URL(route.module, fileRoot));

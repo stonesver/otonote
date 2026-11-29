@@ -128,17 +128,17 @@ test('new candidates publish automatically, reuse unchanged teams and preserve t
  assert.equal(heading.textContent,initialHeading);
  await new Promise(resolve=>setTimeout(resolve,780));
  assert.notEqual(q('results').children[0],visible[0],'latest improvement appears automatically');
- const articles=q('results').querySelectorAll('.task-event-plan-result');
  const tabs=q('results').querySelectorAll('.task-event-result-tabs').find(n=>n.attrs['aria-label']==='收益方案');tabs.children[1].listeners.click();
- assert.deepEqual(q('results').querySelectorAll('.event-mistake-reference').map(n=>n.active),[false,true],'explicit selection starts only its reference during search');
+ const articles=q('results').querySelectorAll('.task-event-plan-result');
+ assert.deepEqual(q('results').querySelectorAll('.event-mistake-reference').map(n=>n.active),[true],'explicit selection starts only its reference during search');
  const updated=partial(1200);updated.rows[0].search={bestProven:true};send(updated);
  await new Promise(resolve=>setTimeout(resolve,780));
  assert.deepEqual(q('results').querySelectorAll('.task-event-plan-result'),articles,'proof-only changes preserve cards and playback DOM');
- assert.equal(articles[1].hidden,false);
+ assert.ok(articles[0].querySelectorAll('.event-song-copy')[0].children.some(n=>n.textContent.includes('two')));
  send(partial(1300,'result'));
- assert.equal(q('results').querySelectorAll('.task-event-plan-result')[1].hidden,false,'completion preserves the selected plan');
+ assert.ok(q('results').querySelectorAll('.event-song-copy')[0].children.some(n=>n.textContent.includes('two')),'completion preserves the selected song');
  assert.equal(q('status').beforeNode.dataset.state,'complete');
- assert.deepEqual(q('results').querySelectorAll('.event-mistake-reference').map(n=>n.active),[false,true]);
+ assert.deepEqual(q('results').querySelectorAll('.event-mistake-reference').map(n=>n.active),[true]);
 });
 
 test('stopping publishes the latest candidates; old workers cannot replace them',t=>{
@@ -183,7 +183,11 @@ test('a complete 93-song comparison keeps every song reachable without paginatio
  assert.ok(q('results').children.indexOf(comparison)<q('results').children.indexOf(firstTeam),'switching plans is available before the full roster');
  assert.equal(comparison.open,true,'multiple candidates are visible without opening a disclosure');
  assert.ok(nodes(q('results')).some(n=>n.textContent==='Song 92'));
- const articles=q('results').querySelectorAll('.task-event-plan-result');assert.equal(articles.filter(n=>!n.hidden).length,1);
+ assert.equal(q('results').querySelectorAll('.task-event-plan-result').length,1,'only the selected song mounts a full roster and replay');
+ q('results').querySelectorAll('.task-event-plan-choice')[92].listeners.click();
+ const [last]=q('results').querySelectorAll('.task-event-plan-result');
+ assert.ok(nodes(last).some(n=>n.textContent==='Song 92'));
+ assert.equal(q('results').querySelectorAll('.task-event-plan-result').length,1);
 });
 
 
@@ -197,17 +201,22 @@ test('combined objectives stay inside comparison controls and phase tabs preserv
  assert.equal(q('results').children.some(n=>n.className?.includes('task-event-goal-tabs')),false);
  let article=q('results').querySelectorAll('.task-event-plan-result')[0];
  const activeReferences=()=>q('results').querySelectorAll('.event-mistake-reference').map(n=>n.active);
- assert.deepEqual(activeReferences(),[true,false,false,false],'completion starts only the visible ordinary plan');
+ assert.deepEqual(activeReferences(),[true,false,false],'completion starts only the visible ordinary plan');
  const tabs=article.querySelectorAll('.event-phase-tabs')[0],panels=article.children.filter(n=>n.attrs.role==='tabpanel');
  assert.deepEqual(panels.map(n=>n.hidden),[false,true]);
  const riskText=panel=>panel.querySelectorAll('.event-grade-risk').flatMap(node=>node.descendants().map(n=>n.textContent)).join(' ');
  assert.match(riskText(panels[0]),/A 档门槛 900 分/);assert.match(riskText(panels[1]),/A 档门槛 800 分/);
  tabs.children[1].listeners.click();assert.deepEqual(panels.map(n=>n.hidden),[true,false]);
  assert.equal(tabs.children[1].attrs['aria-selected'],'true');
- assert.deepEqual(activeReferences(),[false,true,false,false]);
+ assert.deepEqual(activeReferences(),[false,true,false]);
  const costs=panels[1].querySelectorAll('.task-event-stage-cost-tabs')[0];costs.children[1].listeners.click();
  assert.equal(costs.children[1].attrs['aria-pressed'],'true');
- assert.deepEqual(activeReferences(),[false,false,true,false]);
+ assert.deepEqual(activeReferences(),[false,false,true]);
+ const plans=()=>q('results').querySelectorAll('.task-event-plan-choice');
+ plans()[1].listeners.click();plans()[0].listeners.click();
+ article=q('results').querySelectorAll('.task-event-plan-result')[0];
+ assert.equal(article.querySelector('[data-yield-phase][aria-selected="true"]').dataset.yieldPhase,'challenge');
+ assert.equal(article.querySelector('[data-yield-stage-cost][aria-pressed="true"]').dataset.yieldStageCost,'200');
  const changed={...data,rows:data.rows.map((row,i)=>i?row:{...row,total:{...row.total,badges:1100}})};send(changed);
  article=q('results').querySelectorAll('.task-event-plan-result')[0];
  assert.equal(article.querySelector('[data-yield-phase][aria-selected="true"]').dataset.yieldPhase,'challenge');

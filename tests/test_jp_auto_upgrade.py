@@ -224,6 +224,60 @@ class RelocatedBindingTests(unittest.TestCase):
         self.assertEqual(len(result['verifiedBundleSamples']),3)
         self.assertEqual(result['binding']['networkIndices'],[2,0])
 
+    def test_forced_upgrade_with_stale_recommendation_still_requires_verified_new_client(self):
+        import json, shutil
+        from tools import jp_client_upgrade as upgrade
+        from tools.jp_phone_inputs import JP_CERTIFICATE_SHA256
+        archive = self.make_archive()
+        jar = self.root/'apksig.jar'; jar.write_bytes(b'fixture verifier')
+        cases = (
+            ('1.0.5', 10060, None),
+            ('1.0.4', 10060, None),
+            ('1.0.5', 10059, 'version'),
+            ('1.0.5', 10060, 'signature'),
+            ('1.0.5', 10060, 'probe'),
+            ('1.0.5', 10060, 'identity'),
+        )
+        for index, (hint, code, failure) in enumerate(cases):
+            with self.subTest(hint=hint, failure=failure):
+                seed = self.root/f'seed-{index}'; seed.mkdir()
+                original = self.anchor.read_bytes()
+                (seed/'metadata.v39.dat').write_bytes(original)
+                (seed/'workspace').mkdir()
+                (seed/'workspace/state.json').write_bytes(b'keep')
+                package = {'packageName':'com.bushiroad.sirius',
+                           'certificateSha256':JP_CERTIFICATE_SHA256,
+                           'versionName':'1.0.6', 'versionCode':code,
+                           'packageSetSha256':'a'*64, 'splits':[]}
+                def download(url, target, **kwargs):
+                    shutil.copyfile(archive if url == upgrade.LATEST_XAPK else jar, target)
+                def discover(client):
+                    if client.client_version == '1.0.5':
+                        raise jp_public.JpClientUpdateRequired(hint)
+                    if failure == 'probe':
+                        raise jp_public.ProtocolError('unavailable')
+                    return {'clientVersion':'1.0.5' if failure == 'identity' else client.client_version}
+                with patch.object(upgrade,'JP_METADATA_SHA256',upgrade.file_hash(self.anchor)), \
+                     patch.object(upgrade,'JP_APKSIG_SHA256',upgrade.file_hash(jar)), \
+                     patch.object(upgrade,'validate_package',return_value=({'versionCode':10059}, {})), \
+                     patch.object(upgrade,'download_file',side_effect=download), \
+                     patch.object(upgrade,'build_package_set_manifest',return_value=package), \
+                     patch.object(upgrade,'verify_apk_signature',
+                                  side_effect=ValueError('signature failed') if failure == 'signature' else None), \
+                     patch.object(jp_public.JpPublicClient,'discover',discover):
+                    if failure:
+                        with self.assertRaises((ValueError, jp_public.ProtocolError)):
+                            upgrade.ensure_current(seed)
+                        self.assertEqual((seed/'metadata.v39.dat').read_bytes(), original)
+                        self.assertFalse((seed/'seed-manifest.json').exists())
+                    else:
+                        self.assertEqual(upgrade.ensure_current(seed), {'clientVersion':'1.0.6'})
+                        receipt = json.loads((seed/'seed-manifest.json').read_text())
+                        self.assertTrue(receipt['signatureVerified'])
+                        self.assertEqual(receipt['clientVersion'], '1.0.6')
+                        self.assertEqual(len(receipt['verifiedBundleSamples']), 3)
+                self.assertEqual((seed/'workspace/state.json').read_bytes(), b'keep')
+
     def test_corrupt_or_insufficient_packaged_samples_reject_intake(self):
         from tools import jp_client_upgrade as upgrade
         from tools.jp_phone_inputs import JP_CERTIFICATE_SHA256

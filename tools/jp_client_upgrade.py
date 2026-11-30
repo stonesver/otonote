@@ -109,7 +109,7 @@ def prepare_client(archive, apksig, stage, *, anchor, expected_version, previous
     package = build_package_set_manifest(apk_root, region='jp', channel='production')
     if (package.get('packageName') != 'com.bushiroad.sirius'
             or package.get('certificateSha256') != JP_CERTIFICATE_SHA256
-            or package.get('versionName') != expected_version
+            or (expected_version is not None and package.get('versionName') != expected_version)
             or type(package.get('versionCode')) is not int or package['versionCode'] <= previous_code):
         raise ValueError('JP mirror package is not the recommended newer signed client; retry after mirror sync')
     for apk in sorted(apk_root.glob('*.apk')):
@@ -136,11 +136,12 @@ def prepare_client(archive, apksig, stage, *, anchor, expected_version, previous
         raise ValueError('JP Unity identity requires a reviewed runtime')
     (stage/'unity-version.txt').write_text(SUPPORTED_UNITY+'\n')
     shutil.copyfile(anchor, stage/ANCHOR_NAME)
-    binding = derive_binding(stage/ANCHOR_NAME, metadata, expected_version)
-    key, seed, _ = resolve_bundle_decoder(MetadataV39(metadata), expected_version, profile=binding['decoderProfile'])
+    version = package['versionName']
+    binding = derive_binding(stage/ANCHOR_NAME, metadata, version)
+    key, seed, _ = resolve_bundle_decoder(MetadataV39(metadata), version, profile=binding['decoderProfile'])
     samples = _verify_packaged_bundles(apk_root/'split_UnityDataAssetPack.apk', key, seed, decrypt_header)
     receipt = {'schemaVersion':2, 'region':'jp', 'status':'verified_seed',
-               'signatureVerified':True, 'clientVersion':expected_version, 'versionCode':package['versionCode'],
+               'signatureVerified':True, 'clientVersion':version, 'versionCode':package['versionCode'],
                'certificateSha256':JP_CERTIFICATE_SHA256, 'metadataSha256':file_hash(metadata),
                'packageSetSha256':package['packageSetSha256'], 'xapkSha256':file_hash(archive),
                'unityVersion':SUPPORTED_UNITY, 'binding':binding, 'verifiedBundleSamples':samples,
@@ -182,11 +183,11 @@ def upgrade_from_archive(seed, archive, apksig, expected_version, previous_code)
     anchor = current if file_hash(current) == JP_METADATA_SHA256 else seed/ANCHOR_NAME
     stage = Path(tempfile.mkdtemp(prefix='.jp-upgrade-', dir=seed.parent))
     try:
-        prepare_client(archive, apksig, stage, anchor=anchor,
-                       expected_version=expected_version, previous_code=previous_code)
+        receipt = prepare_client(archive, apksig, stage, anchor=anchor,
+                                 expected_version=expected_version, previous_code=previous_code)
         client = client_from_metadata(stage/'metadata.v39.dat', authorize_builtin_credentials=True)
         observation = client.discover()
-        if observation.get('clientVersion') != expected_version:
+        if observation.get('clientVersion') != receipt['clientVersion']:
             raise ValueError('JP upgraded client probe identity mismatch')
         install_seed(stage, seed)
         return observation
@@ -207,7 +208,9 @@ def ensure_current(seed):
         version = update.version
     old_version = tuple(map(int, client.client_version.split('.')))
     if tuple(map(int, version.split('.'))) <= old_version:
-        raise ValueError('JP recommended client is not newer than the verified client')
+        # A forced update may retain an obsolete recommendation. Require a newer
+        # signed Android versionCode and a successful probe of that exact client.
+        version = None
     with tempfile.TemporaryDirectory(prefix='.jp-acquire-', dir=seed.parent) as tmp:
         archive, apksig = Path(tmp)/'client.xapk', Path(tmp)/'apksig.jar'
         download_file(LATEST_XAPK, archive)

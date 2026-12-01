@@ -190,6 +190,9 @@ async function refreshNodes(gen=generation){
   status(offline?`${offline} 个节点暂不可用 · 不据此判断任务结果`:hasActions?'交付状态已更新 · Actions 生产进度请在 GitHub 查看':'节点状态已更新 · 仅显示实际开放的操作',Boolean(offline));
   $('updated').textContent=`查询于 ${time(Date.now()/1000)}`;
   const openDisclosures=new Set([...$('nodes').querySelectorAll('details[open][data-disclosure]')].map(item=>item.dataset.disclosure));
+  const viewport = window.scrollY;
+  const listPositions = new Map(Array.from($('nodes').querySelectorAll('[data-review-list]'), list =>
+    [list.dataset.reviewList, {top:list.scrollTop, focused:list === document.activeElement}]));
   $('nodes').replaceChildren(...results.map(({node,result})=>{
     const panel=el('div',null,'panel'),header=el('div',null,'node-header');
     header.append(el('h3',node.name),el('span',result.status==='ok'?'节点已连接':'节点不可用',result.status==='ok'?'badge':'badge warning'));panel.append(header);
@@ -230,6 +233,13 @@ async function refreshNodes(gen=generation){
     if(!result.data.tasks.length&&result.data.profiles.some(p=>!migrated.has(p.id)))panel.append(el('p','尚未提交任务。','caption'));return panel;
   }));
   for(const disclosure of $('nodes').querySelectorAll('details[data-disclosure]'))disclosure.open=openDisclosures.has(disclosure.dataset.disclosure);
+  for (const list of $('nodes').querySelectorAll('[data-review-list]')) {
+    const previous = listPositions.get(list.dataset.reviewList);
+    if (!previous || list.hidden) continue;
+    if (previous.focused) list.focus({preventScroll:true});
+    list.scrollTop = previous.top;
+  }
+  if (listPositions.size && window.scrollY !== viewport) window.scrollTo({top:viewport, behavior:'instant'});
 }
 function confirmPublish(profile){
   return confirmPublication(`将发布候选 ${profile.candidate.id.slice(0,12)}（${profile.candidate.contentReleaseId}）。发布后网站使用该内容，上一版保留用于回退。`);

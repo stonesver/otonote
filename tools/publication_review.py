@@ -154,9 +154,11 @@ def register(bucket, region, publication, release, raw, manifest, inventory_reco
             if item['visible'] and key in candidate_sigs and previous_sigs.get(key) == candidate_sigs[key]:
                 item['state'] = 'published'
         if old:
+            if old.get('coverHolds'):
+                value['coverHolds'] = old['coverHolds']
             for key, prior in old.get('summary', {}).get('items', {}).items():
-                if prior['state'] == 'held' and key not in value['summary']['items']:
-                    value['summary']['items'][key] = {**prior, 'visible': False}
+                if (prior['state'] == 'held' or key in old.get('coverHolds', {})) and key not in value['summary']['items']:
+                    value['summary']['items'][key] = {**prior, 'visible': False, 'state': 'held'}
             for key, item in value['summary']['items'].items():
                 prior = old.get('summary', {}).get('items', {}).get(key, {})
                 if 'groups' in prior and item['visible'] and item['kind'] != 'events':
@@ -230,7 +232,7 @@ def decide(bucket, region, publication, revision, action, publish_at=None, *, no
     elif action == 'schedule':
         if type(publish_at) not in (int, float) or not math.isfinite(publish_at) or not epoch < publish_at <= 253402300799:
             raise ValueError('a future confirmed publication time is required')
-    elif action == 'hold' or (granular and action == 'withdraw'):
+    elif action == 'hold' or (granular and action in ('withdraw', 'withdraw-cover', 'allow-cover')):
         publish_at = None
     else:
         raise ValueError('unknown publication decision')
@@ -238,7 +240,20 @@ def decide(bucket, region, publication, revision, action, publish_at=None, *, no
         from tools.item_publication import plan, timing
         if not target:
             raise ValueError('an explicit review item or event group is required')
-        plan(value, action, target, publish_at)
+        if action == 'allow-cover':
+            import re
+            if (not re.fullmatch(r'item-[0-9]{1,6}', target) or 'operation' in value
+                    or value.get('remaining') == 'scheduled' or value.get('pendingCoverHolds')
+                    or any(item['state'] == 'withdrawing' for item in value['summary']['items'].values())):
+                raise ValueError('select the individual song after processing finishes')
+            key = sorted(value['summary']['items'])[int(target[5:])]
+            del value['coverHolds'][key]
+        else:
+            keys = plan(value, action, target, publish_at)
+            if action == 'withdraw-cover':
+                from tools.review_cover_rewards import cover_rule
+                key, = keys
+                value.setdefault('pendingCoverHolds', {})[key] = cover_rule(bucket, value['candidate'], region, key)
         timing(value)
         value.update(revision=revision + 1, updatedAt=epoch)
         return save(bucket, region, value, etag)
@@ -341,7 +356,7 @@ def initialize_items(bucket, region):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('bootstrap', 'process', 'publish', 'schedule', 'hold', 'withdraw', 'cancel', 'inventory'))
+    parser.add_argument('action', choices=('bootstrap', 'process', 'publish', 'schedule', 'hold', 'withdraw', 'withdraw-cover', 'allow-cover', 'cancel', 'inventory'))
     parser.add_argument('--region', choices=tuple(SCOPES))
     parser.add_argument('--publication')
     parser.add_argument('--revision', type=int)

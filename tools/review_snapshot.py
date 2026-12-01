@@ -205,7 +205,8 @@ class PartialSnapshot:
     def json(self, name, data):
         self.put(name, self.normalize(canonical(data), self.manifest))
 
-    def compose(self, *, full=False):
+    def compose(self, *, full=False, cover_holds=()):
+        self.blocked_cover_paths = {p for rule in cover_holds for p in rule['paths']}
         declared = required_records(self.base_manifest) if full else None
         if full:
             for locale in self.base_manifest['locales']:
@@ -219,6 +220,9 @@ class PartialSnapshot:
             self.copy_baseline(subtree, declared)
         for locale in self.updated['locales']:
             self.locale(locale)
+            if cover_holds:
+                from tools.review_cover_rewards import filter_projections
+                filter_projections(self, locale, cover_holds, self.blocked_cover_paths)
         for section in self.updated['locales'].values():
             for records in section.values():
                 for record in records.values():

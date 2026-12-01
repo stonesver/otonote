@@ -23,7 +23,7 @@ class ItemPublicationTests(unittest.TestCase):
         self.candidate = self.prepare('b', True)
         r2_publication.record(self.bucket, self.root/'b', 'global','100_1',digest(self.bucket.get('content/current.json')[0]))
 
-    def prepare(self, key, updated):
+    def prepare(self, key, updated, *, cover=False):
         root = self.root / key
         ident = key*24
         pointer_path = fixture(root, release_id=ident)
@@ -51,6 +51,30 @@ class ItemPublicationTests(unittest.TestCase):
                 for file in ('held.m4a','single.m4a','card.png','orphan.png'):
                     (release/'public/media'/file).write_bytes(file.encode())
             docs = {'catalog.json':catalog,'game-modes.json':{'events':{'records':event}},'story-library.json':{'entries':entries,'chapters':[]},**extra}
+            if cover:
+                resource = 'Image/Jacket/cover'
+                track = next(t for t in catalog['musicTracks'] if t['id']=='music-3')
+                track['jacketAssetId'] = 'jacket'
+                catalog['assets'].append({'id':'jacket','containerPath':'Assets/AddressableResources/'+resource+'.png'})
+                sticker = {'id':7,'title':'Cover sticker','sourceResource':resource,
+                           'image':prefix+'public/gallery/art.png','thumbnail':prefix+'public/gallery/thumb.webp'}
+                docs['gallery.json'] = {'stickers':[sticker,{'id':8,'title':'Other sticker','sourceResource':'other'}]}
+                reward = {'resourceType':17,'resourceId':7,'count':1,'name':'Cover sticker','imagePath':resource}
+                other = {'resourceType':1,'resourceId':1,'count':2,'name':'Independent reward'}
+                stages = [{'id':i,'description':'Mission','sectionId':'tasks','isCharacterTemplate':False,'related':[],'rewards':rewards}
+                          for i,rewards in enumerate([[reward],[reward,other],[other]])]
+                docs['global-systems.json'] = {'missions':[{'id':1,'stages':stages,'sections':[{'id':'tasks','taskCount':3}],
+                    'completeRewards':[],'rewardNames':['Cover sticker','Independent reward']}]}
+                rewardfiles = [{'imagePath':resource,'file':'cover.webp'},{'imagePath':'other','file':'other.webp'}]
+                docs['_supplemental/mission-rewards.json'] = rewardfiles
+                aux = {'gallery':{'assets':[{'kind':'stickers','id':7,'image':'art.png','thumbnail':'thumb.webp'},
+                                           {'kind':'stickers','id':8,'image':'other.png'}]},'mission-rewards':rewardfiles}
+                for group, value in aux.items():
+                    folder = release/'public'/group
+                    folder.mkdir(exist_ok=True)
+                    (folder/'manifest.json').write_bytes(canonical(value))
+                    for file in (['art.png','thumb.webp','other.png'] if group=='gallery' else ['cover.webp','other.webp']):
+                        (folder/file).write_bytes(file.encode())
             for name, data in docs.items():
                 path = release/locale/name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -124,6 +148,40 @@ class ItemPublicationTests(unittest.TestCase):
         stages = systems['missions'][0]['stages']
         self.assertEqual(stages[0], {'description': 'Clear the required song', 'related': []})
         self.assertEqual(stages[1]['related'][0]['href'], '/music/music-1/')
+
+    def test_cover_hold_removes_only_linked_sticker_and_rewards(self):
+        self.prepare('c', True, cover=True)
+        r2_publication.record(self.bucket, self.root/'c','global','101_1',digest(self.bucket.get('content/current.json')[0]))
+        row, _ = review.read(self.bucket, 'global')
+        for key in row['candidateItems']:
+            if row['summary']['items'][key]['state'] != 'published':
+                self.decide('publish', key)
+        self.decide('publish','remaining')
+        self.decide('withdraw','music-3')
+        self.assertIn('public/gallery/art.png',self.public()[2])
+        self.decide('withdraw-cover','music-3')
+        _, docs, files = self.public()
+        for path in ('gallery/art.png','gallery/thumb.webp','mission-rewards/cover.webp'):
+            self.assertNotIn('public/'+path,files)
+        for path in ('gallery/other.png','mission-rewards/other.webp'):
+            self.assertIn('public/'+path,files)
+        for group in ('gallery','mission-rewards'):
+            spec = files['public/'+group+'/manifest.json']
+            raw = self.bucket.get('content/blobs/'+spec['sha256'])[0]
+            self.assertNotIn(b'art.png',raw)
+            self.assertNotIn(b'cover.webp',raw)
+        for lang in ('en','zh-CN'):
+            def doc(name):
+                return next(data for path,data in docs.items() if path.endswith('/'+lang+'/'+name))
+            self.assertEqual([s['id'] for s in doc('gallery.json')['stickers']], [8])
+            mission, = doc('global-systems.json')['missions']
+            self.assertEqual([s['id'] for s in mission['stages']], [1,2])
+            self.assertEqual(mission['sections'][0]['taskCount'],2)
+            self.assertEqual(mission['rewardNames'], ['Independent reward'])
+            self.assertEqual(mission['previewRewards'][0]['count'],4)
+        self.decide('publish','music-3')
+        self.decide('publish','remaining')
+        self.assertNotIn('public/gallery/art.png', self.public()[2])
 
     def test_event_header_does_not_publish_child_rows_or_asset(self):
         self.decide('publish','event-4')

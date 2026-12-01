@@ -54,18 +54,31 @@ def item_directory(catalog, modes, library):
             raise ValueError('invalid or duplicate review item')
         items[key] = {'id': key, 'kind': kind, 'name': name or key}
 
+    def opening(key, **fields):
+        values = {name: value for name, value in fields.items() if value}
+        if values:
+            items[key].setdefault('opening', {}).update(values)
+
     for kind in COLLECTIONS:
         for row in catalog.get(kind, []):
             add(row['id'], kind, row.get('displayName') or row.get('title'))
+            opening(row['id'], startAt=row.get('startAt'))
     for row in library.get('entries', []):
         add(row['id'], 'stories', row.get('title'))
+        opening(row['id'], friendshipLevel=row.get('friendshipLevel'))
     for event in modes.get('events', {}).get('records', []):
         key = 'event-' + str(event['id'])
         add(key, 'events', event.get('name'))
+        schedule = event.get('schedule', {})
+        if schedule.get('startAt'):
+            opening(key, startAt=schedule['startAt'], timeZone=schedule.get('timeZone'))
         for episode in event.get('story', {}).get('episodes', []):
             episode_key = 'story-entry-main-' + str(episode['id'])
             if episode_key not in items:
                 add(episode_key, 'stories', episode.get('name'))
+            if episode.get('requiredPoints'):
+                details = items[episode_key].setdefault('opening', {})
+                details.setdefault('eventPoints', {})[key] = episode['requiredPoints']
         groups[key].add(key)
         groups[key].update(event_children(event) & items.keys())
     for key, row in items.items():

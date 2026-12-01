@@ -89,6 +89,29 @@ function itemPicker(items, identity, el, remaining) {
   return {wrapper, picker};
 }
 
+function configuredTime(opening) {
+  const zone = opening.timeZone === 'Asia/Tokyo' ? '日本时间 UTC+9' : opening.timeZone || '原表未标时区';
+  return `${opening.startAt}（${zone}）`;
+}
+
+function renderOpening(host, item, group, items, el) {
+  host.replaceChildren();
+  const opening = item.opening || {};
+  function fact(name, value) { host.append(el('dt', name), el('dd', value)); }
+  if (opening.startAt) fact(group ? '活动配置开始时间' : '游戏配置开放时间', configuredTime(opening));
+  else fact('游戏配置开放时间', '未提供单项时间');
+  if (item.kind === 'stories') {
+    for (const id of item.events || []) {
+      const event = items[id];
+      if (event?.opening?.startAt) fact('关联活动开始', `${event.name} · ${configuredTime(event.opening)}`);
+      const points = opening.eventPoints?.[id];
+      if (points) fact('解锁条件', `${event?.name || id} · 活动积分 ${points}`);
+    }
+    if (opening.friendshipLevel) fact('解锁条件', `羁绊等级 ${opening.friendshipLevel}`);
+  }
+  if (!group && item.state === 'scheduled' && item.at) fact('已定时发布', displayTime(item.at) + '（北京时间）');
+}
+
 export function renderPublicationReview({node, profile, enabled, el, api, status, refresh, confirm}) {
   const section = el('section', null, 'content-review');
   section.append(el('h4', '公开前审核'));
@@ -123,15 +146,38 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
       const controls = items ? itemPicker(items, identity, el, row.remaining) : null;
       const picker = controls?.picker;
       if (controls) card.append(controls.wrapper);
-      const label = el('label', '正式公开时间（北京时间）');
+      const panel = el('section', null, 'review-publish-panel');
+      const heading = el('h5'), badge = el('span', '', 'review-selected-state');
+      const header = el('div', null, 'review-selected-heading'); header.append(heading, badge);
+      const facts = el('dl', null, 'review-opening');
+      const label = el('label', '网站定时发布时间（北京时间）');
       const input = document.createElement('input'); input.type = 'datetime-local';
-      input.value = drafts.get(identity) ?? (row.publishAt == null ? '' : new Date(row.publishAt * 1000 + 8 * 3600000).toISOString().slice(0, 16));
-      input.addEventListener('input', () => drafts.set(identity, input.value)); label.append(input);
-      const actions = el('div', null, 'toolbar'), message = el('p', '', 'caption'); message.setAttribute('role', 'status');
+      const draftKey = () => identity + ':' + (picker?.value || '');
+      input.addEventListener('input', () => drafts.set(draftKey(), input.value)); label.append(input);
+      const actions = el('div', null, 'review-publish-actions'), immediate = el('div', null, 'toolbar');
+      const schedule = el('details', null, 'review-publish-schedule');
+      schedule.append(el('summary', '定时发布'), label);
+      const message = el('p', '', 'caption'); message.setAttribute('role', 'status');
+      actions.append(immediate);
       const canWrite = enabled && node.canPublish;
       if (!canWrite) message.textContent = '当前账号或工作台尚未开放发布审核操作。';
       else if (submitted.has(identity)) message.textContent = submitted.get(identity);
       const ordered = items ? Object.keys(items).sort() : [];
+      function selectedDetails() {
+        const [type, ordinal] = (picker?.value || '').split('-');
+        const group = type === 'group';
+        const item = items?.[ordered[Number(ordinal)]];
+        heading.textContent = item ? item.name : type === 'remaining' ? '整版其他变更' : picker ? '请选择审核对象' : '整批发布';
+        badge.textContent = item ? (group ? '活动整组' : kinds[item.kind] + ' · ' + reviewStates[reviewState(item)]) : '';
+        badge.hidden = !item;
+        if (item) renderOpening(facts, item, group, items, el);
+        else facts.replaceChildren();
+        facts.hidden = !facts.childElementCount;
+        const at = picker ? (!group && item?.at) : row.publishAt;
+        input.value = drafts.get(draftKey()) ?? (at ? new Date(at * 1000 + 8 * 3600000).toISOString().slice(0,16) : '');
+      }
+      selectedDetails();
+      picker?.addEventListener('change', selectedDetails);
       function applicable(action) {
         if (!picker || ['process','cancel'].includes(action)) return true;
         if (picker.value === 'remaining') return action === 'publish';
@@ -178,9 +224,12 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
           message.textContent = submitted.get(identity);
           await refresh();
         });
-        actions.append(button);
+        if (action === 'schedule') { schedule.append(button); actions.append(schedule); }
+        else immediate.append(button);
+        button.dataset.action = action;
       }
-      card.append(label, actions, message);
+      panel.append(header, facts, actions, message);
+      card.append(panel);
     }
     section.append(card);
   }

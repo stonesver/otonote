@@ -1,0 +1,43 @@
+name: Deploy reviewed content gateway
+on: workflow_dispatch
+permissions:
+  actions: read
+  contents: read
+jobs:
+  deploy:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    environment: content-r2-production
+    concurrency: reviewed-content-gateway
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require successful push CI for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run list --repo "$GITHUB_REPOSITORY" --workflow check.yml --branch "${GITHUB_REF_NAME}" \
+            --commit "$GITHUB_SHA" --event push --status success --json databaseId | jq -e 'length > 0'
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Deploy and check the gateway
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SITE: ${{ vars.STATIC_SITE_ORIGIN }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/gateway" --no-audit --no-fund wrangler@4.149.0
+          cfg=deploy/r2-content-gateway.wrangler.example.json
+          wrangler="$RUNNER_TEMP/gateway/node_modules/.bin/wrangler"
+          "$wrangler" versions upload --config "$cfg" | tee "$RUNNER_TEMP/gateway-upload.log"
+          id=$(sed -nE 's/.*Worker Version ID: ([0-9a-f-]{36}).*/\1/p' "$RUNNER_TEMP/gateway-upload.log" | tail -1)
+          [[ "$id" =~ ^[0-9a-f-]{36}$ ]]
+          "$wrangler" versions deploy "$id@100%" --yes --config "$cfg"
+          for path in /content/current.json /content/jp/current.json; do
+            manifest=$(curl -fsS --retry 3 "$SITE$path" | jq -er '.manifest')
+            curl -fsSI --retry 3 "$SITE$manifest" >/dev/null
+          done

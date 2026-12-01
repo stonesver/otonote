@@ -119,17 +119,19 @@ jobs:
         run: |
           set -euo pipefail
           cfg="$STATIC_ROOT/wrangler.json"
+          candidate="${STATIC_WORKER_NAME}-candidate"
+          checked_url="https://${candidate}.${WORKER_URL#https://${STATIC_WORKER_NAME}.}"
+          jq --arg name "$candidate" '.name = $name | .preview_urls = false' "$cfg" > "$STATIC_ROOT/candidate.json"
+          wrangler deploy --config "$STATIC_ROOT/candidate.json"
+          echo "url=$checked_url" >> "$GITHUB_OUTPUT"
           if [[ "$BOOTSTRAP" == true ]]; then
             python -m tools.static_site_bootstrap
             wrangler deploy --config "$cfg"
-            echo "url=$WORKER_URL" >> "$GITHUB_OUTPUT"
           else
             wrangler versions upload --config "$cfg" | tee "$RUNNER_TEMP/static-upload.log"
             id=$(sed -nE 's/.*Worker Version ID: ([0-9a-f-]{36}).*/\1/p' "$RUNNER_TEMP/static-upload.log" | tail -1)
-            url=$(sed -nE 's/.*Version Preview URL: (https:\/\/[^[:space:]]+).*/\1/p' "$RUNNER_TEMP/static-upload.log" | tail -1)
-            [[ -n "$id" && "$url" == https://*.workers.dev ]]
+            [[ -n "$id" ]]
             echo "id=$id" >> "$GITHUB_OUTPUT"
-            echo "url=$url" >> "$GITHUB_OUTPUT"
           fi
       - name: Check candidate on the public Worker URL
         if: steps.prepare.outputs.changed == 'true'
@@ -172,6 +174,16 @@ jobs:
           if [[ "$active" == "$VERSION" ]]; then
             wrangler rollback "$PREVIOUS" --config "$cfg" --yes --message "Active static page verification failed"
           fi
+      - name: Close historical version URLs after verifying production
+        if: steps.prepare.outputs.changed == 'true'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          curl -fsS -X POST -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' \
+            --data '{"enabled":true,"previews_enabled":false}' \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$STATIC_WORKER_NAME/subdomain" \
+            | jq -e '.success and .result.enabled and (.result.previews_enabled == false)'
       - name: Record successful delivery
         if: steps.prepare.outputs.changed == 'true'
         env: *r2

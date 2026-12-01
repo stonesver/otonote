@@ -79,7 +79,7 @@ Global（港澳台、韩服、EN）共用审核，JP 独立审核。工作台按
 2. 在无在途发布的维护窗口中，先核对当前和上一版确实可公开，以及两服当前／上一版 HTML 引用的资源闭包。从默认分支运行 `retry-content-publication.yml`，选择 `region=global`、`mode=bootstrap`，发布编号留空（内部以 Actions 写凭据执行 `python -m tools.publication_review bootstrap`），校验现有 manifest 并授权这四个指针引用的快照，然后写入审核策略。该命令不批量授权历史候选；若页面仍引用其他历史根目录，先整理已确认可公开的引用再开启网关门禁。
 3. 将 Worker `PUBLICATION_REVIEW` 设置为 `required` 并部署。每次候选 JSON、manifest、媒体、HEAD、Range 请求都先核对公开许可；未批准返回不可缓存的 404，控制状态异常返回 503。公开 bucket 保持私有，禁用其他公开 bucket 域名和源站绕行入口。按实际受影响 URL 清理 CDN 中以前提前展示的内容缓存；已经被用户保存的副本不能通过网关收回。
 4. 配置[工作台审核入口及出站权限](../../deploy/admin/R2_DELIVERY.md#开启发布审核操作)。常驻管理服务每分钟读取既有健康采样，到点才触发固定恢复工作流，不新增高频 Actions 轮询，也不访问游戏接口。恢复工作流重新核对候选与决定版本、文件清单、公开基线，全部通过后授权资源并切换指针。服务停机、采样过期或网络失败会延后发布。
-5. 部署支持撤回记录的内容网关、静态 Worker、Actions 和管理服务。静态 Worker 需要内容桶读取绑定与 Worker 优先路由；旧 Worker 版本按资产优先提供页面时，迁移到独立的新 Worker，切换路由后关闭旧 Worker 的公开预览与 workers.dev 入口。新 Worker 的版本预览也执行同一许可检查。对已切换到 Workers 的站点，在源站 HTTPS 配置加入[源站关闭公开副本示例](../../deploy/reviewed-content-origin.locations.conf.example)，核对旧 HTML、payload、静态媒体和 JSON 无旁路。按原缓存策略清理仍可能缓存的受影响 URL。两服分别运行恢复工作流的 `inventory` 建立既有内容的逐项审核清单。该操作只写审核资料。
+5. 部署支持撤回记录的内容网关、静态 Worker、Actions 和管理服务。静态 Worker 需要内容桶读取绑定与 Worker 优先路由；静态交付先将本次代码及资产送到独立的候选 Worker 验收，再激活现有正式 Worker，核验正式入口后关闭历史版本的公开预览 URL。对已切换到 Workers 的站点，在源站 HTTPS 配置加入[源站关闭公开副本示例](../../deploy/reviewed-content-origin.locations.conf.example)，核对旧 HTML、payload、静态媒体和 JSON 无旁路。按原缓存策略清理仍可能缓存的受影响 URL。两服分别运行恢复工作流的 `inventory` 建立既有内容的逐项审核清单。该操作只写审核资料。
 6. 用候选批次验收待审直链拒绝、暂缓、定时未到、到期放行、旧决定拒绝，再核对现有内容和下载入口、两服两语言页面与 HTML 回执。迁移只有这些线上检查通过后才算完成。
 
 仅 UI／管理服务回退时保留 R2 审核策略和网关门禁；不能通过回退旧发布器或关闭网关门禁恢复发布。已获准快照可按原流程回滚，未授权快照不能用回滚绕过审核。

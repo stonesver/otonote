@@ -76,7 +76,7 @@ class SitePackageTests(unittest.TestCase):
                 root, assets, "https://example.invalid", "example-worker", "HEAD"
             )
             cfg = json.loads((root / "wrangler.json").read_text())
-            self.assertFalse(cfg["assets"]["run_worker_first"])
+            self.assertTrue(cfg["assets"]["run_worker_first"])
             self.assertFalse({"routes", "route"} & cfg.keys())
             headers_text = (assets / "_headers").read_text()
             self.assertNotIn("noindex", headers_text)

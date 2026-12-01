@@ -17,7 +17,10 @@ on:
         required: true
         default: verify
         type: choice
-        options: [verify, promote, publish, schedule, hold, bootstrap]
+        options: [verify, promote, publish, schedule, hold, withdraw, cancel, process, inventory, bootstrap]
+      target:
+        description: Item or event group from the private review
+        type: string
       revision:
         description: Pending review revision shown in the workbench
         required: false
@@ -49,6 +52,7 @@ jobs:
       PUBLICATION: ${{ inputs.publication }}
       MODE: ${{ inputs.mode }}
       REVIEW_REVISION: ${{ inputs.revision }}
+      REVIEW_TARGET: ${{ inputs.target }}
       PUBLISH_AT: ${{ inputs.publish_at }}
     steps:
       - uses: actions/checkout@v4
@@ -72,12 +76,15 @@ jobs:
             bootstrap)
               [[ "$REGION" == global && -z "$PUBLICATION" ]] || exit 1
               python -m tools.publication_review bootstrap > "$RUNNER_TEMP/review-result.json" ;;
+            inventory)
+              python -m tools.publication_review inventory --region "$REGION" > "$RUNNER_TEMP/review-result.json" ;;
             verify|promote)
               python -m tools.r2_publication "$MODE" --region "$REGION" \
                 --publication "$PUBLICATION" --source-run "retry-${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" \
                 > "$RUNNER_TEMP/review-result.json" ;;
-            publish|schedule|hold)
+            publish|schedule|hold|withdraw|cancel|process)
               args=()
+              if [[ -n "$REVIEW_TARGET" ]]; then args+=(--target "$REVIEW_TARGET"); fi
               if [[ "$MODE" == schedule ]]; then args+=(--publish-at "$PUBLISH_AT"); fi
               python -m tools.publication_review "$MODE" --region "$REGION" \
                 --publication "$PUBLICATION" --revision "$REVIEW_REVISION" "${args[@]}" \

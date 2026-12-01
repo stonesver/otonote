@@ -21,7 +21,7 @@ test('gateway serves current without cache and supports media ranges', async () 
     body: new TextEncoder().encode('hello'), size: 5, httpEtag: '"one"',
     writeHttpMetadata(headers) { headers.set('Content-Type', 'text/plain'); },
   };
-  const env = {CONTENT: {
+  const env = {PUBLICATION_REVIEW: 'disabled', CONTENT: {
     async get(key, options) { if (key.startsWith('content/storage/')) return null; calls.push([key, options]); return object; },
     async head(key) { calls.push([key, 'head']); return object; },
   }};
@@ -39,7 +39,7 @@ test('gateway serves current without cache and supports media ranges', async () 
 });
 
 test('gateway refuses writes, query strings and internal release files', async () => {
-  const env = {CONTENT: {get() {throw Error('unexpected read');}, head() {throw Error('unexpected read');}}};
+  const env = {PUBLICATION_REVIEW: 'disabled', CONTENT: {get() {throw Error('unexpected read');}, head() {throw Error('unexpected read');}}};
   const post = await gateway.fetch(new Request('https://ournotes.stonebg.cn/content/current.json', {method: 'POST'}), env);
   assert.equal(post.status, 405);
   const query = await gateway.fetch(new Request('https://ournotes.stonebg.cn/content/current.json?debug=1'), env);
@@ -52,7 +52,7 @@ test('full-span R2 metadata does not make ordinary GET or HEAD partial', async (
   const object = {body: new TextEncoder().encode('{}\n'), size: 3,
     httpEtag: '"one"', range: {offset: 0, length: 3},
     writeHttpMetadata(headers) {headers.set('Content-Type', 'application/json');}};
-  const env = {CONTENT: {async get() {return object;}, async head() {return object;}}};
+  const env = {PUBLICATION_REVIEW: 'disabled', CONTENT: {async get() {return object;}, async head() {return object;}}};
   for (const path of ['/content/current.json', `/content/releases/${id}/en/catalog.json`]) {
     for (const method of ['GET', 'HEAD']) {
       const result = await gateway.fetch(new Request('https://example.org' + path, {method}), env);
@@ -115,14 +115,14 @@ function sharedFixture() {
       return bytes ? {size: bytes.length, httpEtag: '"verified"', writeHttpMetadata() {}} : null;
     },
   };
-  const env = {CONTENT: bucket};
+  const env = {PUBLICATION_REVIEW: 'disabled', CONTENT: bucket};
   const url = `https://ournotes.stonebg.cn/content/releases/${id}/${path}`;
   return {env, objects, calls, path, data, entry, descriptor, descriptorKey, url, h};
 }
 
 test('review gate blocks candidate JSON, media, HEAD and Range until approved', async () => {
   const f = sharedFixture();
-  f.env.PUBLICATION_REVIEW = 'required';
+  delete f.env.PUBLICATION_REVIEW; // New gateways default to closed.
   const access = `content/access/${id}.json`;
   const jsonPath = `content/releases/${id}/en/catalog.json`;
   f.objects.set(jsonPath, Buffer.from('{}'));
@@ -392,4 +392,36 @@ test('positive lookup cache evicts old keys instead of growing without bound', a
   const before = controls();
   assert.equal((await request(paths[0])).status, 200);
   assert.ok(controls() > before, 'old lookup and its shard must be evicted within the bounds');
+});
+
+test('withdrawal closes previously admitted JSON and media including warmed lookups', async () => {
+  const f = sharedFixture();
+  f.env.PUBLICATION_REVIEW = 'required';
+  const permission = {schemaVersion:1, releaseId:id, region:'global', manifestSha256:f.descriptor.manifestSha256};
+  f.objects.set(`content/access/${id}.json`, encode(permission));
+  f.objects.set(`content/releases/${id}/en/catalog.json`, encode({}));
+  assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 200);
+  f.objects.set('content/reviews/global/visibility.json', encode({epoch:'c'.repeat(24)}));
+  for (const path of [f.url, f.url.replace(f.path, 'en/catalog.json')]) {
+    for (const options of [{}, {method:'HEAD'}, {headers:{Range:'bytes=0-1'}}]) {
+      const result = await gateway.fetch(new Request(path, options), f.env);
+      assert.equal(result.status, 404);
+      assert.equal(result.headers.get('Cache-Control'), 'no-store');
+    }
+  }
+});
+
+test('previous chart links serve only charts present in the clean publication', async () => {
+  const f = sharedFixture(), clean = 'c'.repeat(24);
+  f.env.PUBLICATION_REVIEW = 'required';
+  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'jp', manifestSha256:f.descriptor.manifestSha256}));
+  f.objects.set('content/reviews/jp/visibility.json', encode({epoch:clean}));
+  for (const key of ['music-chart-10','music-chart-11']) {
+    const path = 'en/music-charts/' + key + '.json';
+    f.objects.set(`content/releases/${id}/${path}`, encode({old:true}));
+    if (key.endsWith('11')) f.objects.set(`content/releases/${clean}/${path}`, encode({approved:true}));
+    const res = await gateway.fetch(new Request(f.url.replace(f.path, path)),f.env);
+    assert.equal(res.status, key.endsWith('11') ? 200 : 404);
+    if (res.ok) assert.deepEqual(await res.json(), {approved:true});
+  }
 });

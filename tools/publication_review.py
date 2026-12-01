@@ -36,10 +36,12 @@ def access_key(identifier):
     return f'content/access/{identifier}.json'
 
 
-def grant(bucket, pointer, region):
+def grant(bucket, pointer, region, *, token=None):
     identifier = pointer['manifest'].split('/')[3]
     value = canonical({'schemaVersion': 1, 'releaseId': identifier,
                        'region': region, 'manifestSha256': pointer['sha256']})
+    if token is not None:
+        value = canonical({**json.loads(value), 'epoch': token})
     key = access_key(identifier)
     bucket.put_new(key, value, content_type='application/json', cache_control='no-store', sha256=digest(value))
     if bucket.get(key)[0] != value:
@@ -49,7 +51,12 @@ def grant(bucket, pointer, region):
 def has_access(bucket, pointer, region):
     identifier = pointer['manifest'].split('/')[3]
     item = bucket.get(access_key(identifier))
-    return item is not None and json.loads(item[0]) == {
+    if item is None:
+        return False
+    from tools.item_publication import epoch
+    record = json.loads(item[0])
+    token = record.pop('epoch', None)
+    return token == epoch(bucket, region) and record == {
         'schemaVersion': 1, 'releaseId': identifier, 'region': region, 'manifestSha256': pointer['sha256']}
 
 
@@ -57,7 +64,7 @@ def read(bucket, region):
     item = bucket.get(review_key(region))
     if item is None:
         return None, None
-    if len(item[0]) > 256 * 1024:
+    if len(item[0]) > 1024 * 1024:
         raise ValueError('oversized publication review')
     value = json.loads(item[0])
     if (value.get('schemaVersion') != 1 or value.get('region') != region
@@ -70,7 +77,10 @@ def read(bucket, region):
 
 
 def save(bucket, region, value, etag):
-    bucket.replace(review_key(region), canonical(value), etag,
+    raw = canonical(value)
+    if len(raw) > 1024 * 1024:
+        raise ValueError('oversized publication review')
+    bucket.replace(review_key(region), raw, etag,
                    content_type='application/json', cache_control='no-store')
     return value
 
@@ -110,13 +120,16 @@ def summary(bucket, release, manifest, previous):
     return result
 
 
-def register(bucket, region, publication, release, raw, manifest):
+def register(bucket, region, publication, release, raw, manifest, inventory_records=None):
     if not enabled(bucket):
         return
     pointer, identifier = parse_pointer(raw, region)
     old, etag = read(bucket, region)
     if old and old['releaseId'] == identifier and old['manifestSha256'] == pointer['sha256'] and old['status'] != 'stale':
         return old  # A repeated production run must not reset a hold or scheduled decision.
+    if old and ('operation' in old or old.get('remaining') == 'scheduled' or any(
+            v['state'] == 'withdrawing' for v in old.get('summary', {}).get('items', {}).values())):
+        raise ValueError('finish the outstanding item publication before replacing its candidate')
     current = bucket.get(pointer_key(region))
     previous = json.loads(current[0]) if current else None
     value = {'schemaVersion': 1, 'region': region, 'serverScopes': SCOPES[region],
@@ -125,6 +138,33 @@ def register(bucket, region, publication, release, raw, manifest):
              'status': 'published' if has_access(bucket, pointer, region) else 'pending',
              'publishAt': None, 'updatedAt': time.time(),
              'summary': summary(bucket, release, manifest, previous)}
+    from tools.review_snapshot import directory_items, item_signatures
+    from tools.item_publication import remote_items, inventory
+    items = directory_items(release)
+    if items or old and 'candidate' in old:
+        existing = remote_items(bucket, previous, region) if previous else {}
+        from tools.item_publication import save_signatures, load_signatures
+        candidate_sigs = item_signatures(release, manifest, inventory_records or {})
+        save_signatures(bucket, region, pointer, candidate_sigs)
+        previous_sigs = load_signatures(bucket, region, previous) if previous else {}
+        value.update(remaining='pending', candidate=pointer, public=previous, candidateItems=sorted(items),
+                     anchor=old.get('anchor') if old and old.get('anchor') else previous)
+        value['summary']['items'] = inventory(items, existing)
+        for key, item in value['summary']['items'].items():
+            if item['visible'] and key in candidate_sigs and previous_sigs.get(key) == candidate_sigs[key]:
+                item['state'] = 'published'
+        if old:
+            for key, prior in old.get('summary', {}).get('items', {}).items():
+                if prior['state'] == 'held' and key not in value['summary']['items']:
+                    value['summary']['items'][key] = {**prior, 'visible': False}
+            for key, item in value['summary']['items'].items():
+                prior = old.get('summary', {}).get('items', {}).get(key, {})
+                if 'groups' in prior and item['visible'] and item['kind'] != 'events':
+                    item['groups'] = [g for g in prior['groups'] if g in item['events']]
+                if prior.get('state') == 'held':
+                    item['state'] = 'held'
+        from tools.item_publication import timing
+        timing(value)
     return save(bucket, region, value, etag)
 
 
@@ -133,6 +173,8 @@ def authorize(bucket, pointer, region, *, now=None, write=False):
     if not enabled(bucket) or has_access(bucket, pointer, region):
         return True
     value, _ = read(bucket, region)
+    if value and 'candidate' in value:
+        return False  # Item decisions authorize only separately sealed views.
     epoch = time.time() if now is None else now
     allowed = (value is not None and value['releaseId'] == pointer['manifest'].split('/')[3]
                and value['manifestSha256'] == pointer['sha256'] and value['status'] == 'scheduled'
@@ -147,9 +189,14 @@ def pending_matches(bucket, region, pointer, current_sha):
     if not enabled(bucket):
         return False
     value, _ = read(bucket, region)
-    if (not value or value['status'] not in {'pending', 'scheduled', 'held'}
+    if (not value or value['status'] == 'stale'
             or value['releaseId'] != pointer['manifest'].split('/')[3]
             or value['manifestSha256'] != pointer['sha256']):
+        return False
+    if 'candidate' in value:
+        active = bucket.get(pointer_key(region))
+        return bool(active and digest(active[0]) == current_sha and json.loads(active[0]) == value.get('public'))
+    if value['status'] not in {'pending', 'scheduled', 'held'}:
         return False
     from tools.r2_publication import publication_key
     item = bucket.get(publication_key(region, value['publication']))
@@ -159,28 +206,44 @@ def pending_matches(bucket, region, pointer, current_sha):
     return record['expectedCurrent'] == current_sha and json.loads(record['pointer']) == pointer
 
 
-def decide(bucket, region, publication, revision, action, publish_at=None, *, now=None):
+def decide(bucket, region, publication, revision, action, publish_at=None, *, now=None, target=None):
     if not enabled(bucket):
         raise ValueError('publication review is not enabled')
     value, etag = read(bucket, region)
     if value is None or value['publication'] != publication or value['revision'] != revision:
         raise ValueError('publication review changed; reload before deciding')
-    if value['status'] in {'published', 'stale'}:
+    granular = 'candidate' in value
+    if value['status'] == 'stale' or (not granular and value['status'] == 'published'):
         raise ValueError('publication is no longer pending')
     epoch = time.time() if now is None else now
+    if action == 'cancel' and granular:
+        from tools.item_publication import cancel_operation
+        cancel_operation(bucket, value)
+        value.update(revision=revision + 1, updatedAt=epoch)
+        return save(bucket, region, value, etag)
     if action == 'publish':
         # An elapsed schedule already authorizes this batch. Preserve its identity
         # while verification runs, so the next timer tick cannot dispatch it again.
-        if value['status'] == 'scheduled' and value['publishAt'] <= epoch:
+        if not granular and value['status'] == 'scheduled' and value['publishAt'] <= epoch:
             return value
         publish_at = epoch
     elif action == 'schedule':
         if type(publish_at) not in (int, float) or not math.isfinite(publish_at) or not epoch < publish_at <= 253402300799:
             raise ValueError('a future confirmed publication time is required')
-    elif action == 'hold':
+    elif action == 'hold' or (granular and action == 'withdraw'):
         publish_at = None
     else:
         raise ValueError('unknown publication decision')
+    if granular:
+        from tools.item_publication import plan, timing
+        if not target:
+            raise ValueError('an explicit review item or event group is required')
+        plan(value, action, target, publish_at)
+        timing(value)
+        value.update(revision=revision + 1, updatedAt=epoch)
+        return save(bucket, region, value, etag)
+    if target:
+        raise ValueError('candidate needs an item review inventory')
     value.update(status='held' if action == 'hold' else 'scheduled', publishAt=publish_at,
                  revision=revision + 1, updatedAt=epoch)
     return save(bucket, region, value, etag)
@@ -191,6 +254,9 @@ def process(bucket, region, *, source_run):
         return {'status': 'disabled'}
     value, etag = read(bucket, region)
     epoch = time.time()
+    if value and 'candidate' in value and value['status'] != 'stale':
+        from tools.item_publication import run
+        return run(bucket, region, value, etag, source_run)
     if not value or value['status'] != 'scheduled' or value['publishAt'] > epoch:
         return {'status': value['status'] if value else 'empty'}
     from tools.r2_publication import retry, publication_key
@@ -237,12 +303,49 @@ def bootstrap(bucket):
     return {'status': 'enabled'}
 
 
+def initialize_items(bucket, region):
+    """Index the active legacy candidate without granting or changing public access."""
+    from tools.item_publication import remote_items, inventory, seed_signatures
+    from tools.r2_publication import publication_key
+    if not enabled(bucket):
+        raise ValueError('publication review must be enabled')
+    row, etag = read(bucket, region)
+    if row and 'candidate' in row:
+        return {'status': 'unchanged'}
+    public = json.loads(bucket.get(pointer_key(region))[0])
+    if row and row['status'] != 'stale':
+        saved = bucket.get(publication_key(region, row['publication']))
+        source = json.loads(json.loads(saved[0])['pointer'])
+    else:
+        # Capture an immutable review identity from this workflow invocation.
+        import os
+        publication = os.environ['GITHUB_RUN_ID'] + '_' + os.environ['GITHUB_RUN_ATTEMPT']
+        source = public
+        row = {'schemaVersion': 1, 'region': region, 'serverScopes': SCOPES[region], 'publication': publication,
+               'revision': 0, 'summary': {'entities': [], 'changedProjectionCount': 0, 'changedProjections': []}}
+    existing = remote_items(bucket, public, region)
+    items = remote_items(bucket, source, region)
+    row['summary']['items'] = inventory(items, existing)
+    public_sigs = seed_signatures(bucket, region, public)
+    candidate_sigs = public_sigs if source == public else seed_signatures(bucket, region, source)
+    for key, item in row['summary']['items'].items():
+        if key in public_sigs and public_sigs[key] == candidate_sigs.get(key):
+            item['state'] = 'published'
+    row.update(remaining='published' if source == public else 'pending', candidate=source, candidateItems=sorted(items), public=public, anchor=public,
+               releaseId=source['manifest'].split('/')[3], manifestSha256=source['sha256'],
+               contentReleaseId=source['contentReleaseId'], status='published' if source == public else 'pending',
+               publishAt=None, updatedAt=time.time(), revision=row['revision']+1)
+    save(bucket, region, row, etag)
+    return {'status': 'indexed'}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('bootstrap', 'process', 'publish', 'schedule', 'hold'))
+    parser.add_argument('action', choices=('bootstrap', 'process', 'publish', 'schedule', 'hold', 'withdraw', 'cancel', 'inventory'))
     parser.add_argument('--region', choices=tuple(SCOPES))
     parser.add_argument('--publication')
     parser.add_argument('--revision', type=int)
+    parser.add_argument('--target')
     parser.add_argument('--publish-at', type=float)
     parser.add_argument('--source-run', default='review')
     args = parser.parse_args(argv)
@@ -253,8 +356,16 @@ def main(argv=None):
         else:
             if args.region is None:
                 parser.error('region is required')
-            if args.action != 'process':
-                decide(bucket, args.region, args.publication, args.revision, args.action, args.publish_at)
+            if args.action == 'inventory':
+                result = initialize_items(bucket, args.region)
+                print(json.dumps(result))
+                return
+            if args.action == 'process':
+                current, _ = read(bucket, args.region)
+                if not current or current['revision'] != args.revision or current['publication'] != args.publication:
+                    raise ValueError('review changed before scheduled processing')
+            else:
+                decide(bucket, args.region, args.publication, args.revision, args.action, args.publish_at, target=args.target)
             result = process(bucket, args.region, source_run=args.source_run)
         # Private names and diffs must never appear in a public Actions log.
         print(json.dumps({'status': result['status']}))

@@ -1,0 +1,6 @@
+# Install inside the HTTPS server block when the two Workers own public delivery.
+# Keep the private exporter and the operational site-status routes available.
+if ($uri ~ "^/(content|rendered|global|jp)(/|$)") { return 404; }
+# Legacy static game data must not expose copies outside the reviewed namespace.
+if ($uri ~ "^/(media|gallery|live2d|immersive|auto-stage|growth|system-banners|mission-rewards|costumes)(/|$)") { return 404; }
+if ($uri ~ "^/data/(?!qqbot/|qqbot$)") { return 404; }

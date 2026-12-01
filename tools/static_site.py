@@ -158,7 +158,7 @@ def link_tree(source, dest):
                 os.link(file, to)
 
 
-def package(root, assets, origin, worker, worker_revision):
+def package(root, assets, origin, worker, worker_revision, *, epochs=None, pairs=None):
     if not re.fullmatch(r"[a-z0-9-]+", worker):
         raise ValueError("Invalid Worker name")
     shell = (root / "code/current/index.html").read_bytes()
@@ -190,13 +190,14 @@ def package(root, assets, origin, worker, worker_revision):
         "compatibility_flags": ["global_fetch_private_origin"],
         "workers_dev": True,
         "preview_urls": True,
-        "vars": {"SITE_ORIGIN": origin},
+        "vars": {"SITE_ORIGIN": origin, "RENDER_EPOCHS": epochs or {}, "RENDER_PAIRS": pairs or {}},
+        "r2_buckets": [{"binding": "CONTENT", "bucket_name": os.environ.get("R2_PUBLIC_BUCKET", "otonote-public-content")}],
         "assets": {
             "directory": "assets",
             "binding": "ASSETS",
             "html_handling": "force-trailing-slash",
             "not_found_handling": "none",
-            "run_worker_first": False,
+            "run_worker_first": True,
         },
     }
     (root / "wrangler.json").write_text(json.dumps(config, indent=2))
@@ -370,7 +371,12 @@ def build(root, public, store, desired, live, origin, worker):
     if desired["code"] == live.get("inputs", {}).get("code"):
         # Older live records predate the Worker revision field.
         worker_revision = live.get("workerRevision", os.environ["VERIFIED_REVISION"])
-    package(root, assets, origin, worker, worker_revision)
+    epochs = {}
+    for region, pointer in desired['pointers'].items():
+        identifier = pointer['manifest'].split('/')[3]
+        raw = public.control(f'content/access/{identifier}.json')
+        epochs[region] = json.loads(raw).get('epoch') if raw else None
+    package(root, assets, origin, worker, worker_revision, epochs=epochs, pairs=pairs)
     (root / "release.json").write_text(json.dumps({
         "inputs": desired, "pairs": pairs, "workerRevision": worker_revision,
     }))

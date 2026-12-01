@@ -40,7 +40,7 @@ def record_prepared(bucket, region, publication, expected_current, release, raw,
     if saved is None or saved[0] != body:
         raise ValueError('publication record differs from sealed content')
     from tools.publication_review import register
-    register(bucket, region, publication, release, raw, manifest)
+    register(bucket, region, publication, release, raw, manifest, inventory)
     return {'status': 'recorded', 'publication': publication, 'releaseId': manifest['root'].split('/')[3]}
 
 

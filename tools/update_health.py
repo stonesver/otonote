@@ -26,16 +26,16 @@ def timestamp(value):
     return result.timestamp()
 
 
-def read_json(path, now, max_age=None):
+def read_json(path, now, max_age=None, *, limit=1024 * 1024):
     path = Path(path)
     stat = path.stat()
-    if path.is_symlink() or not path.is_file() or stat.st_size > 1024 * 1024:
+    if path.is_symlink() or not path.is_file() or stat.st_size > limit:
         raise ValueError('unsafe sample')
     if max_age is not None and not -60 <= now - stat.st_mtime <= max_age:
         raise ValueError('stale sample')
     with path.open('rb') as source:
-        raw = source.read(1024 * 1024 + 1)
-    if len(raw) > 1024 * 1024:
+        raw = source.read(limit + 1)
+    if len(raw) > limit:
         raise ValueError('oversized sample')
     value = json.loads(raw)
     if not isinstance(value, dict):
@@ -215,7 +215,7 @@ def write_atomic(path, report):
     fd, temporary = tempfile.mkstemp(prefix='.health-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w') as output:
-            json.dump(report, output, separators=(',', ':'), allow_nan=False)
+            json.dump(report, output, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
             output.write('\n')
             output.flush()
             os.fsync(output.fileno())
@@ -240,7 +240,7 @@ def main():
         parser.error('budget must be positive')
     now = time.time()
     try:
-        previous = read_json(args.output, now)
+        previous = read_json(args.output, now, limit=3 * 1024 * 1024)
     except (OSError, ValueError):
         previous = {}
     observed = sample(S3Bucket.from_environment(), args.delivery, args.ranking, args.disk, args.budget, now, args.worker, args.trigger_state)

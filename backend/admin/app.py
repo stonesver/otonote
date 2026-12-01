@@ -248,7 +248,10 @@ def create_admin(config, transport=request_json, publication_dispatch=None):
                     for profile in state['profiles'] if profile.get('productionOwner') == 'github-actions-r2']
             candidates = [row.get('regions', {}).get(decision['region']) for row in rows if row.get('status') == 'ready']
             if not any(row and row['publication'] == decision['publication'] and row['revision'] == decision['revision']
-                       and row['status'] in ('pending', 'scheduled', 'held') for row in candidates):
+                       and (row['status'] in ('pending', 'scheduled', 'held') or
+                            row['status'] == 'published' and 'items' in row.get('summary', {}))
+                       and ('items' not in row.get('summary', {}) or decision.get('target') or decision['action'] in ('process', 'cancel'))
+                       for row in candidates):
                 raise HTTPException(409, 'publication review changed or unavailable; reload')
             return await run_in_threadpool(publication_dispatch or dispatch, c['publicationReview'], decision)
         except urllib.error.HTTPError as exc:

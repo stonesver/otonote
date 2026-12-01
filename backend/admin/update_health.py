@@ -18,7 +18,7 @@ def read_health(workspace):
     try:
         path = Path(workspace) / 'update-health.json'
         now = time.time()
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 256 * 1024:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 3 * 1024 * 1024:
             return unavailable
         value = json.loads(path.read_text())
         observed = value.get('observedAt')
@@ -35,7 +35,7 @@ def read_health(workspace):
             fields = ('region', 'publication', 'releaseId', 'manifestSha256', 'contentReleaseId',
                       'revision', 'status', 'publishAt', 'serverScopes', 'updatedAt', 'summary')
             result['publicationReviews']['regions'] = {
-                region: {key: row[key] for key in fields} if row else None
+                region: ({key: row[key] for key in fields} | ({'remaining': row['remaining']} if 'remaining' in row else {})) if row else None
                 for region in ('global', 'jp')
                 for row in [reviews['regions'].get(region)]}
         for region, row in value.get('delivery', {}).items():

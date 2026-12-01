@@ -45,6 +45,9 @@ class ItemPublicationTests(unittest.TestCase):
                           'story':{'episodes':[{'id':10,'name':'Chapter'}]}}]
                 extra = {'story-text/story-entry-main-10.json':{'id':'story-entry-main-10','lines':['hidden dialogue']}}
                 (release/locale/'unlisted.json').write_bytes(b'{"private":true}')
+                extra['global-systems.json'] = {'missions': [{'title':'Completion challenges',
+                    'stages':[{'description':'Clear Single', 'related':[{'name':'Single','href':'/music/music-3/'}]},
+                              {'description':'Clear Old', 'related':[{'name':'Old','href':'/music/music-1/'}]}]}]}
                 for file in ('held.m4a','single.m4a','card.png','orphan.png'):
                     (release/'public/media'/file).write_bytes(file.encode())
             docs = {'catalog.json':catalog,'game-modes.json':{'events':{'records':event}},'story-library.json':{'entries':entries,'chapters':[]},**extra}
@@ -117,6 +120,10 @@ class ItemPublicationTests(unittest.TestCase):
         self.decide('withdraw', 'music-3')
         self.assertNotIn('public/media/single.m4a', self.public()[2])
         self.assertIn('public/media/held.m4a', self.public()[2])
+        systems = next(doc for name, doc in self.public()[1].items() if name.endswith('/en/global-systems.json'))
+        stages = systems['missions'][0]['stages']
+        self.assertEqual(stages[0], {'description': 'Clear the required song', 'related': []})
+        self.assertEqual(stages[1]['related'][0]['href'], '/music/music-1/')
 
     def test_event_header_does_not_publish_child_rows_or_asset(self):
         self.decide('publish','event-4')

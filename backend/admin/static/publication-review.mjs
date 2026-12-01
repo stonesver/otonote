@@ -1,54 +1,91 @@
 const drafts = new Map();
 const submitted = new Map();
 const targets = new Map();
-const searches = new Map();
+const filters = new Map();
 const statuses = {pending:'待审核', scheduled:'等待公开时间', held:'已暂缓', published:'内容已放行', stale:'线上版本已变化'};
 const kinds = {bands:'乐队', characters:'角色', memberCards:'成员卡', supportCards:'留影', musicTracks:'歌曲', events:'活动', stories:'剧情'};
 const scopes = {'global-hmt':'港澳台', 'global-kr':'韩服', 'global-en':'EN', jp:'日服'};
 const displayTime = stamp => new Date(stamp * 1000).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai', hour12:false});
 
+function reviewStatusText(row) {
+  if (!row.summary.items || row.status === 'stale') return statuses[row.status] || '状态未知';
+  if (row.summary.processing) return '审核决定处理中';
+  const rows = Object.values(row.summary.items);
+  const count = state => rows.filter(item => item.state === state).length;
+  const parts = [`待审核 ${count('pending')} 项`];
+  for (const [state, label] of [['held','已暂缓'], ['scheduled','已定时'], ['withdrawing','撤回中']]) {
+    const total = count(state);
+    if (total) parts.push(`${label} ${total} 项`);
+  }
+  return parts.join(' · ');
+}
+
+const reviewStates = {new:'新增待审', update:'更新待审', published:'已公开', held:'已暂缓', scheduled:'已定时', withdrawing:'撤回中'};
+const reviewState = row => row.state === 'pending' ? (row.visible ? 'update' : 'new') : row.state;
+const normalize = value => value.normalize('NFKC').trim().toLowerCase();
+
 function itemPicker(items, identity, el, remaining) {
-  const wrapper = el('div');
-  const search = el('input'); search.type = 'search'; search.placeholder = '按名称或编号查找';
-  search.setAttribute('aria-label', '查找审核对象');
-  search.value = searches.get(identity) || '';
-  const picker = el('select');
+  const wrapper = el('div', null, 'review-finder');
+  const entries = Object.keys(items).sort().map(key => items[key]);
+  const filter = filters.get(identity) || {kind:'', state:'', query:''};
+  filters.set(identity, filter);
+  const categories = el('div', null, 'review-categories');
+  categories.setAttribute('role', 'group');
+  categories.setAttribute('aria-label', '内容分类');
+  const categoryButtons = new Map();
+  for (const [kind, name] of [['','全部'], ['events','活动'], ['memberCards','成员卡'], ['supportCards','留影'], ['musicTracks','歌曲'], ['stories','剧情']]) {
+    const button = el('button', name); button.type = 'button';
+    button.addEventListener('click', () => { filter.kind = kind; render(); });
+    categoryButtons.set(kind, button); categories.append(button);
+  }
+  const fields = el('div', null, 'review-search-fields');
+  const search = el('input'); search.type = 'search'; search.placeholder = '名称、编号或活动名';
+  search.setAttribute('aria-label', '查找审核对象'); search.value = filter.query;
+  const state = el('select'); state.setAttribute('aria-label', '审核状态');
+  for (const [key, label] of Object.entries({'':'全部状态', ...reviewStates})) state.add(new Option(label, key));
+  state.value = filter.state; fields.append(search, state);
+  const count = el('p', '', 'review-match-count'); count.setAttribute('role', 'status');
+  const picker = el('select', null, 'review-results'); picker.size = 6;
   picker.setAttribute('aria-label', '审核对象');
-  const empty = el('option', '选择活动或单项内容'); empty.value = ''; picker.append(empty);
-  const states = {pending:'待审核', held:'暂缓', scheduled:'定时', published:'已放行', withdrawing:'撤回处理中'};
-  const indices = new Map(Object.keys(items).sort().map((key, i) => [key, i]));
-  const rows = Object.values(items);
-  function option(group, id, title, key = '') {
-    const entry = el('option', title); entry.value = id; entry.dataset.search = key; group.append(entry);
-  }
-  function item(group, row) {
-    option(group, 'item-' + indices.get(row.id), `${kinds[row.kind]} · ${row.name} · ${states[row.state]}${row.visible && row.state !== 'published' ? '（旧版已公开）' : ''}`, row.id);
-  }
-  const groups = new Map();
-  for (const event of rows.filter(row => row.kind === 'events')) {
-    const group = el('optgroup'); group.label = event.name; picker.append(group);
-    option(group, 'group-' + indices.get(event.id), '整组 · ' + event.name);
-    groups.set(event.id, group);
-  }
-  const independent = el('optgroup'); independent.label = '独立内容'; picker.append(independent);
-  for (const row of rows) {
-    if (!row.groups.length) item(independent, row);
-    for (const event of row.groups) item(groups.get(event) || independent, row);
-  }
-  if (remaining !== 'published' && rows.every(row => row.state === 'published')) option(picker, 'remaining', '整版其他变更（通用资料及其引用的媒体）');
-  picker.value = targets.get(identity) || '';
-  picker.addEventListener('change', () => targets.set(identity, picker.value));
-  const options = Array.from(picker.options);
-  function filter() {
-    const query = search.value.trim().toLocaleLowerCase();
-    searches.set(identity, search.value);
-    for (const opt of options) {
-      opt.hidden = !!opt.value && ![opt.textContent, opt.dataset.search, opt.parentElement.label].join(' ').toLocaleLowerCase().includes(query);
+  const options = [];
+  for (const [index, item] of entries.entries()) {
+    const groupNames = item.groups.map(id => items[id]?.name || id);
+    const category = kinds[item.kind] || item.kind;
+    const stateKey = reviewState(item);
+    const stateLabel = (reviewStates[stateKey] || item.state) + (item.visible && item.state !== 'published' ? '（旧版公开中）' : '');
+    const query = normalize([item.id, item.name, ...groupNames].join(' '));
+    if (item.kind === 'events') {
+      const members = entries.filter(entry => entry.groups.includes(item.id));
+      options.push({value:'group-' + index, kind:item.kind, states:members.map(reviewState), query,
+        label:`整组 · ${item.name}（${members.length} 项）`});
     }
-    if (picker.selectedOptions[0]?.hidden) { picker.value = ''; targets.delete(identity); }
+    options.push({value:'item-' + index, kind:item.kind, states:[stateKey], query,
+      label:`${category} · ${item.name} · ${stateLabel}`});
   }
-  search.addEventListener('input', filter); filter();
-  wrapper.append(search, picker);
+  if (remaining !== 'published' && entries.every(item => item.state === 'published')) {
+    const label = '整版其他变更（通用资料及其引用的媒体）';
+    options.push({value:'remaining', kind:'', states:['update'], query:normalize(label), label});
+  }
+  function render() {
+    for (const [kind, button] of categoryButtons) button.setAttribute('aria-pressed', String(kind === filter.kind));
+    const terms = normalize(filter.query).split(/\s+/).filter(Boolean);
+    const matches = options.filter(opt => (!filter.kind || opt.kind === filter.kind)
+      && (!filter.state || opt.states.includes(filter.state)) && terms.every(word => opt.query.includes(word)));
+    const selected = targets.get(identity);
+    picker.replaceChildren(...matches.map(opt => new Option(opt.label, opt.value)));
+    if (selected && matches.some(opt => opt.value === selected)) picker.value = selected;
+    else { picker.selectedIndex = -1; targets.delete(identity); }
+    picker.hidden = matches.length === 0;
+    count.textContent = matches.length ? `匹配 ${matches.length} 个审核对象` : '没有匹配的审核对象，可更换分类、状态或关键词。';
+    picker.dispatchEvent(new Event('change'));
+  }
+  picker.addEventListener('change', () => {
+    if (picker.value) targets.set(identity, picker.value);
+    else targets.delete(identity);
+  });
+  search.addEventListener('input', () => { filter.query = search.value; render(); });
+  state.addEventListener('change', () => { filter.state = state.value; render(); });
+  wrapper.append(categories, fields, count, picker); render();
   return {wrapper, picker};
 }
 
@@ -66,21 +103,21 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
     const card = el('section', null, 'delivery-region');
     card.append(el('h4', region === 'global' ? 'Global 国际服' : 'JP 日服'));
     if (!row) { card.append(el('p', '暂无待审批次。')); section.append(card); continue; }
-    card.append(el('strong', statuses[row.status] || '状态未知'), el('p', row.contentReleaseId));
+    card.append(el('strong', reviewStatusText(row)), el('p', row.contentReleaseId));
     card.append(el('p', `适用区服：${row.serverScopes.map(scope => scopes[scope] || scope).join('、')}`, 'caption'));
     if (row.publishAt !== null) card.append(el('p', `已确认公开时间：${displayTime(row.publishAt)}（北京时间）`));
     const summary = el('details'); summary.dataset.disclosure = `${node.id}:review:${region}`;
-    summary.append(el('summary', `本批次内容 · ${row.summary.changedProjectionCount} 份资料变化`));
+    summary.append(el('summary', `批次变更（对比上一版本）· ${row.summary.changedProjectionCount} 份资料变化`));
     for (const item of row.summary.entities) {
       summary.append(el('p', `${kinds[item.kind] || item.kind}：新增 ${item.added} 项${item.names.length ? ' · ' + item.names.join('、') : ''}${item.added > item.names.length ? ' 等' : ''}`));
     }
-    summary.append(el('p', '新增名称仅为概览；既有条目的文本、媒体和其他资料变化见本批次变更文件。', 'caption'));
+    summary.append(el('p', '新增数按批次生成时统计，包含随后已公开的条目。', 'caption'));
     const files = el('ul');
     for (const name of row.summary.changedProjections) files.append(el('li', name));
     summary.append(files, el('small', `批次 ${row.publication} · ${row.releaseId}`)); card.append(summary);
     if (row.status === 'stale') card.append(el('p', '请基于当前线上版本重新准备候选后审核。', 'caption'));
     const items = row.summary.items;
-    if (items) card.append(el('p', '放行与撤回会更新公开内容。页面交付进度见分服状态。', 'caption'));
+    if (items && row.remaining === 'pending') card.append(el('p', '本批其余通用资料尚未放行。', 'caption'));
     if (['pending', 'scheduled', 'held'].includes(row.status) || (items && row.status === 'published')) {
       const identity = `${node.id}:${region}:${row.publication}:${row.revision}`;
       const controls = items ? itemPicker(items, identity, el, row.remaining) : null;

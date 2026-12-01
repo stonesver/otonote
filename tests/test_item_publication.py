@@ -195,6 +195,36 @@ class ItemPublicationTests(unittest.TestCase):
         self.assertIn('public/media/held.m4a', files)
         self.assertNotIn('Chapter',str(docs))
 
+    def test_existing_inventory_can_refresh_opening_without_changing_decisions(self):
+        row, etag = review.read(self.bucket, 'global')
+        row['summary']['items']['music-2']['state'] = 'held'
+        row['coverHolds'] = {'music-2': {'id': 7}}
+        review.save(self.bucket, 'global', row, etag)
+        expected = json.loads(json.dumps(row))
+        opening = {'startAt': '2030/04/05 15:00:00'}
+        expected['summary']['items']['music-2']['opening'] = opening
+        from tools.item_publication import remote_items
+        source = remote_items(self.bucket, row['candidate'], 'global')
+        source['music-2']['opening'] = opening
+        before = self.bucket.get('content/current.json')
+        with patch('tools.item_publication.remote_items', return_value=source):
+            self.assertEqual(review.initialize_items(self.bucket, 'global')['status'], 'indexed')
+            self.assertEqual(review.initialize_items(self.bucket, 'global')['status'], 'unchanged')
+        self.assertEqual(review.read(self.bucket, 'global')[0], expected)
+        self.assertEqual(self.bucket.get('content/current.json'), before)
+
+    def test_configured_time_and_story_conditions_remain_distinct(self):
+        from tools.publication_items import item_directory
+        catalog = {'supportCards': [{'id':'support-card-7', 'startAt':'2030-04-05 15:00:00'}]}
+        event = {'id':1, 'schedule':{'startAt':'2030/04/06 14:00:00','timeZone':'Asia/Tokyo'},
+                 'story':{'episodes':[{'id':9, 'requiredPoints':500}]}}
+        library = {'entries':[{'id':'story-entry-friendship-2','friendshipLevel':4}]}
+        items = item_directory(catalog, {'events':{'records':[event]}}, library)
+        self.assertEqual(items['support-card-7']['opening'], {'startAt':'2030-04-05 15:00:00'})
+        self.assertEqual(items['event-1']['opening'], event['schedule'])
+        self.assertEqual(items['story-entry-main-9']['opening'], {'eventPoints':{'event-1':500}})
+        self.assertEqual(items['story-entry-friendship-2']['opening'], {'friendshipLevel':4})
+
     def test_schedule_and_failed_withdrawal_resume_without_approving_other_items(self):
         row, _ = review.read(self.bucket, 'global')
         with patch('time.time', return_value=100):

@@ -326,7 +326,21 @@ def initialize_items(bucket, region):
         raise ValueError('publication review must be enabled')
     row, etag = read(bucket, region)
     if row and 'candidate' in row:
-        return {'status': 'unchanged'}
+        # Refresh display metadata only. Keep queued decisions bound to the same revision.
+        items = row['summary']['items']
+        source = remote_items(bucket, row['candidate'], region)
+        if row.get('public') and items.keys() - source.keys():
+            source = remote_items(bucket, row['public'], region) | source
+        changed = False
+        for key, item in items.items():
+            if key in source and item.get('opening') != source[key].get('opening'):
+                item.pop('opening', None)
+                if 'opening' in source[key]:
+                    item['opening'] = source[key]['opening']
+                changed = True
+        if changed:
+            save(bucket, region, row, etag)
+        return {'status': 'indexed' if changed else 'unchanged'}
     public = json.loads(bucket.get(pointer_key(region))[0])
     if row and row['status'] != 'stale':
         saved = bucket.get(publication_key(region, row['publication']))

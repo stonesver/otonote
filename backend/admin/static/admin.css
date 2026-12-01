@@ -30,3 +30,26 @@
 .review-results option { padding:5px 8px; }
 .content-review .review-match-count { margin:0; font-size:12px; color:var(--muted); }
 .review-finder :focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
+
+.review-publish-panel { min-width:0; margin:16px 0 0; padding:16px; border:1px solid var(--line); border-radius:12px; background:var(--white); }
+.review-selected-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 12px; }
+.review-selected-heading h5 { margin:0; font-size:16px; color:var(--ink); overflow-wrap:anywhere; }
+.review-selected-state { color:var(--muted); font-size:12px; }
+.review-opening { display:grid; grid-template-columns:auto 1fr; align-items:baseline; gap:6px 16px; margin:14px 0 0; padding:10px 12px; background:var(--paper); border-radius:8px; font-size:13px; }
+.review-opening[hidden], .review-selected-state[hidden] { display:none; }
+.review-opening dt { color:var(--muted); }
+.review-opening dd { margin:0; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.review-publish-actions { display:grid; gap:12px; margin-top:14px; }
+.review-publish-actions .toolbar { display:flex; flex-wrap:wrap; gap:8px; margin:0; }
+.review-publish-panel button[data-action="publish"]:enabled { background:var(--blue); border-color:var(--blue); color:white; }
+.review-publish-panel button[data-action="withdraw"]:enabled { color:#883b32; }
+.review-publish-schedule { border-top:1px solid var(--line); padding-top:10px; }
+.review-publish-schedule summary { cursor:pointer; width:fit-content; font-size:13px; font-weight:600; }
+.review-publish-panel .caption:empty { display:none; }
+@media(max-width:520px) {
+  .review-publish-panel { padding:12px; }
+  .review-opening { grid-template-columns:1fr; gap:2px; }
+  .review-opening dt:not(:first-child) { margin-top:6px; }
+}
+.review-publish-schedule label { display:grid; gap:6px; margin:12px 0 8px; font-size:12px; color:var(--muted); }
+.review-publish-schedule input { box-sizing:border-box; width:min(100%,17rem); min-height:34px; padding:6px 10px; border:1px solid var(--line); border-radius:8px; font:inherit; font-variant-numeric:tabular-nums; color:var(--ink); background:var(--white); }

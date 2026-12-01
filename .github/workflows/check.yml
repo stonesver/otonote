@@ -54,7 +54,7 @@ jobs:
       - name: R2 publication and JP transport gates
         run: >-
           python3 -m unittest tests.test_r2_state tests.test_global_state_retention tests.test_r2_run_summary tests.test_r2_run_record tests.test_update_health tests.test_r2_functional_check tests.test_r2_state_reuse tests.test_r2_checkpoint_hashing tests.test_r2_content tests.test_r2_shared_media
-          tests.test_r2_verified_release tests.test_r2_publication tests.test_publication_review tests.test_r2_delivery_probe tests.test_recompute_published_rankings tests.test_scoring_content
+          tests.test_r2_verified_release tests.test_r2_publication tests.test_publication_review tests.test_item_publication tests.test_r2_delivery_probe tests.test_recompute_published_rankings tests.test_scoring_content
           tests.test_r2_upload_layout tests.test_prerender_cache_retention tests.test_static_site
           tests.test_r2_legacy_bootstrap tests.test_r2_prerender_promotion
           tests.test_materialize_r2_content tests.test_jp_public tests.test_jp_auto_upgrade tests.test_jp_client_refresh tests.test_jp_update tests.test_jp_state_retention
@@ -63,7 +63,7 @@ jobs:
           tests.test_export_immersive_scenes tests.test_r2_diagnostics tests.test_arena_rank
           tests.test_r2_production_gate tests.test_r2_schedule tests.test_r2_trigger_schedule tests.test_r2_dispatch tests.test_arena_sync tests.test_arena_review_inputs -q
       - name: R2 gateway compatibility
-        run: node --test site/tests/r2-content-gateway.test.mjs
+        run: node --test site/tests/r2-content-gateway.test.mjs site/tests/static-review-access.test.mjs
       - name: Calculation algorithm and certificate regression gates
         run: >-
           node --test --test-concurrency=1 site/tests/calculation-algorithms.test.mjs

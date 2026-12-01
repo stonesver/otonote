@@ -65,7 +65,11 @@ def download_source(bucket, region, expected, directory, workers):
     item = bucket.get(pointer_key(region))
     if item is None or digest(item[0]) != expected:
         raise ValueError('published pointer differs from expected baseline')
-    pointer, identifier = parse_pointer(item[0], region)
+    return download_snapshot(bucket, region, item[0], directory, workers)
+
+
+def download_snapshot(bucket, region, raw_pointer, directory, workers):
+    pointer, identifier = parse_pointer(raw_pointer, region)
     manifest_item = bucket.get(pointer['manifest'].lstrip('/'))
     if manifest_item is None:
         raise ValueError('published manifest is missing')
@@ -274,6 +278,24 @@ def recompute(bucket, region, expected, work, *, model, source_run, workers=8,
     if current is None or digest(current[0]) != expected:
         raise ValueError('published pointer changed during recomputation')
 
+    upload_snapshot(bucket, target, updated, new_files, media, workers)
+    if publication is not None:
+        from tools.r2_publication import record_prepared
+        saved_inventory = {name: {'sha256': sha, 'bytes': (target/name).stat().st_size}
+                           for name, sha in new_files.items()}
+        saved_inventory.update({name: {'sha256': row['sha256'], 'bytes': row['bytes']}
+                                for name, row in media.items()})
+        record_prepared(bucket, region, publication, expected, target, canonical(new_pointer), updated, saved_inventory)
+    result = _promote_verified_pointer(bucket, canonical(new_pointer), region, expected, source_run=source_run)
+    (work/'publication.json').write_bytes(canonical(result))
+    return {**report, **result}
+
+
+def upload_snapshot(bucket, target, manifest, new_files, media, workers):
+    """Seal a derived snapshot, reusing the verified media bytes."""
+    new_root = manifest['root']
+    identifier = new_root.split('/')[3]
+    raw_manifest = (target/'manifest.json').read_bytes()
     def upload(name):
         raw = (target/name).read_bytes()
         if digest(raw) != new_files[name]:
@@ -303,16 +325,6 @@ def recompute(bucket, region, expected, work, *, model, source_run, workers=8,
     resolver = SharedMediaResolver(_control(bucket), identifier, raw_manifest)
     if resolver.all_records() != media:
         raise ValueError('new media references differ from verified source')
-    if publication is not None:
-        from tools.r2_publication import record_prepared
-        saved_inventory = {name: {'sha256': sha, 'bytes': (target/name).stat().st_size}
-                           for name, sha in new_files.items()}
-        saved_inventory.update({name: {'sha256': row['sha256'], 'bytes': row['bytes']}
-                                for name, row in media.items()})
-        record_prepared(bucket, region, publication, expected, target, canonical(new_pointer), updated, saved_inventory)
-    result = _promote_verified_pointer(bucket, canonical(new_pointer), region, expected, source_run=source_run)
-    (work/'publication.json').write_bytes(canonical(result))
-    return {**report, **result}
 
 
 def main():

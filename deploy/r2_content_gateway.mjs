@@ -180,22 +180,40 @@ export default {
     const allowed = contentKey(url.pathname);
     if (!allowed) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
     let shared = null;
+    let reviewedChartKey;
     const match = release.exec(url.pathname);
     try {
-      if (match && env.PUBLICATION_REVIEW === 'required') {
+      if (match && env.PUBLICATION_REVIEW !== 'disabled') {
         const bytes = await control(env.CONTENT, `content/access/${match[1]}.json`);
         if (bytes === null) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
         const access = JSON.parse(new TextDecoder().decode(bytes));
         if (access.schemaVersion !== 1 || access.releaseId !== match[1]
             || !['global', 'jp'].includes(access.region) || !SHA256.test(access.manifestSha256))
           throw Error('Invalid publication permission');
+        const visibility = await control(env.CONTENT, `content/reviews/${access.region}/visibility.json`);
+        const epoch = visibility && JSON.parse(new TextDecoder().decode(visibility)).epoch;
+        if (visibility && !/^[a-f0-9]{24}$/.test(epoch)) throw Error('Invalid visibility epoch');
+        if ((access.epoch ?? null) !== epoch) {
+          // Keep old image/audio URLs only for identical bytes that the clean
+          // snapshot independently permits. Old aggregate JSON stays closed.
+          if (epoch && sharedPath(match[2])) {
+            const old = await sharedObject(env.CONTENT, match[1], match[2]);
+            const clean = await sharedObject(env.CONTENT, epoch, match[2]);
+            if (old?.key && old.key === clean?.key) shared = clean;
+          }
+          if (epoch && /^(?:zh-CN|en)\/music-charts\/music-chart-[0-9]+\.json$/.test(match[2])
+              && await env.CONTENT.head(allowed.key)) {
+            reviewedChartKey = `content/releases/${epoch}/${match[2]}`;
+          }
+          if (!shared && !reviewedChartKey) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
+        }
       }
-      if (match && sharedPath(match[2])) shared = await sharedObject(env.CONTENT, match[1], match[2]);
+      if (!shared && match && sharedPath(match[2])) shared = await sharedObject(env.CONTENT, match[1], match[2]);
     } catch {
       return new Response(null, {status: 503, headers: {'Cache-Control': 'no-store'}});
     }
     if (shared?.missing) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
-    const objectKey = shared?.key ?? allowed.key;
+    const objectKey = shared?.key ?? reviewedChartKey ?? allowed.key;
     const requestedRange = !allowed.mutable && request.headers.has('range') && request.method === 'GET';
     const object = request.method === 'HEAD'
       ? await env.CONTENT.head(objectKey)
@@ -209,7 +227,7 @@ export default {
     object.writeHttpMetadata(headers);
     if (shared) headers.set('Content-Type', shared.contentType);
     headers.set('ETag', object.httpEtag);
-    headers.set('Cache-Control', allowed.mutable ? 'no-store' : 'public, max-age=31536000, immutable');
+    headers.set('Cache-Control', allowed.mutable || env.PUBLICATION_REVIEW !== 'disabled' ? 'no-store' : 'public, max-age=31536000, immutable');
     headers.set('X-Content-Type-Options', 'nosniff');
     headers.set('Accept-Ranges', 'bytes');
     // R2 may report the full returned span even for an ordinary GET. Only a

@@ -1,0 +1,155 @@
+import json
+import tempfile
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+
+from tests.test_r2_content import fixture
+from tests.test_r2_shared_media import TrackedBucket, reseal
+from tools import publication_review as review, r2_content, r2_publication
+from tools.r2_content import canonical, digest
+from tools.r2_shared_media import SharedMediaResolver, _control
+
+
+class ItemPublicationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.bucket = TrackedBucket()
+        self.baseline = self.prepare('a', False)
+        r2_content.promote(self.bucket, self.root/'a','global','none',source_run='seed')
+        review.bootstrap(self.bucket)
+        self.candidate = self.prepare('b', True)
+        r2_publication.record(self.bucket, self.root/'b', 'global','100_1',digest(self.bucket.get('content/current.json')[0]))
+
+    def prepare(self, key, updated):
+        root = self.root / key
+        ident = key*24
+        pointer_path = fixture(root, release_id=ident)
+        release = root/'releases'/ident
+        manifest = json.loads((release/'manifest.json').read_text())
+        prefix = manifest['root']
+        for locale in ('en','zh-CN'):
+            catalog = {'musicTracks': [{'id':'music-1','title':'Old'}], 'memberCards': [], 'assets': []}
+            event = []
+            entries = []
+            extra = {}
+            if updated:
+                catalog['musicTracks'] += [{'id': 'music-2','title':'Held song','audioUrl':prefix+'public/media/held.m4a'},
+                                           {'id': 'music-3','title':'Single','audioUrl':prefix+'public/media/single.m4a'}]
+                catalog['memberCards'] = [{'id':'member-card-5','displayName':'Gift','primaryAssetId':'asset-5'}]
+                catalog['assets'] = [{'id':'asset-5','previewUrl':prefix+'public/media/card.png'}]
+                entries = [{'id':'story-entry-main-10','title':'Chapter','chapterId':1}]
+                event = [{'id': 4,'name':'Event','challengeSongs':[{'musicId':2,'name':'Held song'}],
+                          'story':{'episodes':[{'id':10,'name':'Chapter'}]}}]
+                extra = {'story-text/story-entry-main-10.json':{'id':'story-entry-main-10','lines':['hidden dialogue']}}
+                (release/locale/'unlisted.json').write_bytes(b'{"private":true}')
+                for file in ('held.m4a','single.m4a','card.png','orphan.png'):
+                    (release/'public/media'/file).write_bytes(file.encode())
+            docs = {'catalog.json':catalog,'game-modes.json':{'events':{'records':event}},'story-library.json':{'entries':entries,'chapters':[]},**extra}
+            for name, data in docs.items():
+                path = release/locale/name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                raw = canonical(data)
+                path.write_bytes(raw)
+                manifest['locales'][locale]['files']['projection/'+name] = {'path':locale+'/'+name,'sha256':digest(raw),'bytes':len(raw)}
+        (release/'manifest.json').write_bytes(canonical(manifest))
+        ptr = json.loads(pointer_path.read_bytes())
+        ptr['sha256'] = digest(canonical(manifest))
+        pointer_path.write_bytes(canonical(ptr))
+        reseal(root, ident)
+        r2_content.upload_release(self.bucket, root, 'global', shared_media=True)
+        return ptr
+
+    def decide(self, action, key):
+        row, _ = review.read(self.bucket, 'global')
+        review.decide(self.bucket, 'global', row['publication'], row['revision'], action, target=key)
+        return review.process(self.bucket, 'global', source_run='test')
+
+    def public(self):
+        ptr = json.loads(self.bucket.get('content/current.json')[0])
+        raw = self.bucket.get(ptr['manifest'].lstrip('/'))[0]
+        manifest = json.loads(raw)
+        resolver = SharedMediaResolver(_control(self.bucket), manifest['root'].split('/')[3], raw)
+        files = {name: json.loads(data) for name,data in self.bucket.objects.items() if name.startswith(manifest['root'].lstrip('/'))}
+        return ptr, files, resolver.all_records()
+
+    def test_group_hold_partial_publish_then_withdraw_and_reapprove(self):
+        self.decide('hold','group-event-4')
+        self.decide('publish','music-3')
+        first, docs, files = self.public()
+        self.assertIn('public/media/single.m4a',files)
+        for name in ('held.m4a','orphan.png','card.png'):
+            self.assertNotIn('public/media/'+name,files)
+        self.assertFalse(review.has_access(self.bucket,self.candidate,'global'))
+        self.assertNotIn('hidden dialogue',str(docs))
+        self.assertNotIn('Held song',str(docs))
+        with self.assertRaisesRegex(ValueError,'explicit review item'):
+            self.decide('publish',None)
+        self.decide('publish','story-entry-main-10')
+        self.assertIn('hidden dialogue',str(self.public()[1]))
+        self.assertNotIn('Held song',str(self.public()[1]))
+        self.decide('withdraw','music-3')
+        _, docs, files = self.public()
+        self.assertIn('hidden dialogue',str(docs))
+        self.assertNotIn('public/media/single.m4a',files)
+        self.assertNotIn('Single',str(docs))
+        self.assertFalse(review.has_access(self.bucket,first,'global'))
+        self.assertFalse(review.authorize(self.bucket, first, 'global', write=True))
+        self.decide('publish','music-3')
+        last, _, files = self.public()
+        self.assertTrue(review.has_access(self.bucket,last,'global'))
+        self.assertIn('public/media/single.m4a', files)
+        self.assertFalse(review.has_access(self.bucket,self.candidate,'global'))
+
+    def test_remaining_releases_reviewed_dependencies_only(self):
+        row, _ = review.read(self.bucket, 'global')
+        for key in row['candidateItems']:
+            if row['summary']['items'][key]['state'] != 'published':
+                self.decide('publish', key)
+        self.decide('publish', 'remaining')
+        _, docs, files = self.public()
+        self.assertNotIn('public/media/orphan.png', files)
+        self.assertFalse(any(name.endswith('/unlisted.json') for name in docs))
+        self.assertIn('public/media/single.m4a', files)
+        self.assertFalse(review.has_access(self.bucket, self.candidate, 'global'))
+        self.decide('withdraw', 'music-3')
+        self.assertNotIn('public/media/single.m4a', self.public()[2])
+        self.assertIn('public/media/held.m4a', self.public()[2])
+
+    def test_event_header_does_not_publish_child_rows_or_asset(self):
+        self.decide('publish','event-4')
+        _, docs, files = self.public()
+        self.assertNotIn('Held song', str(docs))
+        self.assertNotIn('Chapter', str(docs))
+        self.assertNotIn('public/media/held.m4a', files)
+        self.decide('publish','music-2')
+        _, docs, files = self.public()
+        self.assertIn('Held song',str(docs))
+        self.assertIn('public/media/held.m4a', files)
+        self.assertNotIn('Chapter',str(docs))
+
+    def test_schedule_and_failed_withdrawal_resume_without_approving_other_items(self):
+        row, _ = review.read(self.bucket, 'global')
+        with patch('time.time', return_value=100):
+            review.decide(self.bucket, 'global', row['publication'], row['revision'], 'schedule', 200, target='music-2')
+        with patch('time.time', return_value=150):
+            self.decide('publish', 'music-3')
+        self.assertNotIn('Held song', str(self.public()[1]))
+        with patch('time.time', return_value=200):
+            review.process(self.bucket, 'global', source_run='timer')
+        previous, _, _ = self.public()
+        original = self.bucket.replace
+        def interrupted(key, *args, **kwargs):
+            if key == 'content/current.json':
+                raise OSError('interrupted')
+            return original(key, *args, **kwargs)
+        with patch.object(self.bucket, 'replace', side_effect=interrupted), self.assertRaises(OSError):
+            self.decide('withdraw','music-3')
+        self.assertFalse(review.has_access(self.bucket, previous,'global'))
+        review.process(self.bucket, 'global', source_run='retry')
+        _, docs, files = self.public()
+        self.assertNotIn('Single', str(docs))
+        self.assertIn('public/media/held.m4a', files)
+        self.assertNotIn('public/media/single.m4a', files)

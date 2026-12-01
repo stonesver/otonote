@@ -11,12 +11,17 @@ from .transport import NoRedirect
 
 
 def validate_decision(value):
-    if (not isinstance(value, dict) or set(value) != {'region', 'publication', 'revision', 'action', 'publishAt'}
+    if (not isinstance(value, dict) or set(value) - {'target'} != {'region', 'publication', 'revision', 'action', 'publishAt'}
             or value['region'] not in ('global', 'jp')
             or not isinstance(value['publication'], str) or not re.fullmatch(r'[1-9][0-9]*_[1-9][0-9]*', value['publication'])
             or type(value['revision']) is not int or value['revision'] < 1
-            or value['action'] not in ('publish', 'schedule', 'hold')):
+            or value['action'] not in ('publish', 'schedule', 'hold', 'withdraw', 'cancel', 'process')):
         raise ValueError('invalid publication decision')
+    if 'target' in value and (not isinstance(value['target'], str) or
+            not re.fullmatch(r'remaining|(?:group|item)-[0-9]{1,6}', value['target'])):
+        raise ValueError('invalid review target')
+    if value['action'] == 'withdraw' and not value.get('target'):
+        raise ValueError('missing withdrawal target')
     stamp = value['publishAt']
     if value['action'] == 'schedule':
         if type(stamp) not in (int, float) or not math.isfinite(stamp) or not 0 < stamp <= 253402300799:
@@ -31,6 +36,8 @@ def dispatch(settings, decision, *, send=None):
     inputs = {'region': value['region'], 'publication': value['publication'],
               'mode': value['action'], 'revision': str(value['revision']),
               'publish_at': str(value['publishAt']) if value['publishAt'] is not None else ''}
+    if 'target' in value:
+        inputs['target'] = value['target']
     url = 'https://api.github.com/repos/' + settings['repository'] + '/actions/workflows/retry-content-publication.yml/dispatches'
     request = Request(url, data=json.dumps({'ref': 'main', 'inputs': inputs}).encode(),
         headers={'Authorization': 'Bearer ' + secret(settings['tokenEnv']),
@@ -61,7 +68,8 @@ def publish_due(config, transport, attempts, *, send=dispatch, now=None):
                         continue
                     # An immediate decision records its own timestamp as publishAt.
                     # Only a deadline chosen in the future belongs to this timer.
-                    if row['publishAt'] == row.get('updatedAt'):
+                    granular = 'items' in row.get('summary', {})
+                    if not granular and row['publishAt'] == row.get('updatedAt'):
                         continue
                     key, identity = (node['id'], region), (row['publication'], row['revision'])
                     previous = attempts.get(key)
@@ -69,7 +77,7 @@ def publish_due(config, transport, attempts, *, send=dispatch, now=None):
                         continue
                     attempts[key] = (identity, epoch + 600)
                     send(config['publicationReview'], {'region': region, 'publication': row['publication'],
-                         'revision': row['revision'], 'action': 'publish', 'publishAt': None})
+                         'revision': row['revision'], 'action': 'process' if granular else 'publish', 'publishAt': None})
                     attempts[key] = (identity, math.inf)
         except (OSError, ValueError, KeyError, TypeError) as error:
             # A lost response may already have dispatched. Wait ten minutes;

@@ -142,6 +142,25 @@ def remove_published_tracks(root, manifest, keys, paths):
             for mode in ('ordinary', 'gekisou'):
                 data[mode] = [r for r in data.get(mode, []) if r['trackId'] not in keys]
         edit('_supplemental/song-rankings.json', rankings)
+        def missions(data):
+            hidden_links = {'/music/' + key + '/' for key in keys}
+            placeholder = 'the required song' if locale == 'en' else '指定歌曲'
+            for mission in data.get('missions', []):
+                sections = {section['id']: section for section in mission.get('sections', [])}
+                for entry in [mission, *mission.get('stages', [])]:
+                    related = entry.get('related', [])
+                    hidden_links_here = [ref for ref in related if ref.get('href') in hidden_links]
+                    if not hidden_links_here:
+                        continue
+                    entry['related'] = [ref for ref in related if ref not in hidden_links_here]
+                    # Collection summaries and section titles can repeat a stage's title.
+                    for record in (entry, mission, sections.get(entry.get('sectionId'), {})):
+                        for field in ('description', 'title', 'groupName'):
+                            if field in record:
+                                for ref in hidden_links_here:
+                                    if ref.get('name'):
+                                        record[field] = record[field].replace(ref['name'], placeholder)
+        edit('global-systems.json', missions)
         def previews(data):
             for key in keys | masters:
                 data.get('tracks', {}).pop(key, None)

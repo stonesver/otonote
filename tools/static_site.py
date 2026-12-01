@@ -189,7 +189,7 @@ def package(root, assets, origin, worker, worker_revision, *, epochs=None, pairs
         "compatibility_date": "2026-09-01",
         "compatibility_flags": ["global_fetch_private_origin"],
         "workers_dev": True,
-        "preview_urls": True,
+        "preview_urls": False,
         "vars": {"SITE_ORIGIN": origin, "RENDER_EPOCHS": epochs or {}, "RENDER_PAIRS": pairs or {}},
         "r2_buckets": [{"binding": "CONTENT", "bucket_name": os.environ.get("R2_PUBLIC_BUCKET", "otonote-public-content")}],
         "assets": {

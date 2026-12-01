@@ -17,7 +17,7 @@ on:
         required: true
         default: verify
         type: choice
-        options: [verify, promote, publish, schedule, hold, withdraw, cancel, process, inventory, bootstrap]
+        options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, inventory, bootstrap]
       target:
         description: Item or event group from the private review
         type: string
@@ -82,7 +82,7 @@ jobs:
               python -m tools.r2_publication "$MODE" --region "$REGION" \
                 --publication "$PUBLICATION" --source-run "retry-${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" \
                 > "$RUNNER_TEMP/review-result.json" ;;
-            publish|schedule|hold|withdraw|cancel|process)
+            publish|schedule|hold|withdraw|withdraw-cover|allow-cover|cancel|process)
               args=()
               if [[ -n "$REVIEW_TARGET" ]]; then args+=(--target "$REVIEW_TARGET"); fi
               if [[ "$MODE" == schedule ]]; then args+=(--publish-at "$PUBLISH_AT"); fi

@@ -212,25 +212,29 @@ def build_missions(ctx: SystemContext):
     for group in collections.values():
         group["stages"].sort(key=lambda s: (s["releaseDay"], s["priority"], s["target"], s["id"]))
         group["description"] = group["stages"][0]["description"]
-        group["rewardNames"] = list(dict.fromkeys(r["name"] for s in group["stages"] for r in s["rewards"]))
-        preview = {}
-        # Character templates apply per character, so do not add them to shared reward totals.
-        for reward in group["completeRewards"] + [r for s in group["stages"] if not s["isCharacterTemplate"] for r in s["rewards"]]:
-            key = (reward["resourceType"], reward["resourceId"])
-            if key not in preview:
-                preview[key] = dict(reward)
-            else:
-                preview[key]["count"] += reward["count"]
-        def reward_priority(reward):
-            if reward.get("itemType") in (12, 13): return 0
-            if reward["resourceType"] in (2, 3): return 1
-            if reward.get("itemType") == 2: return 2
-            return 3
-        group["previewRewards"] = sorted(preview.values(), key=reward_priority)[:4]
-        group["rewardKindCount"] = len(preview)
+        summarize_mission_rewards(group)
     order = {key: index for index, key in enumerate(["limited", "event", "daily", "beginner", "pass", "permanent", "music", "home", "character", "secret"])}
     return sorted(collections.values(), key=lambda group: order.get(group["category"], 99))
 
+
+
+def summarize_mission_rewards(group):
+    group["rewardNames"] = list(dict.fromkeys(r["name"] for s in group["stages"] for r in s["rewards"]))
+    preview = {}
+    # Character templates apply per character, so do not add them to shared reward totals.
+    for reward in group["completeRewards"] + [r for s in group["stages"] if not s["isCharacterTemplate"] for r in s["rewards"]]:
+        key = (reward["resourceType"], reward["resourceId"])
+        if key not in preview:
+            preview[key] = dict(reward)
+        else:
+            preview[key]["count"] += reward["count"]
+    def reward_priority(reward):
+        if reward.get("itemType") in (12, 13): return 0
+        if reward["resourceType"] in (2, 3): return 1
+        if reward.get("itemType") == 2: return 2
+        return 3
+    group["previewRewards"] = sorted(preview.values(), key=reward_priority)[:4]
+    group["rewardKindCount"] = len(preview)
 
 def enrich_systems(result, root, locale):
     ctx = SystemContext(root, locale)

@@ -219,6 +219,9 @@ def plan(row, action, target, stamp=None):
         keys = [target]
     else:
         raise ValueError('unknown review target')
+    if action == 'withdraw-cover' and (target not in items or items[target]['kind'] != 'musicTracks'
+            or items[target]['visible'] or items[target]['state'] != 'held'):
+        raise ValueError('select a previously withdrawn individual song')
     if action == 'hold':
         # A hold governs the upcoming revision. Withdrawal is explicit for public content.
         keys = [key for key in keys if items[key]['state'] != 'published']
@@ -238,6 +241,7 @@ def plan(row, action, target, stamp=None):
             item['state'] = 'held'
         else:
             item['state'] = 'withdrawing'
+    return keys
 
 
 def timing(row):
@@ -264,6 +268,7 @@ def cancel_operation(bucket, row):
         item.pop('at', None)
     if op['entire']:
         row['remaining'] = 'pending'
+    row.pop('pendingCoverHolds', None)
     del row['operation']
     row['summary'].pop('processing', None)
     timing(row)
@@ -348,7 +353,8 @@ def run(bucket, region, row, etag, source_run):
             approved = {k for k,v in rows.items() if v['state'] == 'published'}
             view = PartialSnapshot(base_dir, source_dir, work/'result', baseline, candidate,
                                    set() if songs_only else selected, identity, approved if not withdrawing else selected)
-            manifest, files, media_paths = view.compose(full=entire)
+            cover_holds = list((row.get('coverHolds', {}) | row.get('pendingCoverHolds', {})).values())
+            manifest, files, media_paths = view.compose(full=entire, cover_holds=cover_holds)
             if entire:
                 media = full_media(bucket, view, source_media, expected)
             elif songs_only:
@@ -363,6 +369,9 @@ def run(bucket, region, row, etag, source_run):
                 media = dict(base_media)
             for path in media_paths:
                 media[path] = source_media[path]
+            if cover_holds:
+                from tools.review_cover_rewards import filter_media
+                filter_media(bucket, media, cover_holds, view.blocked_cover_paths)
             if not entire:
                 check_view(view, media, hidden, paths, hashes)
             upload_snapshot(bucket, view.target, manifest, files, media, 8)
@@ -397,6 +406,8 @@ def run(bucket, region, row, etag, source_run):
         rows[key].pop('at', None)
     if withdrawing:
         row['remaining'] = 'pending'
+        if row.get('pendingCoverHolds'):
+            row.setdefault('coverHolds', {}).update(row.pop('pendingCoverHolds'))
     row.pop('operation', None)
     row['summary'].pop('processing', None)
     row.update(public=active, revision=row['revision'] + 1, updatedAt=now)

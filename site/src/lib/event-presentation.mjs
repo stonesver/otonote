@@ -162,9 +162,14 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  enhanceNumericInputs(setup);enhanceNumericInputs(continuationFold);
 
  const multiCount=selector=>{const s=q(selector);return s?[...s.selectedOptions].filter(o=>o.value!=='').length:0;};
+ let bonusSignature;
  function updateBonusRibbon(){
   const eid=Number(q('[data-event]').value);
   const visual=host.data.eventVisuals?.[eid];
+  const signature=JSON.stringify([visual,host.data.filterVisualOptions?.attribute]);
+  // Progress refreshes must retain image nodes, including their error fallback.
+  if(signature===bonusSignature)return;
+  bonusSignature=signature;
   const nodes=[];
   if(visual){
    for(const b of visual.bands??[]){

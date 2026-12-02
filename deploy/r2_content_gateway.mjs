@@ -169,7 +169,7 @@ async function sharedObject(bucket, id, path) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (!['GET', 'HEAD'].includes(request.method)) {
       return new Response(null, {status: 405, headers: {'Allow': 'GET, HEAD', 'Cache-Control': 'no-store'}});
     }
@@ -214,6 +214,36 @@ export default {
     }
     if (shared?.missing) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
     const objectKey = shared?.key ?? reviewedChartKey ?? allowed.key;
+    // This cache is consulted only AFTER the fresh permission/withdrawal check.
+    // Key by resolved immutable object, so an old chart URL cannot reuse the
+    // body from a different clean snapshot. Internal keys are not public routes.
+    const cache = !allowed.mutable && ctx && globalThis.caches?.default;
+    const cacheURL = new URL(`/__reviewed_content_cache/v1/${objectKey}`, url.origin);
+    if (shared) cacheURL.searchParams.set('type', shared.contentType);
+    const cacheHeaders = new Headers();
+    for (const name of ['Range', 'If-None-Match']) {
+      if (request.headers.has(name) && (name !== 'Range' || request.method === 'GET'))
+        cacheHeaders.set(name, request.headers.get(name));
+    }
+    const cacheRequest = new Request(cacheURL, {headers: cacheHeaders});
+    const browserCache = allowed.mutable ? 'no-store'
+      : env.PUBLICATION_REVIEW === 'disabled' ? 'public, max-age=31536000, immutable'
+      : 'private, no-cache, must-revalidate';
+    const deliver = async (response, cacheStatus) => {
+      const headers = new Headers(response.headers);
+      headers.set('Cache-Control', browserCache);
+      if (env.PUBLICATION_REVIEW !== 'disabled') headers.set('CDN-Cache-Control', 'no-store');
+      if (cacheStatus) headers.set('X-Content-Cache', cacheStatus);
+      if (request.method === 'HEAD') {
+        await response.body?.cancel();
+        return new Response(null, {status: response.status, headers});
+      }
+      return new Response(response.body, {status: response.status, headers});
+    };
+    if (cache) {
+      const hit = await cache.match(cacheRequest).catch(() => undefined);
+      if (hit) return deliver(hit, 'HIT');
+    }
     const requestedRange = !allowed.mutable && request.headers.has('range') && request.method === 'GET';
     const object = request.method === 'HEAD'
       ? await env.CONTENT.head(objectKey)
@@ -227,7 +257,7 @@ export default {
     object.writeHttpMetadata(headers);
     if (shared) headers.set('Content-Type', shared.contentType);
     headers.set('ETag', object.httpEtag);
-    headers.set('Cache-Control', allowed.mutable || env.PUBLICATION_REVIEW !== 'disabled' ? 'no-store' : 'public, max-age=31536000, immutable');
+    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
     headers.set('X-Content-Type-Options', 'nosniff');
     headers.set('Accept-Ranges', 'bytes');
     // R2 may report the full returned span even for an ordinary GET. Only a
@@ -239,7 +269,21 @@ export default {
     } else {
       headers.set('Content-Length', String(object.size));
     }
-    return new Response(request.method === 'HEAD' ? null : object.body,
+    if (!allowed.mutable && request.headers.get('If-None-Match')?.split(',')
+      .some(tag => tag.trim() === '*' || tag.trim().replace(/^W\//, '') === object.httpEtag)) {
+      await object.body?.cancel();
+      headers.delete('Content-Length');
+      headers.delete('Content-Range');
+      return deliver(new Response(null, {status: 304, headers}), 'MISS');
+    }
+    const response = new Response(request.method === 'HEAD' ? null : object.body,
       {status: partial ? 206 : 200, headers});
+    // Cache API accepts full GET responses, never HEAD bodies or partial 206s.
+    if (cache && request.method === 'GET' && !requestedRange) {
+      ctx.waitUntil(cache.put(new Request(cacheURL), response.clone()).catch(error => {
+        console.warn('Content cache write failed', {name: error.name});
+      }));
+    }
+    return deliver(response, cache ? 'MISS' : null);
   },
 };

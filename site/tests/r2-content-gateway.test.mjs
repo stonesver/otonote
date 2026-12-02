@@ -425,3 +425,85 @@ test('previous chart links serve only charts present in the clean publication', 
     if (res.ok) assert.deepEqual(await res.json(), {approved:true});
   }
 });
+
+function edgeCache(t) {
+  const prior = globalThis.caches, entries = new Map(), pending = [];
+  globalThis.caches = {default: {
+    async match(request) {
+      const entry = entries.get(request.url);
+      return entry && new Response(entry.body.slice(0), {status: entry.status, headers: entry.headers});
+    },
+    async put(request, response) {
+      entries.set(request.url, {body: await response.arrayBuffer(), status: response.status, headers: [...response.headers]});
+    },
+  }};
+  t.after(() => {if (prior === undefined) delete globalThis.caches; else globalThis.caches = prior;});
+  return {entries, ctx: {waitUntil(promise) {pending.push(promise);}}, flush: () => Promise.all(pending)};
+}
+
+test('warm body cache still checks withdrawal, missing permission and failed control reads', async t => {
+  const cache = edgeCache(t), f = sharedFixture();
+  f.env.PUBLICATION_REVIEW = 'required';
+  const permission = `content/access/${id}.json`;
+  const approved = encode({schemaVersion: 1, releaseId: id, region: 'global', manifestSha256: f.descriptor.manifestSha256});
+  f.objects.set(permission, approved);
+  const fetch = options => gateway.fetch(new Request(f.url, options), f.env, cache.ctx);
+  const first = await fetch();
+  assert.equal(first.headers.get('X-Content-Cache'), 'MISS');
+  assert.equal(first.headers.get('Cache-Control'), 'private, no-cache, must-revalidate');
+  assert.equal(first.headers.get('CDN-Cache-Control'), 'no-store');
+  assert.equal(await first.text(), 'abcdef');
+  await cache.flush();
+  const reads = () => f.calls.filter(([key]) => key.startsWith('content/blobs/')).length;
+  const before = reads();
+  const hit = await fetch();
+  assert.equal(hit.headers.get('X-Content-Cache'), 'HIT');
+  assert.equal(await hit.text(), 'abcdef');
+  assert.equal(reads(), before, 'warm body avoids another R2 blob read');
+  assert.equal(await (await fetch({method: 'HEAD'})).text(), '');
+  for (const mode of ['withdrawn', 'missing', 'broken']) {
+    f.objects.set(permission, approved);
+    f.objects.delete('content/reviews/global/visibility.json');
+    if (mode === 'withdrawn') f.objects.set('content/reviews/global/visibility.json', encode({epoch: 'c'.repeat(24)}));
+    if (mode === 'missing') f.objects.delete(permission);
+    if (mode === 'broken') f.objects.set('content/reviews/global/visibility.json', Buffer.from('invalid'));
+    for (const options of [{}, {method:'HEAD'}, {headers:{Range:'bytes=1-3'}}, {headers:{'If-None-Match':'"verified"'}}]) {
+      const response = await fetch(options);
+      assert.equal(response.status, mode === 'broken' ? 503 : 404);
+      assert.equal(response.headers.get('Cache-Control'), 'no-store');
+      assert.equal(await response.text(), '');
+    }
+  }
+});
+
+test('clean chart remapping cannot hit the previous cached body', async t => {
+  const cache = edgeCache(t), f = sharedFixture(), clean = 'c'.repeat(24);
+  f.env.PUBLICATION_REVIEW = 'required';
+  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'jp', manifestSha256:f.descriptor.manifestSha256}));
+  const path = 'en/music-charts/music-chart-11.json';
+  f.objects.set(`content/releases/${id}/${path}`, encode({old:true}));
+  const fetch = () => gateway.fetch(new Request(f.url.replace(f.path, path)), f.env, cache.ctx);
+  assert.deepEqual(await (await fetch()).json(), {old:true});
+  await cache.flush();
+  f.objects.set('content/reviews/jp/visibility.json', encode({epoch:clean}));
+  f.objects.set(`content/releases/${clean}/${path}`, encode({approved:true}));
+  const current = await fetch();
+  assert.equal(current.headers.get('X-Content-Cache'), 'MISS');
+  assert.deepEqual(await current.json(), {approved:true});
+});
+
+test('conditional and range responses never populate the full-body cache', async t => {
+  const cache = edgeCache(t), f = sharedFixture();
+  f.env.PUBLICATION_REVIEW = 'required';
+  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'global', manifestSha256:f.descriptor.manifestSha256}));
+  const fetch = options => gateway.fetch(new Request(f.url, options), f.env, cache.ctx);
+  const notModified = await fetch({headers:{'If-None-Match':'W/"verified"'}});
+  assert.equal(notModified.status, 304);
+  assert.equal(await notModified.text(), '');
+  const partial = await fetch({headers:{Range:'bytes=1-3'}});
+  assert.equal(partial.status, 206);
+  assert.equal(await partial.text(), 'bcd');
+  await fetch({method:'HEAD'});
+  await cache.flush();
+  assert.equal(cache.entries.size, 0);
+});

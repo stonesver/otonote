@@ -5,7 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from tools.global_remote_sync import acquire, plan_assets, remote_path, validate_manifest, _update
 from tools.resource_pipeline.adapters.global_public import (
@@ -14,7 +14,7 @@ from tools.resource_pipeline.adapters.global_public import (
     protobuf_fields, string_field, version_identity, website_config_package,
 )
 from tools.resource_pipeline.catalog_adapter import CatalogAdapter
-from tools.resource_pipeline.transport import DownloadReceipt, HttpResponse
+from tools.resource_pipeline.transport import DownloadReceipt, HttpResponse, TransportError
 from tools.build_remote_global_inputs import bundle_stem, contained, same_bundle, release_id
 
 
@@ -124,16 +124,40 @@ class GlobalRemoteTest(unittest.TestCase):
                    "last-modified": "Mon, 05 Oct 2026 04:07:49 GMT"}
         with patch("tools.resource_pipeline.adapters.global_public.HttpTransport") as transport:
             transport.return_value.request.return_value = HttpResponse(200, headers, b"")
+            body = MagicMock(status=200)
+            body.__enter__.return_value = body
+            body.read.return_value = b"PK\x03\x04"
+            transport.return_value._send.return_value = body
             package = GlobalPublicClient().official_apk(notice)
         request = transport.return_value.request.call_args.args[0]
         self.assertEqual((request.method, request.url, request.headers["User-Agent"]),
                          ("HEAD", notice.url, APK_USER_AGENT))
         self.assertEqual(transport.call_args.kwargs["allowed_hosts"], APK_HOSTS)
         self.assertEqual((package["clientVersion"], package["byteSize"]), ("1.0.3", 457342191))
+        request = transport.return_value._send.call_args.args[0]
+        self.assertEqual((request.method, request.url, request.headers["User-Agent"]),
+                         ("GET", notice.url, APK_USER_AGENT))
+        body.read.assert_called_once_with(4)
         with patch("tools.resource_pipeline.adapters.global_public.HttpTransport") as transport:
             transport.return_value.request.return_value = HttpResponse(403, {}, b"")
             with self.assertRaises(ProtocolError):
                 GlobalPublicClient().official_apk(notice)
+
+    def test_upgrade_uses_website_when_official_apk_head_succeeds_but_get_fails(self):
+        official_url = "https://pkg.biligame.com/games/BanGDreamOurNotes_1.3.1_1.apk"
+        website_url = "https://l12-pkg-download.biligames.com/sirius/apk/BanGDreamOurNotes_1.3.1_1.apk"
+        headers = {"content-type": "application/vnd.android.package-archive",
+                   "content-length": "1234", "etag": '"etag"', "last-modified": "date"}
+        config = {"code": 0, "data": {"data": {"apklink.link": website_url}}}
+        client = GlobalPublicClient()
+        with patch.object(client, "rpc", side_effect=ClientUpdateRequired("1.3.1", official_url)), \
+             patch.object(client, "get", side_effect=[HttpResponse(200, {}, json.dumps(config).encode()),
+                                                     HttpResponse(200, headers, b"")]), \
+             patch("tools.resource_pipeline.adapters.global_public.HttpTransport") as transport:
+            transport.return_value.request.return_value = HttpResponse(200, headers, b"")
+            transport.return_value._send.side_effect = TransportError("official download unavailable")
+            package = discover_package(client)
+        self.assertEqual((package["url"], package["clientVersion"]), (website_url, "1.3.1"))
 
     def test_accepted_client_reuses_verified_package_without_web_script(self):
         package = {"url": "https://pkg.biligame.com/games/BanGDreamOurNotes_1.0.3_2026_10_02.apk",

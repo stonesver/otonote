@@ -9,6 +9,10 @@ publication.
 
 ## Inputs and trust boundary
 
+Check that the APK URL returned by the version service can deliver the start of
+the package before selecting it. If that request fails, try the official website
+download for the same recommended version.
+
 The new APK must first pass the existing size, ETag, package identity, client
 version, signer, and APK signature checks. Its decoded IL2CPP metadata must
 pass the existing structural check. The previous decoder receipt, APK, metadata,

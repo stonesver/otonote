@@ -205,7 +205,8 @@ class GlobalPublicClient:
             raise ProtocolError("official APK URL is unavailable")
         transport = HttpTransport(allowed_hosts=APK_HOSTS, connect_timeout_seconds=30,
                                   read_timeout_seconds=30, max_response_bytes=1024)
-        response = transport.request(HttpRequest("HEAD", notice.url, {"User-Agent": APK_USER_AGENT}))
+        headers = {"User-Agent": APK_USER_AGENT}
+        response = transport.request(HttpRequest("HEAD", notice.url, headers))
         if response.status != 200 or response.headers.get("content-type", "").split(";", 1)[0] != "application/vnd.android.package-archive":
             raise ProtocolError("official APK metadata is unavailable")
         try:
@@ -215,6 +216,13 @@ class GlobalPublicClient:
         etag, modified = response.headers.get("etag"), response.headers.get("last-modified")
         if not 0 < size <= 2_000_000_000 or not etag or not modified:
             raise ProtocolError("incomplete official APK metadata")
+        # The APK host can return valid headers while refusing the download.
+        try:
+            with transport._send(HttpRequest("GET", notice.url, headers)) as download:
+                if download.status != 200 or download.read(4) != b"PK\x03\x04":
+                    raise ProtocolError("official APK download is unavailable")
+        except OSError:
+            raise TransportError("official APK body probe failed") from None
         return {"observedAt": utc_now(), "source": BOOTSTRAP, "url": notice.url,
                 "byteSize": size, "etag": etag, "lastModified": modified,
                 "clientVersion": notice.version, "status": "official_download_available",

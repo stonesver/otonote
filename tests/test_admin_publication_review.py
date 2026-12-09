@@ -63,6 +63,25 @@ class AdminPublicationReviewTests(unittest.TestCase):
         self.assertEqual(json.loads(request.data), {'ref': 'main', 'inputs': {
             'region': 'global', 'publication': '123_1', 'mode': 'publish', 'revision': '2', 'publish_at': ''}})
 
+    def test_batch_uses_the_same_auth_revision_and_dispatch_gates(self):
+        batch = {**self.decision, 'action': 'schedule', 'publishAt': 2000,
+                 'target': 'batch:item-2,group-3'}
+        with self.client() as client:
+            path = '/api/nodes/content/publication-review'
+            for invalid in ({**batch, 'target': 'batch:remaining,item-2'},
+                            {**batch, 'action': 'withdraw', 'publishAt': None}):
+                self.assertEqual(client.post(path, json=invalid, headers=self.headers).status_code, 400)
+            self.assertEqual(client.post(path, json={**batch, 'revision': 1}, headers=self.headers).status_code, 409)
+            self.send.assert_not_called()
+            self.assertEqual(client.post(path, json=batch, headers=self.headers).status_code, 200)
+            self.send.assert_called_once_with(self.config['publicationReview'], batch)
+        response = Mock(status=204)
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        send = Mock(return_value=response)
+        dispatch(self.config['publicationReview'], batch, send=send)
+        self.assertEqual(json.loads(send.call_args.args[0].data)['inputs']['target'], batch['target'])
+
     def test_timeout_is_not_reported_as_published_or_retried(self):
         self.send.side_effect = TimeoutError('private transport details')
         with self.client() as client:

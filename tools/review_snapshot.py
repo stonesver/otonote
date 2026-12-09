@@ -7,6 +7,7 @@ from collections import Counter
 from copy import deepcopy
 import json
 from pathlib import Path
+import re
 
 from tools.materialize_r2_content import required_records
 from tools.publication_items import COLLECTIONS, event_children, item_directory
@@ -73,6 +74,21 @@ def event_art(event, by_container):
             for path in [f'Assets/AddressableResources/Image/Event/{asset}.png'] if path in by_container]
 
 
+def related_song_ids(event):
+    def links(node):
+        if isinstance(node, dict):
+            href = node.get('href')
+            if isinstance(href, str) and (match := re.fullmatch(r'/music/(music-[0-9]+)/', href)):
+                yield match[1]
+            for value in node.values():
+                yield from links(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from links(value)
+
+    return set(links(event.get('related')))
+
+
 def event_detail(event, visible):
     """An event shell can open while rewards, pickup cards, songs and chapters wait."""
     value = deepcopy(event)
@@ -88,7 +104,8 @@ def event_detail(event, visible):
     related_cards = {prefix + str(identity) for pool in event.get('related', {}).get('recruitment', [])
                      for field, prefix in [('supportCardIds','support-card-'), ('pickupMemberCardIds','member-card-')]
                      for identity in pool.get(field, [])}
-    if event_children(event) - visible or related_cards - visible or scrub(value.get('related')) != value.get('related'):
+    if (event_children(event) - visible or related_cards - visible or related_song_ids(event) - visible
+            or scrub(value.get('related')) != value.get('related')):
         value = scrub(value)
         value['challengeSongs'] = [r for r in value.get('challengeSongs', [])
                                   if 'music-' + str(r.get('musicId')) in visible]
@@ -174,6 +191,8 @@ def remove_published_tracks(root, manifest, keys, paths):
             for event in modes.get('events', {}).get('records', []):
                 if 'challengeSongs' in event:
                     event['challengeSongs'] = [s for s in event['challengeSongs'] if str(s.get('musicId')) not in masters]
+                if related_song_ids(event) & keys:
+                    event['related'] = {'recruitment': [], 'passes': [], 'missions': []}
             (directory/'game-modes.json').write_bytes(canonical(modes))
 
 
@@ -298,6 +317,9 @@ class PartialSnapshot:
             # Re-evaluate an already visible parent when a child is released later.
             current_ids = {'event-' + str(x['id']) for x in archive.get('records', [])}
             touched = event_ids | {k for key in selected for k in incoming_items.get(key, {}).get('events', []) if k in current_ids and k in self.approved}
+            touched.update('event-' + str(event['id']) for event in events['events']['records']
+                           if 'event-' + str(event['id']) in current_ids & self.approved
+                           and related_song_ids(event) & selected)
             event_rows = [event_detail(e, self.approved) for e in events['events']['records'] if 'event-' + str(e['id']) in touched]
             archive['records'] = merge_rows(archive.get('records', []), event_rows, touched, lambda e: 'event-' + str(e['id']))
             archive.update(definitionCount=len(archive['records']), instanceRoutesEnabled=bool(archive['records']))

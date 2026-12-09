@@ -23,7 +23,7 @@ class ItemPublicationTests(unittest.TestCase):
         self.candidate = self.prepare('b', True)
         r2_publication.record(self.bucket, self.root/'b', 'global','100_1',digest(self.bucket.get('content/current.json')[0]))
 
-    def prepare(self, key, updated, *, cover=False):
+    def prepare(self, key, updated, *, cover=False, related_song=False):
         root = self.root / key
         ident = key*24
         pointer_path = fixture(root, release_id=ident)
@@ -43,6 +43,9 @@ class ItemPublicationTests(unittest.TestCase):
                 entries = [{'id':'story-entry-main-10','title':'Chapter','chapterId':1}]
                 event = [{'id': 4,'name':'Event','challengeSongs':[{'musicId':2,'name':'Held song'}],
                           'story':{'episodes':[{'id':10,'name':'Chapter'}]}}]
+                if related_song:
+                    event[0]['related'] = {'passes': [{'missions': [{'stages': [{'description': 'Clear Single',
+                        'related': [{'name': 'Single', 'href': '/music/music-3/'}]}]}]}]}
                 extra = {'story-text/story-entry-main-10.json':{'id':'story-entry-main-10','lines':['hidden dialogue']}}
                 (release/locale/'unlisted.json').write_bytes(b'{"private":true}')
                 extra['global-systems.json'] = {'missions': [{'title':'Completion challenges',
@@ -129,6 +132,60 @@ class ItemPublicationTests(unittest.TestCase):
         self.assertTrue(review.has_access(self.bucket,last,'global'))
         self.assertIn('public/media/single.m4a', files)
         self.assertFalse(review.has_access(self.bucket,self.candidate,'global'))
+
+    def test_batch_schedules_group_and_individual_targets_in_one_revision(self):
+        self.decide('publish', 'music-1')
+        row, _ = review.read(self.bucket, 'global')
+        ordered = sorted(row['summary']['items'])
+        group = f'group-{ordered.index("event-4")}'
+        overlapping = f'item-{ordered.index("music-2")}'
+        independent = f'item-{ordered.index("music-3")}'
+        published = f'item-{ordered.index("music-1")}'
+        stamp = 2000
+        pointer = self.bucket.get('content/current.json')
+        with self.assertRaisesRegex(ValueError, 'unknown review target'):
+            review.decide(self.bucket, 'global', row['publication'], row['revision'], 'schedule', stamp,
+                          now=1000, target=f'batch:{independent},item-999999')
+        unchanged, _ = review.read(self.bucket, 'global')
+        self.assertEqual(unchanged, row)
+        review.decide(self.bucket, 'global', row['publication'], row['revision'], 'schedule', stamp,
+                      now=1000, target=f'batch:{group},{overlapping},{independent},{published}')
+        updated, _ = review.read(self.bucket, 'global')
+        self.assertEqual(updated['revision'], row['revision'] + 1)
+        self.assertEqual(updated['publishAt'], stamp)
+        items = updated['summary']['items']
+        self.assertEqual({key: item['at'] for key, item in items.items() if item['state'] == 'scheduled'}, {
+            'event-4': stamp, 'music-2': stamp, 'music-3': stamp, 'story-entry-main-10': stamp})
+        self.assertEqual(items['music-1']['state'], 'published')
+        self.assertEqual(items['member-card-5']['state'], 'pending')
+        self.assertEqual(self.bucket.get('content/current.json'), pointer)
+        with patch('tools.item_publication.time.time', return_value=stamp):
+            review.process(self.bucket, 'global', source_run='batch-test')
+        _, _, files = self.public()
+        self.assertIn('public/media/held.m4a', files)
+        self.assertIn('public/media/single.m4a', files)
+        self.assertNotIn('public/media/card.png', files)
+
+    def test_event_pass_link_waits_for_separate_song_review(self):
+        self.prepare('c', True, related_song=True)
+        r2_publication.record(self.bucket, self.root/'c', 'global', '101_1',
+                              digest(self.bucket.get('content/current.json')[0]))
+        row, _ = review.read(self.bucket, 'global')
+        self.assertEqual(row['summary']['items']['music-3']['groups'], [])
+
+        def event_contains_song_link():
+            _, docs, _ = self.public()
+            for name, doc in docs.items():
+                if name.endswith('/game-modes.json'):
+                    yield '/music/music-3/' in json.dumps(doc)
+
+        self.decide('publish', 'group-event-4')
+        self.assertEqual(list(event_contains_song_link()), [False, False])
+        self.assertNotIn('public/media/single.m4a', self.public()[2])
+        self.decide('publish', 'music-3')
+        self.assertEqual(list(event_contains_song_link()), [True, True])
+        self.decide('withdraw', 'music-3')
+        self.assertEqual(list(event_contains_song_link()), [False, False])
 
     def test_remaining_releases_reviewed_dependencies_only(self):
         row, _ = review.read(self.bucket, 'global')

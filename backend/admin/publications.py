@@ -17,9 +17,13 @@ def validate_decision(value):
             or type(value['revision']) is not int or value['revision'] < 1
             or value['action'] not in ('publish', 'schedule', 'hold', 'withdraw', 'cancel', 'process')):
         raise ValueError('invalid publication decision')
-    if 'target' in value and (not isinstance(value['target'], str) or
-            not re.fullmatch(r'remaining|(?:group|item)-[0-9]{1,6}', value['target'])):
-        raise ValueError('invalid review target')
+    if 'target' in value:
+        target = value['target']
+        if not isinstance(target, str) or not re.fullmatch(
+                r'remaining|(?:group|item)-[0-9]{1,6}|batch:(?:group|item)-[0-9]{1,6}(?:,(?:group|item)-[0-9]{1,6})*', target):
+            raise ValueError('invalid review target')
+        if target.startswith('batch:') and value['action'] not in ('publish', 'schedule', 'hold'):
+            raise ValueError('unsupported batch review action')
     if value['action'] == 'withdraw' and not value.get('target'):
         raise ValueError('missing withdrawal target')
     stamp = value['publishAt']

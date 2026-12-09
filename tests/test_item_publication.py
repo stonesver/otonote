@@ -130,6 +130,39 @@ class ItemPublicationTests(unittest.TestCase):
         self.assertIn('public/media/single.m4a', files)
         self.assertFalse(review.has_access(self.bucket,self.candidate,'global'))
 
+    def test_batch_schedules_group_and_individual_targets_in_one_revision(self):
+        self.decide('publish', 'music-1')
+        row, _ = review.read(self.bucket, 'global')
+        ordered = sorted(row['summary']['items'])
+        group = f'group-{ordered.index("event-4")}'
+        overlapping = f'item-{ordered.index("music-2")}'
+        independent = f'item-{ordered.index("music-3")}'
+        published = f'item-{ordered.index("music-1")}'
+        stamp = 2000
+        pointer = self.bucket.get('content/current.json')
+        with self.assertRaisesRegex(ValueError, 'unknown review target'):
+            review.decide(self.bucket, 'global', row['publication'], row['revision'], 'schedule', stamp,
+                          now=1000, target=f'batch:{independent},item-999999')
+        unchanged, _ = review.read(self.bucket, 'global')
+        self.assertEqual(unchanged, row)
+        review.decide(self.bucket, 'global', row['publication'], row['revision'], 'schedule', stamp,
+                      now=1000, target=f'batch:{group},{overlapping},{independent},{published}')
+        updated, _ = review.read(self.bucket, 'global')
+        self.assertEqual(updated['revision'], row['revision'] + 1)
+        self.assertEqual(updated['publishAt'], stamp)
+        items = updated['summary']['items']
+        self.assertEqual({key: item['at'] for key, item in items.items() if item['state'] == 'scheduled'}, {
+            'event-4': stamp, 'music-2': stamp, 'music-3': stamp, 'story-entry-main-10': stamp})
+        self.assertEqual(items['music-1']['state'], 'published')
+        self.assertEqual(items['member-card-5']['state'], 'pending')
+        self.assertEqual(self.bucket.get('content/current.json'), pointer)
+        with patch('tools.item_publication.time.time', return_value=stamp):
+            review.process(self.bucket, 'global', source_run='batch-test')
+        _, _, files = self.public()
+        self.assertIn('public/media/held.m4a', files)
+        self.assertIn('public/media/single.m4a', files)
+        self.assertNotIn('public/media/card.png', files)
+
     def test_remaining_releases_reviewed_dependencies_only(self):
         row, _ = review.read(self.bucket, 'global')
         for key in row['candidateItems']:

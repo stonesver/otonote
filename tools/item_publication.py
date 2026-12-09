@@ -194,19 +194,10 @@ def withdrawal_base(bucket, region, public, blocked, row, paths, hashes, allowed
     raise ValueError('no earlier verified publication without the withdrawn items')
 
 
-def plan(row, action, target, stamp=None):
-    items = row['summary']['items']
-    if 'operation' in row or row.get('remaining') == 'scheduled' or any(r['state'] == 'withdrawing' for r in items.values()):
-        raise ValueError('finish or retry the outstanding publication first')
-    if target == 'remaining':
-        if row.get('remaining') == 'published' or action != 'publish' or any(item['state'] != 'published' for item in items.values()):
-            raise ValueError('review all managed items before releasing the remaining changes')
-        row['remaining'] = 'scheduled'
-        return
+def resolve_target(items, ordered, target):
     token = re.fullmatch(r'(item|group)-([0-9]{1,6})', target)
     if token:
         index = int(token[2])
-        ordered = sorted(items)
         if index >= len(ordered):
             raise ValueError('unknown review target')
         target = ('group-' if token[1] == 'group' else '') + ordered[index]
@@ -219,6 +210,28 @@ def plan(row, action, target, stamp=None):
         keys = [target]
     else:
         raise ValueError('unknown review target')
+    return target, keys
+
+
+def plan(row, action, target, stamp=None):
+    items = row['summary']['items']
+    if 'operation' in row or row.get('remaining') == 'scheduled' or any(r['state'] == 'withdrawing' for r in items.values()):
+        raise ValueError('finish or retry the outstanding publication first')
+    if target == 'remaining':
+        if row.get('remaining') == 'published' or action != 'publish' or any(item['state'] != 'published' for item in items.values()):
+            raise ValueError('review all managed items before releasing the remaining changes')
+        row['remaining'] = 'scheduled'
+        return
+    ordered = sorted(items)
+    if target.startswith('batch:'):
+        selectors = target.removeprefix('batch:').split(',')
+        if action not in ('publish', 'schedule', 'hold') or not all(
+                re.fullmatch(r'(?:item|group)-[0-9]{1,6}', selector) for selector in selectors):
+            raise ValueError('invalid batch review targets or action')
+        selected = {key for selector in selectors for key in resolve_target(items, ordered, selector)[1]}
+        keys = [key for key in ordered if key in selected and items[key]['state'] != 'published']
+    else:
+        target, keys = resolve_target(items, ordered, target)
     if action == 'withdraw-cover' and (target not in items or items[target]['kind'] != 'musicTracks'
             or items[target]['visible'] or items[target]['state'] != 'held'):
         raise ValueError('select a previously withdrawn individual song')

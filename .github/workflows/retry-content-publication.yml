@@ -19,7 +19,7 @@ on:
         type: choice
         options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, inventory, bootstrap]
       target:
-        description: Item or event group from the private review
+        description: Item, event group, or batch selection from the private review
         type: string
       revision:
         description: Pending review revision shown in the workbench

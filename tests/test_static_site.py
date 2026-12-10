@@ -72,10 +72,12 @@ class SitePackageTests(unittest.TestCase):
                 releases[region] = release
             assets = root / "assets"
             static_site.public_artifacts(assets, code, releases)
+            ids = {"global": "a"*24, "jp": "b"*24}
             static_site.package(
-                root, assets, "https://example.invalid", "example-worker", "HEAD"
+                root, assets, "https://example.invalid", "example-worker", "HEAD", render_releases=ids
             )
             cfg = json.loads((root / "wrangler.json").read_text())
+            self.assertEqual(cfg["vars"]["RENDER_RELEASES"], ids)
             self.assertTrue(cfg["assets"]["run_worker_first"])
             self.assertFalse({"routes", "route"} & cfg.keys())
             headers_text = (assets / "_headers").read_text()
@@ -95,6 +97,28 @@ class SitePackageTests(unittest.TestCase):
                     (releases[region] / region / "en/rankings/index.html").read_bytes(),
                     b"old prerender",
                 )
+
+    def test_build_binds_rendered_content_ids_and_legacy_epochs_to_each_region(self):
+        ids = {'global': 'a'*24, 'jp': 'b'*24}
+        pointers = {r: {'manifest': f'/content/releases/{i}/manifest.json', 'contentReleaseId': 'master-version'}
+                    for r, i in ids.items()}
+        desired = {'code': {'revision': 'test-revision'}, 'pointers': pointers}
+        public = Mock()
+        public.control.side_effect = lambda key: json.dumps({'epoch': 'c'*24}) if ids['jp'] in key else None
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for subtree in ('app', 'rendered'):
+                (root / 'assets' / subtree).mkdir(parents=True)
+            with (
+                patch.object(static_site, 'install_code'), patch.object(static_site, 'materialize'),
+                patch.object(static_site, 'read_inputs', side_effect=lambda code, content, r: (None, None, json.dumps(pointers[r]))),
+                patch.object(static_site, 'regional_render', side_effect=lambda root, public, store, r, trial: root / r),
+                patch.object(static_site, 'public_artifacts'), patch.object(static_site, 'package') as package,
+            ):
+                static_site.build(root, public, Mock(), desired, {}, 'https://example.org', 'test')
+            self.assertEqual(package.call_args.kwargs['render_releases'], ids)
+            self.assertEqual(package.call_args.kwargs['epochs'], {'global': None, 'jp': 'c'*24})
+            self.assertEqual(package.call_args.kwargs['pairs'], {'global': 'global', 'jp': 'jp'})
 
     def test_origin_export_is_limited_to_three_fields(self):
         import hashlib

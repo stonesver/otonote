@@ -500,7 +500,7 @@ def upload_auxiliary(public_bucket, records, altered):
             raise ValueError('auxiliary manifest readback failed')
 
 
-def light_compile(private_bucket, public_bucket, region, publication, allowlist, output_dir, *, operation_id=None):
+def light_compile(private_bucket, public_bucket, region, publication, allowlist, output_dir, *, operation_id=None, before_upload=None):
     if (allowlist['schemaVersion'], allowlist['region']) != (1, region):
         raise ValueError('allowlist edition mismatch')
     target = Path(output_dir)
@@ -576,6 +576,8 @@ def light_compile(private_bucket, public_bucket, region, publication, allowlist,
         records, altered = referenced_media(
             stage, root, bundle, work, direct, aux, media, hidden, blocked, hashes
         )
+        if before_upload is not None:
+            before_upload(direct, records)
         upload_auxiliary(public_bucket, records, altered)
         upload_snapshot(public_bucket, stage, manifest, direct, records, 4, region)
         stage.rename(target)

@@ -1,3 +1,5 @@
+import {parseRevoked} from './revoked.mjs';
+
 // Rendered release directories and their payloads belong to the region that produced the pair.
 const denied = (status = 404) => new Response(null, {status, headers: {'Cache-Control':'no-store'}});
 const noStore = response => {
@@ -10,22 +12,21 @@ const noStore = response => {
 const VISIBILITY_TTL_MS = 5_000;
 const visibilityCache = new WeakMap();
 
-async function readEpoch(env, region) {
-  const bucket = env.CONTENT;
-  const cached = typeof bucket === 'object' && bucket ? visibilityCache.get(bucket)?.get(region) : undefined;
-  if (cached && cached.expires > Date.now()) return cached.token;
-  const blob = await bucket.get(`content/reviews/${region}/visibility.json`);
-  let token = null;
-  if (blob) {
-    token = (await blob.json()).epoch;
-    if (typeof token !== 'string' || !/^[a-f0-9]{24}$/.test(token)) throw Error('invalid epoch');
-  }
-  if (typeof bucket === 'object' && bucket) {
-    const byRegion = visibilityCache.get(bucket) ?? new Map();
-    visibilityCache.set(bucket, byRegion);
-    byRegion.set(region, {token, expires: Date.now() + VISIBILITY_TTL_MS});
-  }
-  return token;
+async function readPolicy(bucket, region) {
+  const cached = visibilityCache.get(bucket)?.get(region);
+  if (cached && cached.expires > Date.now()) return cached;
+  const prefix = `content/reviews/${region}/`;
+  const [revokedBlob, epochBlob] = await Promise.all([
+    bucket.get(prefix + 'revoked.json'), bucket.get(prefix + 'visibility.json'),
+  ]);
+  const revoked = revokedBlob ? parseRevoked(await revokedBlob.json(), region) : null;
+  const epoch = epochBlob ? (await epochBlob.json()).epoch : null;
+  if (epochBlob && (typeof epoch !== 'string' || !/^[a-f0-9]{24}$/.test(epoch))) throw Error('invalid epoch');
+  const policy = {epoch, releases: revoked?.releases, expires: Date.now() + VISIBILITY_TTL_MS};
+  const byRegion = visibilityCache.get(bucket) ?? new Map();
+  visibilityCache.set(bucket, byRegion);
+  byRegion.set(region, policy);
+  return policy;
 }
 
 export default {
@@ -62,8 +63,9 @@ export default {
       }
       let stale;
       try {
-        const epochs = await Promise.all(regions.map(region => readEpoch(env, region)));
-        stale = regions.some((region, i) => epochs[i] !== (env.RENDER_EPOCHS?.[region] ?? null));
+        const policies = await Promise.all(regions.map(region => readPolicy(env.CONTENT, region)));
+        stale = regions.some((region, i) => policies[i].releases?.has(env.RENDER_RELEASES?.[region])
+          || policies[i].epoch !== (env.RENDER_EPOCHS?.[region] ?? null));
       } catch { return denied(503); }
       if (stale) return render ? denied() : noStore(await shell());
     }

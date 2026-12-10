@@ -438,6 +438,73 @@ class AllowlistWithdrawalTests(AllowlistFixture):
         self.assertEqual(entries['member-card-1']['status'], 'revoked')
         self.assertEqual(entries['member-card-87']['status'], 'approved')
 
+    def test_media_referenced_under_another_public_path_is_not_revoked_or_purged(self):
+        old = self.row['public']
+        direct, resolver = review.snapshot_inventory(self.public, 'global', old)
+        media = resolver.all_records()
+        sha = content.digest(bytes([87]))
+        aliases = [name for name, record in media.items() if record['sha256'] == sha]
+        self.assertTrue(aliases)
+        clean = {name: record for name, record in media.items() if record['sha256'] != sha}
+        clean['public/media/other-owner.png'] = media[aliases[0]]
+        with patch('tools.cf_purge.purge_files') as purge:
+            review.revoke_snapshot(self.public, 'global', old, direct, clean)
+        policy, _ = review.read_revocations(self.public, 'global')
+        self.assertNotIn(sha, policy['blobs'])
+        prefix = old['manifest'].removesuffix('manifest.json')
+        self.assertTrue(set(purge.call_args.args[0]).isdisjoint(prefix + a for a in aliases))
+
+    def test_revocation_precedes_purge_allowlist_and_upload_and_reapproval_retries_after_grant(self):
+        from tools.r2_content import digest
+        card_hash = digest(bytes([87]))
+        detail = 'en/database-shards/member-cards/member-card-87.json'
+        original = self.public.get('content/current.json')
+        old_id = json.loads(original[0])['manifest'].split('/')[3]
+        self.decide('withdraw', 'item-1', confirmApprovedUpdates=True)
+        purge_calls = []
+        def failed_purge(paths):
+            purge_calls.append(paths)
+            policy, _ = review.read_revocations(self.public, 'global')
+            self.assertIn(old_id, policy['releases'])
+            self.assertIn(card_hash, policy['blobs'])
+            self.assertNotIn(digest(bytes([1])), policy['blobs'])
+            self.assertIn(detail, policy['paths'])
+            self.assertIn(f'/content/releases/{old_id}/' + detail, paths)
+            self.assertIn(f'/content/releases/{old_id}/en/catalog.json', paths)
+            self.assertNotIn(f'/content/releases/{old_id}/public/media/bgm/home.m4a', paths)
+            self.assertEqual(review.read_allowlist(self.public, 'global')[0]['entities']['member-card-87']['status'], 'approved')
+            raise OSError('purge interrupted')
+        with patch('tools.cf_purge.purge_files', side_effect=failed_purge), self.assertRaises(OSError):
+            self.process()
+        sealed = review.read_revocations(self.public, 'global')
+        with self.assertRaisesRegex(ValueError, 'withdrawal already effective'):
+            self.decide('cancel', None)
+        with patch('tools.cf_purge.purge_files', side_effect=purge_calls.append), patch(
+                'tools.light_compile.upload_auxiliary', side_effect=OSError('upload interrupted')), self.assertRaises(OSError):
+            self.process()
+        self.assertEqual(purge_calls[0], purge_calls[1])
+        self.assertEqual(self.public.get('content/current.json'), original)
+        self.assertEqual(review.read_allowlist(self.public, 'global')[0]['entities']['member-card-87']['status'], 'revoked')
+        with self.assertRaisesRegex(ValueError, 'withdrawal already effective'):
+            self.decide('cancel', None)
+        self.process()
+        self.assertEqual(review.read_revocations(self.public, 'global'), sealed)
+        clean = self.public.get('content/current.json')
+        self.decide('publish', 'item-1')
+        with patch.object(review, 'grant', side_effect=OSError('access unavailable')), self.assertRaises(OSError):
+            self.process()
+        self.assertEqual(review.read_revocations(self.public, 'global'), sealed)
+        with patch('tools.light_compile.light_compile', side_effect=AssertionError('recompiled')), patch(
+                'tools.r2_shared_media.record_first_published', side_effect=OSError('interrupted before current CAS')), self.assertRaises(OSError):
+            self.process()
+        restored, _ = review.read_revocations(self.public, 'global')
+        self.assertEqual(restored['releases'], sealed[0]['releases'])
+        self.assertNotIn(card_hash, restored['blobs'])
+        self.assertNotIn(detail, restored['paths'])
+        self.assertEqual(self.public.get('content/current.json'), clean)
+        self.process()
+        self.assertNotEqual(self.public.get('content/current.json'), clean)
+
     def test_withdraw_confirms_and_clears_only_the_synchronized_update(self):
         from tools.item_publication import load_signatures
         self.decide('hold', 'item-0')
@@ -464,6 +531,48 @@ class AllowlistWithdrawalTests(AllowlistFixture):
         self.assertFalse(items['member-card-87']['visible'])
         self.assertEqual(row['remaining'], 'published')
         self.assertIsNone(row['publishAt'])
+
+
+class AllowlistCoverRevocationTests(AllowlistFixture):
+    def revise_bundle(self, bundle):
+        from tools.compile_bundle import read
+        from tools.content_publication import write
+        # Both songs use one jacket. This bundle includes the gallery but no playable charts.
+        metadata = bundle / 'bundle.json'
+        write(metadata, {**read(metadata), 'hasScores': False})
+        songs = bundle / 'master/MasterLiveMusic.json'
+        rows = read(songs)['_allData']
+        write(songs, {'_allData': [*rows, {**rows[0], '_id': 100}]})
+        degrees = bundle / 'master/MasterDegree.json'
+        write(degrees, {'_allData': [{**r, '_nameTextId': 'sticker'} for r in read(degrees)['_allData']]})
+
+    def test_allow_cover_restores_only_referenced_bytes_and_keeps_old_release_blocked(self):
+        from tools.r2_content import digest
+        ledger, etag = review.read_allowlist(self.public, 'global')
+        ledger['entities'].update({'music-99': {'status': 'revoked'}, 'music-100': {'status': 'approved'}})
+        review.save_allowlist(self.public, ledger, etag)
+        row, etag = review.read(self.public, 'global')
+        row['summary']['items']['music-99'] = {'kind': 'musicTracks', 'visible': False, 'state': 'held'}
+        review.save(self.public, 'global', row, etag)
+        self.decide('publish', 'item-1')
+        self.process()
+        old = json.loads(self.public.get('content/current.json')[0])
+        _, resolver = review.snapshot_inventory(self.public, 'global', old)
+        media = resolver.all_records()
+        sticker = 'public/gallery/sticker.png'
+        self.assertEqual(media[sticker]['sha256'], digest(b'held sticker'))
+        self.decide('withdraw-cover', 'music-99')
+        self.process()
+        policy, _ = review.read_revocations(self.public, 'global')
+        self.assertIn(media[sticker]['sha256'], policy['blobs'])
+        self.decide('allow-cover', 'music-99')
+        self.process()
+        active = json.loads(self.public.get('content/current.json')[0])
+        self.assertIn(sticker, review.snapshot_inventory(self.public, 'global', active)[1].all_records())
+        restored, _ = review.read_revocations(self.public, 'global')
+        self.assertNotIn(media[sticker]['sha256'], restored['blobs'])
+        self.assertIn(old['manifest'].split('/')[3], restored['releases'])
+        self.assertEqual(review.read_allowlist(self.public, 'global')[0]['entities']['music-99']['status'], 'revoked')
 
 
 class ReviewRelationTests(unittest.TestCase):

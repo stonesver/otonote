@@ -504,6 +504,7 @@ test('static badges support immutable GET, HEAD, Range and 304 independently of 
   }
   await cache.flush();
   f.objects.set('content/reviews/global/visibility.json', encode({epoch: 'c'.repeat(24)}));
+  f.objects.set('content/reviews/global/revoked.json', Buffer.from('invalid policy'));
   const before = f.calls.length;
   for (const path of f.paths) {
     const cached = await fetchBadge(path, {}, cache.ctx);
@@ -709,4 +710,62 @@ test('conditional and range responses never populate the full-body cache', async
   await fetch({method:'HEAD'});
   await cache.flush();
   assert.equal(cache.entries.size, 0);
+});
+
+test('revocations apply before the body cache and distinguish shared bytes from release files', async t => {
+  const advance = clock(t), cache = edgeCache(t), f = sharedFixture();
+  f.env.PUBLICATION_REVIEW = 'required';
+  f.descriptor.layout = 'shared-media-v2';
+  replaceShardFiles(f, {[f.path]: {...f.entry, firstPublishedAt: 1}});
+  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'global',
+    manifestSha256:f.descriptor.manifestSha256}));
+  const detail = 'en/story-text/9.json', aggregate = 'en/catalog.json';
+  for (const path of [detail, aggregate]) f.objects.set(`content/releases/${id}/${path}`, encode({}));
+  const read = (path, options) => gateway.fetch(new Request(f.url.replace(f.path, path), options), f.env, cache.ctx);
+  for (const path of [f.path, detail, aggregate]) assert.equal((await read(path)).status, 200);
+  await cache.flush();
+  const key = 'content/reviews/global/revoked.json';
+  const policy = {schemaVersion:1, region:'global', updatedAt:100, blobs:[f.entry.sha256], paths:[detail], releases:[]};
+  f.objects.set(key, encode(policy));
+  advance(4999);
+  assert.equal((await read(f.path)).status, 200);
+  advance(1);
+  for (const path of [f.path, detail]) {
+    for (const options of [{method:'HEAD'}, {headers:{'If-None-Match':'"verified"'}}, {headers:{Range:'bytes=0-1'}}]) {
+      const result = await read(path, options);
+      assert.equal(result.status, 404);
+      assert.equal(result.headers.get('Cache-Control'), 'no-store');
+    }
+  }
+  assert.equal((await read(aggregate)).status, 200);
+  f.objects.set(key, encode({...policy, blobs:[], paths:[], releases:[id]}));
+  const visibility = 'content/reviews/global/visibility.json';
+  f.objects.set(visibility, encode({epoch:'c'.repeat(24), previousEpoch:null}));
+  advance(5000);
+  const media = await read(f.path);
+  assert.equal(media.status, 200);
+  assert.equal(media.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
+  assert.equal((await read(aggregate)).status, 404);
+  // A legacy writer can still retire this epoch independently of the list.
+  f.objects.set(visibility, encode({epoch:'d'.repeat(24)}));
+  advance(5000);
+  assert.equal((await read(f.path)).status, 404);
+});
+
+test('invalid revocation records fail closed and are never cached', async () => {
+  const f = sharedFixture(), key = 'content/reviews/jp/revoked.json';
+  f.env.PUBLICATION_REVIEW = 'required';
+  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'jp',
+    manifestSha256:f.descriptor.manifestSha256}));
+  const policy = {schemaVersion:1, region:'jp', updatedAt:1, blobs:[], paths:[], releases:[]};
+  for (const patch of [{schemaVersion:2}, {region:'global'}, {updatedAt:null}, {blobs:['bad']}, {paths:['../file']}, {releases:[1]}]) {
+    f.objects.set(key, encode({...policy, ...patch}));
+    const res = await gateway.fetch(new Request(f.url), f.env);
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get('Cache-Control'), 'no-store');
+  }
+  f.objects.set(key, Buffer.from('invalid json'));
+  assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 503);
+  f.objects.delete(key);
+  assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 200);
 });

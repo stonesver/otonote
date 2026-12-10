@@ -1,6 +1,7 @@
 """Check both locales of each edition on a Worker version before activation."""
 
 import argparse
+import hashlib
 import json
 import shutil
 import time
@@ -49,8 +50,12 @@ def check(base, assets):
                         != "static-assets"
                     ):
                         raise ValueError("Missing static response: " + path)
-                    if response.body() != (assets / path / "index.html").read_bytes():
-                        raise ValueError("Public HTML differs from candidate: " + path)
+                    received = response.body()
+                    expected_html = (assets / path / "index.html").read_bytes()
+                    if received != expected_html:
+                        raise ValueError(f"Public HTML differs from candidate: {path} "
+                                         f"received={hashlib.sha256(received).hexdigest()} "
+                                         f"expected={hashlib.sha256(expected_html).hexdigest()}")
                     if suffix == "":
                         icon = page.locator("#site-navigation .nav-primary svg").first
                         width = icon.bounding_box(timeout=15000)["width"]

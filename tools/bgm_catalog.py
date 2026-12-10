@@ -128,7 +128,7 @@ def publish_stream(stream, inputs: Path, public: Path) -> dict:
 
 
 def project_bgm(source: dict, root: Path, public: Path, locale: str,
-                *, inputs=None) -> dict:
+                *, inputs=None, verified_audio=None) -> dict:
     if inputs is None:
         inputs = read_bgm_inputs(source, root)
     tracks = []
@@ -143,7 +143,8 @@ def project_bgm(source: dict, root: Path, public: Path, locale: str,
                     title += f' · {"Part" if locale == "en" else "片段"} {index}'
                 safe_cue = re.sub(r'[^a-zA-Z0-9_-]', '-', cue)
                 identifier = f'bgm-{safe_cue}-{index}'
-                audio = publish_stream(stream, report_path.parent, public)
+                audio = (verified_audio[identifier] if verified_audio is not None
+                         else publish_stream(stream, report_path.parent, public))
                 tracks.append({'id': identifier, 'cueName': cue, 'title': title, 'categoryIds': [category],
                                'classificationConfirmed': confirmed, 'status': 'available', 'audio': audio,
                                'downloadName': identifier + '.m4a', 'sourceAsset': record.get('assetPath', ''),

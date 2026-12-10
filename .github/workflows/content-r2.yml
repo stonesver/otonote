@@ -522,6 +522,14 @@ jobs:
           printf 'Immutable upload layout: `%s`.\n\n' "$selected" >> "$GITHUB_STEP_SUMMARY"
           python -m tools.r2_content upload --region "$REGION" --store "$store" --workers 8 \
             "${layout[@]}" > "$RUNNER_TEMP/upload.json"
+      - name: Seal private light compiler inputs
+        if: steps.functional.outcome == 'success' && steps.upload.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$STABLE_ROOT"
+          python -m tools.compile_bundle --root "$STABLE_ROOT" --region "$REGION" \
+            --store "$(cat "$RUNNER_TEMP/content-store")" --publication "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
       - name: Record verified production receipt
         id: receipt
         if: steps.light_gate.outputs.skip != 'true' && steps.production_gate.outputs.skip != 'true'

@@ -12,13 +12,14 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def project_gallery(master: Path, release_id: str, locale: str, asset_root: Path | None = None) -> dict:
+def project_gallery(master: Path, release_id: str, locale: str, asset_root: Path | None = None,
+                    *, verified_manifest=None) -> dict:
     asset_root = asset_root or ROOT / 'site/public/gallery'
     result = {'schemaVersion': 2, 'sourceReleaseId': release_id, 'locale': locale,
               'resourceVersion': '', 'comics': [], 'stamps': [], 'stickers': [], 'backgrounds': [], 'characters': [], 'bands': []}
     if not all((master / f'{name}.json').exists() for name in TABLES.values()):
         return result
-    manifest = json.loads((asset_root / 'manifest.json').read_text())
+    manifest = verified_manifest if verified_manifest is not None else json.loads((asset_root / 'manifest.json').read_text())
     if manifest.get('schemaVersion') != 2:
         raise ValueError('Unsupported gallery manifest')
     for table in TABLES.values():
@@ -34,10 +35,11 @@ def project_gallery(master: Path, release_id: str, locale: str, asset_root: Path
                 raise ValueError('Unknown missing-resource reason')
             bindings[key] = asset
             continue
-        for field, hash_field in [('image', 'sha256'), ('thumbnail', 'thumbnailSha256')]:
-            path = (asset_root / asset[field]).resolve()
-            if path.parent != asset_root.resolve() or not path.is_file() or digest(path) != asset[hash_field]:
-                raise ValueError('Gallery file missing or digest mismatch')
+        if verified_manifest is None:
+            for field, hash_field in [('image', 'sha256'), ('thumbnail', 'thumbnailSha256')]:
+                path = (asset_root / asset[field]).resolve()
+                if path.parent != asset_root.resolve() or not path.is_file() or digest(path) != asset[hash_field]:
+                    raise ValueError('Gallery file missing or digest mismatch')
         bindings[key] = asset
     def rows(name):
         return json.loads((master / f'{name}.json').read_text())['_allData']

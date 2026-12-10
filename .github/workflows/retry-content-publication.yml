@@ -17,7 +17,7 @@ on:
         required: true
         default: verify
         type: choice
-        options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, inventory, bootstrap]
+        options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, inventory, bootstrap, migrate-allowlist]
       target:
         description: Review item, event group, batch selection, or Global rules repair (growth-rules or arena-rules)
         type: string
@@ -29,6 +29,14 @@ on:
         description: Confirmed publication time as Unix seconds (schedule only)
         required: false
         type: string
+      confirm_early_publish:
+        description: Explicitly confirm immediate publication before the configured opening
+        type: boolean
+        default: false
+      confirm_approved_updates:
+        description: Include pending updates to previously approved entities
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,6 +63,8 @@ jobs:
       REVIEW_REVISION: ${{ inputs.revision }}
       REVIEW_TARGET: ${{ inputs.target }}
       PUBLISH_AT: ${{ inputs.publish_at }}
+      CONFIRM_EARLY_PUBLISH: ${{ inputs.confirm_early_publish }}
+      CONFIRM_APPROVED_UPDATES: ${{ inputs.confirm_approved_updates }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,6 +72,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
       - name: Install transport dependencies
         run: |
           python -m pip install --require-hashes -r tools/python-security-requirements.txt
@@ -77,8 +90,8 @@ jobs:
             bootstrap)
               [[ "$REGION" == global && -z "$PUBLICATION" ]] || exit 1
               python -m tools.publication_review bootstrap > "$RUNNER_TEMP/review-result.json" ;;
-            inventory)
-              python -m tools.publication_review inventory --region "$REGION" > "$RUNNER_TEMP/review-result.json" ;;
+            inventory|migrate-allowlist)
+              python -m tools.publication_review "$MODE" --region "$REGION" > "$RUNNER_TEMP/review-result.json" ;;
             verify|promote)
               python -m tools.r2_publication "$MODE" --region "$REGION" \
                 --publication "$PUBLICATION" --source-run "retry-${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" \
@@ -87,6 +100,8 @@ jobs:
               args=()
               if [[ -n "$REVIEW_TARGET" ]]; then args+=(--target "$REVIEW_TARGET"); fi
               if [[ "$MODE" == schedule ]]; then args+=(--publish-at "$PUBLISH_AT"); fi
+              if [[ "$CONFIRM_EARLY_PUBLISH" == true ]]; then args+=(--confirm-early-publish); fi
+              if [[ "$CONFIRM_APPROVED_UPDATES" == true ]]; then args+=(--confirm-approved-updates); fi
               python -m tools.publication_review "$MODE" --region "$REGION" \
                 --publication "$PUBLICATION" --revision "$REVIEW_REVISION" "${args[@]}" \
                 --source-run "review-${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" > "$RUNNER_TEMP/review-result.json" ;;

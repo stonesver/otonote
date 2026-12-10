@@ -207,3 +207,12 @@ class DispatchTests(unittest.TestCase):
         result=dispatch(*args,now=6*3600+302,send=serve,scheduled=True)
         self.assertEqual(result['runId'],123)
         self.assertEqual(sum(request.get_method()=='POST' for request,_ in self.sent),1)
+
+    def test_review_dispatch_workflow_supports_allowlist_compilation(self):
+        workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/retry-content-publication.yml').read_text()
+        for text in ('migrate-allowlist', 'R2_PRIVATE_BUCKET: otonote-production-state',
+                     'actions/setup-node@', 'node-version-file: .nvmrc', 'tools/r2-requirements.txt',
+                     'inputs.confirm_early_publish', '--confirm-early-publish',
+                     'inputs.confirm_approved_updates', '--confirm-approved-updates'):
+            with self.subTest(text=text):
+                self.assertIn(text, workflow)

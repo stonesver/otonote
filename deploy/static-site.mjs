@@ -1,5 +1,32 @@
-// Rendered directories and their payloads can contain both editions' library data.
+// Rendered release directories and their payloads belong to the region that produced the pair.
 const denied = (status = 404) => new Response(null, {status, headers: {'Cache-Control':'no-store'}});
+const noStore = response => {
+  const safe = new Response(response.body, response);
+  safe.headers.set('Cache-Control', 'no-store');
+  return safe;
+};
+
+// Short in-process cache for visibility reads, isolated per CONTENT binding and region.
+const VISIBILITY_TTL_MS = 5_000;
+const visibilityCache = new WeakMap();
+
+async function readEpoch(env, region) {
+  const bucket = env.CONTENT;
+  const cached = typeof bucket === 'object' && bucket ? visibilityCache.get(bucket)?.get(region) : undefined;
+  if (cached && cached.expires > Date.now()) return cached.token;
+  const blob = await bucket.get(`content/reviews/${region}/visibility.json`);
+  let token = null;
+  if (blob) {
+    token = (await blob.json()).epoch;
+    if (typeof token !== 'string' || !/^[a-f0-9]{24}$/.test(token)) throw Error('invalid epoch');
+  }
+  if (typeof bucket === 'object' && bucket) {
+    const byRegion = visibilityCache.get(bucket) ?? new Map();
+    visibilityCache.set(bucket, byRegion);
+    byRegion.set(region, {token, expires: Date.now() + VISIBILITY_TTL_MS});
+  }
+  return token;
+}
 
 export default {
   async fetch(request, env) {
@@ -25,28 +52,24 @@ export default {
     const render = pathname.startsWith('/rendered/');
     const page = /^\/(global|jp)(?:\/|$)/.test(pathname);
     if (page || render) {
-      let epochs;
+      let regions;
+      if (render) {
+        const pair = pathname.split('/')[3];
+        regions = Object.entries(env.RENDER_PAIRS ?? {}).filter(([, value]) => value === pair).map(([region]) => region);
+        if (!regions.length) return denied();
+      } else {
+        regions = [pathname.split('/')[1]];
+      }
+      let stale;
       try {
-        epochs = await Promise.all(['global','jp'].map(async region => {
-          const blob = await env.CONTENT.get(`content/reviews/${region}/visibility.json`);
-          if (!blob) return null;
-          const token = (await blob.json()).epoch;
-          if (typeof token !== 'string' || !/^[a-f0-9]{24}$/.test(token)) throw Error('invalid epoch');
-          return token;
-        }));
+        const epochs = await Promise.all(regions.map(region => readEpoch(env, region)));
+        stale = regions.some((region, i) => epochs[i] !== (env.RENDER_EPOCHS?.[region] ?? null));
       } catch { return denied(503); }
-      const stale = ['global','jp'].some((region,i) => epochs[i] !== (env.RENDER_EPOCHS?.[region] ?? null));
-      if (stale) return render ? denied() : shell();
-      if (render && epochs.some(Boolean) && !Object.values(env.RENDER_PAIRS).includes(pathname.split('/')[3]))
-        return denied();
+      if (stale) return render ? denied() : noStore(await shell());
     }
+    // Non-stale asset hits keep the cache headers declared by the deployed `_headers`.
     const response = await env.ASSETS.fetch(request);
-    if (response.status !== 404) {
-      if (!page && !render) return response;
-      const safe = new Response(response.body, response);
-      safe.headers.set('Cache-Control', 'no-store');
-      return safe;
-    }
+    if (response.status !== 404) return response;
     if (page && !url.pathname.split('/').pop().includes('.')) return shell();
     // Only operational/code requests may fall back to the origin after a withdrawal.
     if (!render && !page && url.origin === env.SITE_ORIGIN) return fetch(request);

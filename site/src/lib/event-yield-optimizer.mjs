@@ -39,8 +39,8 @@ export function createEventYieldRewardTransform({model,candidate,basis='minimumS
    const bonuses=model.teamBonus(team.slots.map(s=>({memberId:Number(s.memberCardId.split('-').at(-1)),supportId:Number(s.supportCardId.split('-').at(-1)),
      memberRank:team.modifiers.growth?.[s.memberCardId]?.rank??1,supportRank:team.modifiers.growth?.[s.supportCardId]?.rank??1})));
    const grades=eventGradeEstimate(model,Number(candidate.trackId.split('-').at(-1)),score,basis);
-   const reward=model.rewards({mode,...bonuses,scoreRank:grades.scoreRank,liveBoost:mode==='ordinary'?liveBoost:0,challengeCost});
-   let continuation=null,plays=mode==='ordinary'?Math.floor(budget/liveBoost):1;
+   const reward=model.rewards({mode,...bonuses,scoreRank:grades.scoreRank,liveBoost:mode==='challenge'?0:liveBoost,challengeCost});
+   let continuation=null,plays=mode!=='challenge'?Math.floor(budget/liveBoost):1;
    if(mode==='ordinary'&&includeChallenge){
      const cp=startingCP+plays*reward.challengePoints;
      if(!plans.has(cp))plans.set(cp,continuationFor(cp,metric));
@@ -48,7 +48,7 @@ export function createEventYieldRewardTransform({model,candidate,basis='minimumS
    }
    const total={badges:plays*reward.badges+(continuation?.badges??0),eventPoints:plays*reward.eventPoints+(continuation?.eventPoints??0)};
    return {...score,...grades,reward,bonuses:{rewardBP:bonuses.rewardBP,eventPointBP:bonuses.eventPointBP},normalPlays:plays,
-     spentFire:mode==='ordinary'?plays*liveBoost:0,remainingFire:mode==='ordinary'?budget-plays*liveBoost:0,
+     spentFire:mode!=='challenge'?plays*liveBoost:0,remainingFire:mode!=='challenge'?budget-plays*liveBoost:0,
      earnedCP:mode==='ordinary'?plays*reward.challengePoints:0,startingCP,continuation,total,value:total[metric],song:candidate};
  };
 }
@@ -62,16 +62,17 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
  if(!Number.isInteger(maxEvaluations)||maxEvaluations<0)throw Error('Invalid event search budget');
  if(typeof refineScoreTies!=='boolean')throw Error('Invalid score tie refinement option');
  if(typeof witnessOnly!=='boolean'||witnessOnly&&(searchMethod!=='certified'||refineScoreTies||draft.modifiers?.performanceScenario))throw Error('Invalid reward witness option');
- if(!['ordinary','challenge'].includes(mode))throw Error('收益配队仅支持普通与挑战；激奏需要团队结算档位');
+ if(!['ordinary','challenge','trial'].includes(mode))throw Error('收益配队仅支持普通、试炼与挑战；激奏需要团队结算档位');
  if(!['owned','selected','reference'].includes(scope)||!['badges','eventPoints','grade'].includes(goal))throw Error('Invalid event search options');
  if(!Number.isInteger(budget)||budget<1||budget>10000||!Number.isInteger(startingCP)||startingCP<0||startingCP>1000000)throw Error('Invalid farming budget');
  if(await bindEventCandidateCache(candidateCache,rules))scoreCache?.clear();
  ({draft,scope,inventory}=prepareEventSearchInput({rules,draft,scope,inventory,rewardCards,rewardGrowth,rewardGrowthOverride}));
- if(mode==='ordinary'&&(!Number.isInteger(liveBoost)||liveBoost<1||liveBoost>10||budget<liveBoost))throw Error('普通收益配队需消耗至少 1 火，预算不少于单次耗火');
+ if(mode!=='challenge'&&(!Number.isInteger(liveBoost)||liveBoost<1||liveBoost>10||budget<liveBoost))throw Error('收益配队需消耗至少 1 火，预算不少于单次耗火');
  const model=createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId});
- model.challengeCosts=rules.tables.ChallengeMusicBoostBonus.map(r=>r._consumedChallengePointCount);
+ if(model.event._eventType===2){includeChallenge=false;startingCP=0;}
+ model.challengeCosts=(rules.tables.ChallengeMusicBoostBonus??[]).map(r=>r._consumedChallengePointCount);
  let next=structuredClone(draft);next.selectedSongId=candidate.trackId;next.selectedDifficulty=candidate.difficulty;next.modifiers??={};delete next.modifiers.event;
- if(mode==='challenge')next.modifiers.event={id:eventId,sourceReleaseId:rules.sourceReleaseId};
+ if(mode!=='ordinary')next.modifiers.event={id:eventId,sourceReleaseId:rules.sourceReleaseId};
  if(scope==='owned'){
    if(!inventory)throw Error('请先导入已保存卡库与实际养成');
    // Owned searches use the current collection. A saved result's growth is a
@@ -103,7 +104,7 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
    const result=planners.get(objective)(cp);continuations.set(resultKey,result);return result;
  };
  const transformScore=createEventYieldRewardTransform({model,candidate,basis,mode,liveBoost,challengeCost,budget,startingCP,includeChallenge,metric,continuationFor});
- const eventAdapters=mode==='challenge'?[model.challengeAdapter(rules)]:[];
+ const eventAdapters=mode!=='ordinary'?[model.challengeAdapter(rules)]:[];
  // Also deduplicate witnesses and fallback scoring when the caller does not
  // need to retain a cache after this calculation.
  scoreCache??=new Map();
@@ -114,11 +115,11 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
    const key=`${rank}:${rewardBP}:${eventPointBP}`;
    if(rewardBounds.has(key))return {...rewardBounds.get(key),expectedScore:tieScoreUpper};
    const total={badges:0,eventPoints:0};
-   const plays=mode==='ordinary'?Math.floor(budget/liveBoost):1;
+   const plays=mode!=='challenge'?Math.floor(budget/liveBoost):1;
    // Separate currency maxima also cover non-monotone reward tables and the
    // secondary tie-break of a primary-optimal continuation at a smaller budget.
    for(let scoreRank=2;scoreRank<=rank;scoreRank++){
-     const reward=model.rewards({mode,scoreRank,rewardBP,eventPointBP,liveBoost:mode==='ordinary'?liveBoost:0,challengeCost});
+     const reward=model.rewards({mode,scoreRank,rewardBP,eventPointBP,liveBoost:mode==='challenge'?0:liveBoost,challengeCost});
      const cp=startingCP+plays*reward.challengePoints;
      for(const currency of ['badges','eventPoints'])total[currency]=Math.max(total[currency],plays*reward[currency]
        +(mode==='ordinary'&&includeChallenge?continuationFor(cp,currency)[currency]:0));
@@ -270,7 +271,7 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
      [...result.warnings.filter(w=>!PRACTICAL_SEARCH_WARNINGS.includes(w)),
        refineScoreTies?'精确阶段同时优化收益和同收益期望分；收益差距为 0 也可能尚未证明期望分排序最优。':
          '收益搜索完成后继续检查两轮换卡、配对与队长调整；稳定刷取在同收益下优先最低分、平均分与综合力，分数排序未证明全局最优。',
-       '后续挑战以提供的候选方案为范围。'],
+       ...(includeChallenge&&mode==='ordinary'?['后续挑战以提供的候选方案为范围。']:[])],
    searchMethod:exact.searchStatus==='player_scenario_bound_unavailable'?'practical':'certified',
    certifiedSearch:{...certificate,globalUpperCandidate,scope:includeChallenge&&mode==='ordinary'?'team_for_chart_given_challenge_rows':'team_for_chart',
      objective:refineScoreTies?'reward_tuple_and_expected_score':'reward_tuple',
@@ -309,10 +310,10 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
  const music=rules.tables.LiveMusic.find(r=>`music-${r._id}`===draft.selectedSongId);
  const grades=rules.tables.LiveScoreRank.filter(r=>r._group===music._liveScoreRankGroup).sort((a,b)=>b._liveScoreRank-a._liveScoreRank);
  const primary=metric==='badges'?'rewardBP':'eventPointBP',secondary=primary==='rewardBP'?'eventPointBP':'rewardBP';
- const other=metric==='badges'?'eventPoints':'badges',plays=mode==='ordinary'?Math.floor(budget/liveBoost):1;
+ const other=metric==='badges'?'eventPoints':'badges',plays=mode!=='challenge'?Math.floor(budget/liveBoost):1;
  const totalAt=(rank,kind,bp)=>{
    const reward=model.rewards({mode,scoreRank:rank,rewardBP:kind==='rewardBP'?bp:0,eventPointBP:kind==='eventPointBP'?bp:0,
-     liveBoost:mode==='ordinary'?liveBoost:0,challengeCost});
+     liveBoost:mode==='challenge'?0:liveBoost,challengeCost});
    const currency=kind==='rewardBP'?'badges':'eventPoints';
    const continuation=mode==='ordinary'&&includeChallenge?continuationFor(startingCP+plays*reward.challengePoints,metric):null;
    return plays*reward[currency]+(continuation?.[currency]??0);

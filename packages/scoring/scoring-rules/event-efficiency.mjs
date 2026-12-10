@@ -76,8 +76,10 @@ export function createEventEfficiency({ tables, sourceReleaseId, eventId }) {
       eventPointBP: cards.reduce((sum, c) => sum + c.eventPointBP, 0), cards };
   }
   function rewards({ mode, scoreRank, rewardBP, eventPointBP, liveBoost = 0, challengeCost = 200 }) {
-    if (event._eventType !== 1) throw new Error('Trial reward calculation is unavailable');
-    if (!['ordinary', 'gekisou', 'challenge'].includes(mode)) throw new Error('Unsupported live mode');
+    const trialEvent = event._eventType === 2;
+    if (trialEvent && !['ordinary', 'trial'].includes(mode)) throw new Error('Trial reward requires a fire-based live');
+    if (mode === 'trial' && !trialEvent) throw new Error('Trial event required');
+    if (!['ordinary', 'gekisou', 'challenge', 'trial'].includes(mode)) throw new Error('Unsupported live mode');
     integer(scoreRank, 'score rank', 2, 7); integer(rewardBP, 'reward bonus');
     integer(eventPointBP, 'event point bonus');
     integer(liveBoost, 'live boost', 0, 10);
@@ -95,7 +97,7 @@ export function createEventEfficiency({ tables, sourceReleaseId, eventId }) {
       && r._resourceType === 1 && r._resourceId === event._eventItemId, 'badge reward');
     if (badge._probability !== 10000) throw new Error('Probabilistic badge rewards are not supported');
     // Native event result presenter: base CP * boost, with NO deck bonus.
-    const challengePoints = challenge ? 0 : one(tables.LiveChallengePoint, r => r._scoreRank === scoreRank, 'challenge points')._value * boost._eventPointRate;
+    const challengePoints = challenge || trialEvent ? 0 : one(tables.LiveChallengePoint, r => r._scoreRank === scoreRank, 'challenge points')._value * boost._eventPointRate;
     const scaled = (base, multiplier, bonus) => {
       integer(base, 'base reward'); integer(multiplier, 'reward multiplier', 1);
       const value = BigInt(base) * BigInt(10000 + bonus) * BigInt(multiplier) / 10000n;
@@ -103,7 +105,7 @@ export function createEventEfficiency({ tables, sourceReleaseId, eventId }) {
     };
     const eventPoints = scaled(basePoints, boost._eventPointRate, eventPointBP);
     const badges = scaled(badge._resourceCount, boost._liveMusicRewardRate, rewardBP);
-    return { status: 'client_model_estimate', sourceReleaseId, eventId, mode, scoreRank, rewardBP, eventPointBP,
+    return { status: 'client_model_estimate', sourceReleaseId, eventId, mode, trialEvent, scoreRank, rewardBP, eventPointBP,
       eventPoints, badges, challengePoints, liveBoost: challenge ? 0 : liveBoost,
       challengeCost: challenge ? challengeCost : 0,
       badgesPerChallengePoint: challenge ? badges / challengeCost : null,

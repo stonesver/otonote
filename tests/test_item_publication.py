@@ -126,9 +126,12 @@ class ItemPublicationTests(unittest.TestCase):
     def test_trial_rules_repair_limits_songs_charts_and_effects_to_public_scope(self):
         from tools.review_data_repair import repair_trial
         current = {'tables': {'Event': [{'_id': 1, '_eventType': 1}]}}
-        incoming = {'tables': {'Event': [{'_id': 2, '_eventType': 2}],
+        incoming = {'tables': {'Event': [{'_id': 2, '_eventType': 2, '_liveEventPointGroup': 7, '_liveEventRewardGroup': 5, '_eventItemId': 9}],
                     'EventEffect': [{'_id': 3, '_eventId': 2}, {'_id': 4, '_eventId': 2, '_memberCardId': 7}],
-                    'LiveMusic': [{'_id': 10}, {'_id': 20}], 'LiveMusicScore': [{'_id': 100}, {'_id': 200}]}}
+                    'LiveEventPoint': [{'_id': i, '_group': i} for i in (7, 8)],
+                    'LiveEventReward': [{'_id': i, '_eventGroup': 5, '_resourceType': 1, '_resourceId': i} for i in (9, 10)],
+                    'LiveScoreRank': [{'_id': i, '_group': i} for i in (10, 20)],
+                    'LiveMusic': [{'_id': i, '_liveScoreRankGroup': i} for i in (10, 20)], 'LiveMusicScore': [{'_id': 100}, {'_id': 200}]}}
         catalog = {'musicTracks': [{'masterId': 10}], 'musicCharts': [{'masterId': 100, 'trackId': 'music-10'}],
                    'memberCards': [], 'supportCards': []}
         songs = [{'_id': i, '_eventId': 2, '_liveMusicId': i, '_liveMusicType': 1} for i in (10, 20)]
@@ -136,7 +139,8 @@ class ItemPublicationTests(unittest.TestCase):
         for _ in range(2):
             tables = repair_trial(current, incoming, catalog, events, 2, songs)['tables']
             self.assertEqual([r['_id'] for r in tables['Event']], [1, 2])
-            for key, expected in [('TryMusic', 10), ('LiveMusic', 10), ('LiveMusicScore', 100), ('EventEffect', 3)]:
+            for key, expected in [('TryMusic', 10), ('LiveMusic', 10), ('LiveMusicScore', 100), ('EventEffect', 3),
+                                  ('LiveEventPoint', 7), ('LiveEventReward', 9), ('LiveScoreRank', 10)]:
                 self.assertEqual([r['_id'] for r in tables[key]], [expected])
         with self.assertRaisesRegex(ValueError, 'published trial'):
             repair_trial(current, incoming, catalog, [], 2, songs)

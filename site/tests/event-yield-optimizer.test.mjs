@@ -81,6 +81,19 @@ function fixture(){
  for(const s of draft.slots){inventory.growth[s.memberCardId]={level:1,rank:1,awake:1,skillLevel:1,gekisouSkillLevel:1};inventory.growth[s.supportCardId]={level:1,rank:1};}
  return {rules,chart,draft,inventory,candidate:{id:chart.id,trackId:chart.trackId,difficulty:chart.difficulty,seconds:100,title:'test'},eventId:1,scope:'owned',yieldControl:async()=>{}};
 }
+test('trial live spends whole fire plays, uses the featured song power and ignores saved challenge settings', async()=>{
+ const input=fixture(),tables=input.rules.tables;
+ tables.Event[0]._eventType=2;
+ tables.TryMusic=[{_eventId:1,_liveMusicId:100038,_liveMusicType:3}];
+ tables.LiveMusicBoostBonus=[{_consumedLiveBoostCount:2,_eventPointRate:10,_liveMusicRewardRate:10}];
+ delete tables.LiveChallengePoint;
+ const result=await optimizeEventYield({...input,mode:'trial',liveBoost:2,budget:11,startingCP:800,includeChallenge:true});
+ const row=result.results[0];
+ assert.equal(row.draft.modifiers.event.id,1);
+ assert.deepEqual([row.normalPlays,row.spentFire,row.remainingFire,row.reward.challengePoints,row.startingCP,row.continuation],[5,10,1,0,0,null]);
+ assert.deepEqual(row.total,{badges:5*row.reward.badges,eventPoints:5*row.reward.eventPoints});
+});
+
 test('the same team can move from C to B in challenge through power bonuses, with no reward bonus multiplied into score',()=>{
  const input=fixture();input.draft.modifiers={growth:input.inventory.growth};
  input.rules.tables.EventEffect.push({_id:3,_eventId:1,_resourceTypeConstraint:2,_eventBonusType:2,

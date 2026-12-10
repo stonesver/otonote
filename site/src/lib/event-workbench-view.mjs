@@ -94,10 +94,10 @@ export function setupEventWorkbenchView(host,{main,aside,conditionBody,current,c
   rushCopy.textContent=rush?'直接点选歌曲和难度，活动能力加成计入出分。':'直接点选本期活动曲与难度，按所选谱面计算挑战收益。';rushAdvice.hidden=!rush||!(host.data.eventRewardCards?.[Number(q('[data-event]').value)]?.length);challengeBasis.hidden=!challengeYield;
 
   const track=host.data.tracks.find(row=>row.id===host.draft.selectedSongId),selectedOnly=q('[data-yield-songs]').value==='selected',chart=host.data.charts.find(row=>row.trackId===track?.id&&row.difficulty===(host.draft.selectedDifficulty??'expert'));
-  songRow.hidden=!selectedOnly;autoFilters.hidden=selectedOnly;continuation.hidden=quick||rush||q('[data-mode]').value!=='ordinary'||q('[data-yield-stages]').value!=='cycle';
+  songRow.hidden=!selectedOnly;autoFilters.hidden=selectedOnly;continuation.hidden=host.isTrial()||quick||rush||q('[data-mode]').value!=='ordinary'||q('[data-yield-stages]').value!=='cycle';
   context.dataset.required=String(selectedOnly&&!track);songLabel.textContent=track?track.title:selectedOnly?'先选择要计算的谱面':'自动比较歌曲，寻找收益靠前的方案';difficulty.textContent=track?`${(host.draft.selectedDifficulty??'expert').toUpperCase()}${chart?.level?' · Lv.'+chart.level:''}`:'尚未选择单曲';difficulty.dataset.difficulty=host.draft.selectedDifficulty??'expert';difficulty.hidden=!track;songButton.textContent=track?'更换谱面':'选择谱面';
   if(!songRow.querySelector('.task-song-cover'))songRow.prepend(placeholder);else placeholder.remove();
-  songHint.textContent=selectedOnly?'仅计算所选谱面':'按筛选范围自动比较';songHint.title='后续挑战的选曲范围与判档依据在左侧单独设置。';
+  songHint.textContent=selectedOnly?'仅计算所选谱面':'按筛选范围自动比较';songHint.title=host.isTrial()?'': '后续挑战的选曲范围与判档依据在左侧单独设置。';
   primary.hidden=quick||rush;planning.hidden=quick||rush;manual.hidden=!quick;challengeConditions.hidden=!rush;summary.hidden=!quick;instant.hidden=!quick;const toolbar=q('.task-event-toolbar');if(toolbar)toolbar.hidden=quick||rush;challengeAction.hidden=!rush;
   if(!host.classList.contains('event-simple-view')){if(rush&&accountButton.parentElement!==challengeConditions)challengeConditions.append(accountButton);else if(!rush&&accountButton.parentElement!==primary)primary.append(accountButton);}
   q('[data-yield-status]').hidden=quick||rush;q('[data-yield-results]').hidden=quick||rush;empty.hidden=quick||rush||!!q('[data-yield-results]').children.length;challenge.hidden=!rush;

@@ -35,7 +35,7 @@ self.addEventListener('message', async ({data}) => {
     }
     draft.modifiers ??= {};
     let eventAdapters = [];
-    if (mode === 'challenge') {
+    if (mode === 'challenge' || mode === 'trial') {
       const model = createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId});
       draft.modifiers.event = {id:eventId, sourceReleaseId:rules.sourceReleaseId};
       eventAdapters = [model.challengeAdapter(rules)];

@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+if [ "${ALLOW_MAIN_PUSH:-0}" = "1" ]; then
+  exit 0
+fi
+
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "${remote_ref:-}" ] && continue
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    cat >&2 <<'EOF'
+Error: Direct push to 'main' is blocked because pushes to main trigger automatic production deployment.
+Push a task branch and open a Pull Request targeting 'staging' (or open a batch release PR from 'staging' to 'main').
+If an explicitly approved emergency push to main is required, re-run with: ALLOW_MAIN_PUSH=1 git push ...
+EOF
+    exit 1
+  fi
+done
+
+exit 0

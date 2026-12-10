@@ -192,6 +192,21 @@ class RepositoryHygieneTests(unittest.TestCase):
         for path in ("../tools/app.py", "/tools/app.py", "tools/../../app.py", "tools\\app.py"):
             self.assertEqual(classify_path(path), "unsafe-path")
 
+    def test_branch_workflow_governance_files_are_candidates_and_scanned(self):
+        for path in (
+            "CLAUDE.md",
+            ".githooks/pre-push",
+            ".github/pull_request_template.md",
+            ".github/workflows/pr-target-guard.yml",
+        ):
+            self.assertIsNone(classify_path(path), path)
+        self.put("CLAUDE.md", "# Claude guidance\n")
+        manifest = export_source(self.root, self.base / "claude-doc")
+        self.assertEqual([item["path"] for item in manifest["files"]], ["CLAUDE.md"])
+        self.put("CLAUDE.md", "ghp_" + "a" * 36)
+        with self.assertRaises(HygieneError):
+            export_source(self.root, self.base / "unsafe-claude-doc")
+
 
 if __name__ == "__main__":
     unittest.main()

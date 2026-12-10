@@ -18,6 +18,8 @@
 | Document | Role | Status |
 | --- | --- | --- |
 | [Repository guidance](../AGENTS.md) | `governance` | `current` |
+| [Claude Code guidance](../CLAUDE.md) | `governance` | `current` |
+| [Pull Request 模板](../.github/pull_request_template.md) | `governance` | `current` |
 | [配置、脱敏与源码发布边界](governance/configuration.md) | `governance` | `current` |
 | [文档维护规则](governance/documentation.md) | `governance` | `current` |
 | [公开源码边界](governance/public-source.md) | `governance` | `current` |

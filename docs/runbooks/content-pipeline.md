@@ -77,9 +77,35 @@ Global 规则故障可用 `retry-content-publication.yml` 定向修复。选择 
 
 审核状态在私有的 `content/reviews/<region>/current.json`。内容网关按 `content/access/<releaseId>.json` 和分服撤回记录检查每次内容快照访问。工作台只向固定工作流传审核版本与选项编号；候选名称和对照数据留在私有工作台。工作流返回 published 表示内容指针已切换，网页交付另行核对。
 
-网关在权限检查通过后，使用 Cache API 缓存已解析的不可变文件正文；缓存键按实际对象区分，旧谱面链接切换到干净快照时不会复用旧正文。已审核快照的响应使用 `private, no-cache, must-revalidate`，浏览器可保存文件但再次使用前必须校验；匹配 ETag 时返回 304。CDN 不在权限检查前缓存这类快照响应。指针、拒绝和异常响应保持 `no-store`，Range 只复用完整文件缓存，不缓存部分正文。`X-Content-Cache` 表示权限检查后的正文缓存命中情况。
+内容网关在每个 Worker 实例内短期复用控制记录。有效的快照许可缓存 60 秒，缺失的许可会在下次请求时重读。
+分服撤回记录及其缺失状态缓存 5 秒。读取或校验失败返回 503，下次请求重试。
+撤回后的请求在缓存到期后按新记录检查，旧谱面链接映射到干净快照时使用对应的正文缓存键。
+
+已审核快照默认使用 `private, no-cache, must-revalidate`。带有首次公开时间的共享媒体满 14 天后使用
+`public, max-age=31536000, immutable`，匹配 ETag 的 304 也更新此缓存头。
+指针、拒绝和异常响应保持 `no-store`。Cache API 保存完整正文，Range 响应可复用完整正文缓存。
+`X-Content-Cache` 表示权限检查后的正文缓存命中情况。
 
 内容网关的请求日志默认采样 10%。正文缓存降低 R2 正文读取和传输，但请求仍执行权限检查，也仍会调用 Worker；日志用量由采样单独控制，不能通过绕开撤回检查来降低调用数。
+
+### 共享媒体首次公开时间
+
+`content/reviews/<region>/media-first-seen.json` 按 SHA-256 记录各服媒体首次公开时间。
+正式发布通过授权后，在切换公开指针前将新公开的摘要写入账本。shadow 上传和派生快照封存仅读取账本。
+新封存的 `shared-media-v2` 分片带上已知时间，既有分片保留原数据。旧版或没有已知时间的条目保持重验证，
+首次公开时间可由后续封存的快照带入分片。
+
+首次启用时，先部署支持 v2 的内容网关，并让使用共享媒体的读取端随此次代码更新。
+使用既有受保护的 R2 发布配置，分别对 Global 和 JP 预览初始化结果：
+
+```sh
+python -m tools.seed_media_first_seen --region global --dry-run
+python -m tools.seed_media_first_seen --region jp --dry-run
+```
+
+核对两服的当前与上一版公开快照后，用相同参数换成 `--apply` 写入。只有在确认两版共有的媒体
+于某个时间已公开时，才传入该时间的 Unix 秒值 `--stable-timestamp`。当前快照独有的媒体以初始化时间开始计时。
+已有账本记录保留原值。初始化后，通过后续封存的快照逐步带入账本时间。
 
 ### 独立静态素材
 
@@ -101,7 +127,7 @@ Global 规则故障可用 `retry-content-publication.yml` 定向修复。选择 
 
 1. 部署当前生产／恢复／重算工作流、网关、管理服务和健康采样代码。生产容器从工作目录加载本次检出的源码；本次审核没有新增运行依赖，可沿用已固定的生产镜像。网关默认要求快照许可；首次切换前先准备现有公开基线的许可。
 2. 在无在途发布的维护窗口中，先核对当前和上一版确实可公开，以及两服当前／上一版 HTML 引用的资源闭包。从默认分支运行 `retry-content-publication.yml`，选择 `region=global`、`mode=bootstrap`，发布编号留空（内部以 Actions 写凭据执行 `python -m tools.publication_review bootstrap`），校验现有 manifest 并授权这四个指针引用的快照，然后写入审核策略。该命令不批量授权历史候选；若页面仍引用其他历史根目录，先整理已确认可公开的引用再开启网关门禁。
-3. 将 Worker `PUBLICATION_REVIEW` 设置为 `required` 并部署。每次候选 JSON、manifest、媒体、HEAD、Range 请求都先核对公开许可；未批准返回不可缓存的 404，控制状态异常返回 503。公开 bucket 保持私有，禁用其他公开 bucket 域名和源站绕行入口。按实际受影响 URL 清理 CDN 中以前提前展示的内容缓存；已经被用户保存的副本不能通过网关收回。
+3. 将 Worker `PUBLICATION_REVIEW` 设置为 `required` 并部署。候选 JSON、manifest、媒体、HEAD、Range 请求均经过许可检查，检查可使用短期缓存；未批准返回不可缓存的 404，控制状态异常返回 503。公开 bucket 保持私有，禁用其他公开 bucket 域名和源站绕行入口。按实际受影响 URL 清理 CDN 中以前提前展示的内容缓存；已经被用户保存的副本不能通过网关收回。
 4. 配置[工作台审核入口及出站权限](../../deploy/admin/R2_DELIVERY.md#开启发布审核操作)。常驻管理服务每分钟读取既有健康采样，到点才触发固定恢复工作流，不新增高频 Actions 轮询，也不访问游戏接口。恢复工作流重新核对候选与决定版本、文件清单、公开基线，全部通过后授权资源并切换指针。服务停机、采样过期或网络失败会延后发布。
 5. 部署支持撤回记录的内容网关、静态 Worker、Actions 和管理服务。静态 Worker 需要内容桶读取绑定与 Worker 优先路由；静态交付先将本次代码及资产送到独立的候选 Worker 验收，再激活现有正式 Worker，核验正式入口后关闭历史版本的公开预览 URL。对已切换到 Workers 的站点，在源站 HTTPS 配置加入[源站关闭公开副本示例](../../deploy/reviewed-content-origin.locations.conf.example)，核对旧 HTML、payload、静态媒体和 JSON 无旁路。按原缓存策略清理仍可能缓存的受影响 URL。两服分别运行恢复工作流的 `inventory` 建立既有内容的逐项审核清单。该操作只写审核资料。
 6. 用候选批次验收待审直链拒绝、暂缓、定时未到、到期放行、旧决定拒绝，再核对现有内容和下载入口、两服两语言页面与 HTML 回执。迁移只有这些线上检查通过后才算完成。

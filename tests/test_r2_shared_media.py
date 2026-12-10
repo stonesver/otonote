@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools import r2_content as content
 from tools import r2_shared_media as shared
@@ -75,6 +76,46 @@ class SharedMediaTests(unittest.TestCase):
         resolver = shared.SharedMediaResolver(lambda k: self.bucket.objects.get(k), 'a' * 24,
                                               self.bucket.objects['content/releases/' + 'a' * 24 + '/manifest.json'])
         self.assertEqual(resolver.resolve('public/media/sample.webp')['key'], old_key)
+
+    def test_shadow_does_not_start_the_window_and_retries_keep_the_sealed_index(self):
+        self.build()
+        key = shared.first_seen_key('global')
+        self.assertEqual(self.upload()['layout'], shared.LAYOUT_V2)
+        self.assertNotIn(key, self.bucket.objects)
+        descriptor = shared.descriptor_key('a' * 24)
+        original = self.bucket.objects[descriptor]
+        with patch('tools.r2_shared_media.time.time', return_value=1_800_000_000):
+            self.promote()
+        self.assertEqual(shared.load_first_seen(self.bucket, 'global'), {sha(b'public image'): 1_800_000_000})
+        self.upload()
+        self.assertEqual(self.bucket.objects[descriptor], original)
+
+        release = self.build('b' * 24)
+        self.upload()
+        resolver = shared.SharedMediaResolver(shared._control(self.bucket), 'b' * 24,
+                                             (release / 'manifest.json').read_bytes())
+        self.assertEqual(resolver.resolve('public/media/sample.webp')['firstPublishedAt'], 1_800_000_000)
+        self.assertNotIn(shared.first_seen_key('jp'), self.bucket.objects)
+
+    def test_changing_ledger_after_partial_seal_keeps_the_original_shard(self):
+        self.build()
+        descriptor = shared.descriptor_key('a' * 24)
+        prefix = descriptor.rsplit('/', 1)[0]
+        shard = prefix + '/' + shared.shard_name('public/media/sample.webp') + '.json'
+        original = self.bucket.put_new
+
+        def stop_before_descriptor(key, raw, **options):
+            if key == descriptor:
+                raise OSError('publication interrupted')
+            return original(key, raw, **options)
+
+        with patch.object(self.bucket, 'put_new', side_effect=stop_before_descriptor):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                self.upload()
+        stored = self.bucket.objects[shard]
+        shared.merge_first_seen(self.bucket, 'global', [sha(b'public image')], 1_800_000_000)
+        self.upload()
+        self.assertEqual(self.bucket.objects[shard], stored)
 
     def test_many_unchanged_files_need_no_media_get_or_put(self):
         for identifier in ('a' * 24, 'b' * 24):

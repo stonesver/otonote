@@ -1,5 +1,5 @@
 import {eventYieldGaps} from './event-yield-goals.mjs';
-import bandIcons from './arena-band-icons.json' with {type:'json'};
+import {bandIconUrl} from './arena-band-icons.mjs';
 
 const DIFFICULTY_ORDER=['easy','normal','hard','expert'];
 export const emptyEventResultFilters=()=>({difficulties:[],levels:[],bands:[],maxDropProbability:null,highestRewardOnly:false});
@@ -101,8 +101,9 @@ export function mountEventBandIcons(container,icons){
   const band=item.dataset.bandIcon;
   let icon=icons.get(band);
   if(!icon){
+   const url=bandIconUrl(band);if(!url)continue;
    icon=el('img');icon.alt='';icon.width=icon.height=28;
-   icon.src=`/content/releases/${bandIcons.releaseId}/public/images/filter-bands/${band}.png`;
+   icon.src=url;
    icons.set(band,icon);
   }
   if(icon.parentElement!==item)item.append(icon);

@@ -431,7 +431,13 @@ function edgeCache(t) {
   globalThis.caches = {default: {
     async match(request) {
       const entry = entries.get(request.url);
-      return entry && new Response(entry.body.slice(0), {status: entry.status, headers: entry.headers});
+      if (!entry) return undefined;
+      const headers = new Headers(entry.headers);
+      if (request.headers.get('If-None-Match') === headers.get('ETag')) {
+        headers.delete('Content-Length');
+        return new Response(null, {status: 304, headers});
+      }
+      return new Response(entry.body.slice(0), {status: entry.status, headers});
     },
     async put(request, response) {
       entries.set(request.url, {body: await response.arrayBuffer(), status: response.status, headers: [...response.headers]});
@@ -440,6 +446,98 @@ function edgeCache(t) {
   t.after(() => {if (prior === undefined) delete globalThis.caches; else globalThis.caches = prior;});
   return {entries, ctx: {waitUntil(promise) {pending.push(promise);}}, flush: () => Promise.all(pending)};
 }
+
+function staticFixture() {
+  const f = sharedFixture();
+  f.env.PUBLICATION_REVIEW = 'required';
+  const prefix = `content/static/${id}/`;
+  const manifestKey = prefix + 'manifest.json';
+  const accessKey = `content/access/static/${id}.json`;
+  const files = Object.fromEntries(Array.from({length: 5}, (_, index) => {
+    const path = `public/images/filter-bands/band-${index + 1}.png`;
+    f.objects.set(prefix + path, f.data);
+    return [path, hash(f.data)];
+  }));
+  const manifest = encode({schemaVersion: 1, kind: 'arena-band-icons', files});
+  const access = {schemaVersion: 1, kind: 'static-asset', releaseId: id, manifestSha256: hash(manifest)};
+  f.objects.set(manifestKey, manifest);
+  f.objects.set(accessKey, encode(access));
+  const url = path => 'https://example.org/' + prefix + path;
+  return {...f, prefix, manifestKey, accessKey, access, paths: Object.keys(files), url};
+}
+
+test('static badges support immutable GET, HEAD, Range and 304 independently of regional visibility', async t => {
+  const cache = edgeCache(t);
+  const f = staticFixture();
+  const fetchBadge = (path, options, ctx) => gateway.fetch(new Request(f.url(path), options), f.env, ctx);
+  function assertImmutable(response, status) {
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
+    assert.equal(response.headers.get('CDN-Cache-Control'), null);
+  }
+
+  for (const path of f.paths) {
+    const first = await fetchBadge(path, {}, cache.ctx);
+    assertImmutable(first, 200);
+    assert.equal(first.headers.get('X-Content-Cache'), 'MISS');
+    assert.equal(await first.text(), 'abcdef');
+    const revalidated = await fetchBadge(path, {headers: {'If-None-Match': '"verified"'}});
+    assertImmutable(revalidated, 304);
+    assert.equal(await revalidated.text(), '');
+  }
+  await cache.flush();
+  f.objects.set('content/reviews/global/visibility.json', encode({epoch: 'c'.repeat(24)}));
+  const before = f.calls.length;
+  for (const path of f.paths) {
+    const cached = await fetchBadge(path, {}, cache.ctx);
+    assertImmutable(cached, 200);
+    assert.equal(cached.headers.get('X-Content-Cache'), 'HIT');
+    assert.equal(await cached.text(), 'abcdef');
+    const revalidated = await fetchBadge(path, {headers: {'If-None-Match': '"verified"'}}, cache.ctx);
+    assertImmutable(revalidated, 304);
+    assert.equal(revalidated.headers.get('X-Content-Cache'), 'HIT');
+    assert.equal(await revalidated.text(), '');
+  }
+  assert.equal(f.calls.length, before);
+  const head = await fetchBadge(f.paths[0], {method: 'HEAD'});
+  assertImmutable(head, 200);
+  assert.equal(head.headers.get('Content-Length'), '6');
+  assert.equal(await head.text(), '');
+  const range = await fetchBadge(f.paths[0], {headers: {Range: 'bytes=1-3'}});
+  assertImmutable(range, 206);
+  assert.equal(range.headers.get('Content-Range'), 'bytes 1-3/6');
+  assert.equal(await range.text(), 'bcd');
+  assert.deepEqual([...new Set(f.calls.map(([key]) => key))],
+    [f.accessKey, f.manifestKey, ...f.paths.map(path => f.prefix + path)]);
+});
+
+test('static routes reject unlisted paths and invalid controls without returning badge bytes', async () => {
+  const f = staticFixture();
+  const path = f.paths[0];
+  const fetchBadge = name => gateway.fetch(new Request(f.url(name)), f.env);
+  for (const name of ['manifest.json', 'en/private.png', 'public/.hidden.png', 'public/example.APK',
+    'public/example.secret', 'public/example.credentials', 'public//example.png', 'public/%2fexample.png']) {
+    assert.equal(contentKey(f.url(name).replace('https://example.org', '')), null);
+    assert.equal((await fetchBadge(name)).status, 404);
+  }
+  assert.equal(f.calls.length, 0);
+
+  for (const [access, status] of [[null, 404], [{...f.access, kind: 'regional'}, 503],
+    [{...f.access, releaseId: 'b'.repeat(24)}, 503], [{...f.access, manifestSha256: '0'.repeat(64)}, 503]]) {
+    if (access) f.objects.set(f.accessKey, encode(access));
+    else f.objects.delete(f.accessKey);
+    const response = await fetchBadge(path);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  }
+  f.objects.set(f.accessKey, encode(f.access));
+  const unlisted = 'public/images/filter-bands/extra.png';
+  f.objects.set(f.prefix + unlisted, f.data);
+  const response = await fetchBadge(unlisted);
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.ok(f.calls.every(([key]) => key === f.accessKey || key === f.manifestKey));
+});
 
 test('warm body cache still checks withdrawal, missing permission and failed control reads', async t => {
   const cache = edgeCache(t), f = sharedFixture();

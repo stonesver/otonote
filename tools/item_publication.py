@@ -9,7 +9,7 @@ from tools.materialize_r2_content import parse_manifest, parse_pointer
 from tools.publication_items import item_directory
 from tools.r2_content import canonical, digest, pointer_key, _promote_verified_pointer
 from tools.recompute_published_rankings import download_snapshot, upload_snapshot
-from tools.review_data_repair import TARGETS as DATA_REPAIRS
+from tools.review_data_repair import TARGETS as DATA_REPAIRS, TRIAL_REPAIR
 from tools.review_snapshot import PartialSnapshot, item_signatures, public_paths, remove_published_tracks
 from tools.r2_shared_media import SharedMediaResolver, _control, blob_key
 
@@ -218,7 +218,7 @@ def plan(row, action, target, stamp=None):
     items = row['summary']['items']
     if 'operation' in row or row.get('remaining') == 'scheduled' or any(r['state'] == 'withdrawing' for r in items.values()):
         raise ValueError('finish or retry the outstanding publication first')
-    if target in DATA_REPAIRS:
+    if target in DATA_REPAIRS or TRIAL_REPAIR.fullmatch(target or ''):
         if action != 'publish' or row['region'] != 'global' or row['public'] is None:
             raise ValueError('data repair requires an existing Global publication')
         row['operation'] = {'withdraw': [], 'publish': [], 'entire': False, 'repair': target}

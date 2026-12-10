@@ -9,7 +9,7 @@ export function validatedEvents(archive, context) {
   }
   // Older published archives joined shops by currency alone. Reused currency
   // must not leak another event's rewards into pages or reward-card selection.
-  return records.map(event => ({...event, exchanges:event.exchanges.filter(shop => {
+  return records.map(event => ({...event, ...(event.eventType===2 ? {mode:'trial_live'} : {}), exchanges:event.exchanges.filter(shop => {
     const start = eventTimestamp(event.schedule.startAt, event.edition, event.schedule.timeZone);
     return start !== null && eventTimestamp(shop.startAt, event.edition, event.schedule.timeZone) === start;
   })}));

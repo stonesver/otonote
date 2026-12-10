@@ -1,3 +1,4 @@
+import {eventScoreSongs} from './scoring-rules/event-efficiency.mjs';
 import {setupEventPresentation} from './event-presentation.mjs';
 import {modalizeDetails} from './workbench-dialog.mjs';
 import {eventRewardOptions} from './event-reward-options.mjs';
@@ -60,9 +61,10 @@ export function setupEventWorkbenchView(host,{main,aside,conditionBody,current,c
  function refreshRushSongs(){
   let scopeKeys;try{scopeKeys=host.calculationScope?new Set(host.calculationScope.resolve({}).candidates.map(c=>`${c.trackId}:${c.difficulty}`)):null;}catch{scopeKeys=new Set();}
   const eventId=Number(q('[data-event]').value),selected=host.draft.selectedSongId,selectedDifficulty=host.draft.selectedDifficulty??'expert',next=JSON.stringify([eventId,selected,selectedDifficulty,scopeKeys?[...scopeKeys].sort():null]);if(next===rushKey)return;rushKey=next;rushChoices.replaceChildren();rushSelectedInfo.replaceChildren();rushHasSelection=false;if(rushCondensed)rushExpanded=false;
-  const ids=[...new Set(host.data.rules.tables.ChallengeMusic.filter(row=>row._eventId===eventId).map(row=>`music-${row._liveMusicId}`))];
+  const songs=eventScoreSongs(host.data.rules.tables,eventId);
+  const ids=[...new Set(songs.map(row=>`music-${row._liveMusicId}`))];
   for(const id of ids){const source=q(`[data-song-row="${id}"]`),track=host.data.tracks.find(row=>row.id===id);if(!track||!source)continue;
-   const rule=host.data.rules.tables.ChallengeMusic.find(row=>row._eventId===eventId&&`music-${row._liveMusicId}`===id),attribute=host.data.filterVisualOptions?.attribute?.find(row=>Number(row.value)===rule?._musicType);
+   const rule=songs.find(row=>`music-${row._liveMusicId}`===id),attribute=host.data.filterVisualOptions?.attribute?.find(row=>Number(row.value)===rule?._musicType);
    const card=el('div',null,'task-event-rush-song');if(attribute?.color)card.style.setProperty('--song-attribute',attribute.color);card.dataset.selected=String(id===selected);const title=el('button'),cover=source.querySelector('.song-picker-jacket')?.cloneNode();title.type='button';title.append(el('span',track.title));if(cover){cover.alt='';title.prepend(cover);}card.append(title);
    if(attribute){const badge=el('div',null,'event-rush-attribute');badge.title=`活动属性：${attribute.label}`;badge.setAttribute('aria-label',`活动属性：${attribute.label}`);if(attribute.icon){const icon=el('img');icon.src=attribute.icon;icon.alt='';badge.append(icon);}badge.append(el('span',attribute.label));card.append(badge);}
    const charts=[...source.querySelectorAll('[data-song-choice]')],levels=el('div',null,'task-event-rush-levels');

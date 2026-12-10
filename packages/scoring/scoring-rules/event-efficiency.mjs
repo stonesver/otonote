@@ -18,6 +18,15 @@ export function battleScoreRequirement(baseScore, eligiblePlayers) {
   return integer(Math.trunc(baseScore * Math.sqrt(5 / eligiblePlayers) * eligiblePlayers), 'battle threshold', 0, 2147483647);
 }
 
+export function eventScoreSongs(tables, eventId) {
+  const event = tables.Event?.find(row => row._id === eventId);
+  if (event?._eventType === 2) {
+    return (tables.TryMusic ?? []).filter(row => row._eventId === eventId)
+      .map(row => ({...row, _musicType: row._liveMusicType}));
+  }
+  return (tables.ChallengeMusic ?? []).filter(row => row._eventId === eventId);
+}
+
 /** JP ChallengeLive data model. Amounts are client-model estimates, not server
  * settlements. Display-rounded percentages must never be used as inputs.
  * Evidence: output/verification/event-efficiency-20260930/native-evidence.txt.
@@ -25,7 +34,8 @@ export function battleScoreRequirement(baseScore, eligiblePlayers) {
 export function createEventEfficiency({ tables, sourceReleaseId, eventId }) {
   if (!(/^(jp|global)-/.test(sourceReleaseId ?? ''))) throw new Error('Unsupported event release');
   const event = one(tables.Event, r => r._id === eventId, 'event');
-  if (event._eventType !== 1) throw new Error('Unsupported event mechanism');
+  if (![1, 2].includes(event._eventType)) throw new Error('Unsupported event mechanism');
+  const songs = eventScoreSongs(tables, eventId);
   const effects = tables.EventEffect.filter(e => e._eventId === eventId);
   for (const e of effects) {
     if (![0, 1, 2].includes(e._eventBonusType) || ![2, 3].includes(e._resourceTypeConstraint) || e._tagId) {
@@ -66,6 +76,7 @@ export function createEventEfficiency({ tables, sourceReleaseId, eventId }) {
       eventPointBP: cards.reduce((sum, c) => sum + c.eventPointBP, 0), cards };
   }
   function rewards({ mode, scoreRank, rewardBP, eventPointBP, liveBoost = 0, challengeCost = 200 }) {
+    if (event._eventType !== 1) throw new Error('Trial reward calculation is unavailable');
     if (!['ordinary', 'gekisou', 'challenge'].includes(mode)) throw new Error('Unsupported live mode');
     integer(scoreRank, 'score rank', 2, 7); integer(rewardBP, 'reward bonus');
     integer(eventPointBP, 'event point bonus');
@@ -135,8 +146,8 @@ export function createEventEfficiency({ tables, sourceReleaseId, eventId }) {
         },
         song_context: song => {
           if (!song) throw new Error('Challenge song required');
-          const row = one(tables.ChallengeMusic, r => r._eventId === eventId && r._liveMusicId === song._id, 'challenge song');
-          if ([row._gekisouMission1, row._gekisouMission2, row._gekisouMission3].some(v => v !== 0)) throw new Error('Unsupported challenge missions');
+          const row = one(songs, r => r._liveMusicId === song._id, 'event song');
+          if (event._eventType === 1 && [row._gekisouMission1, row._gekisouMission2, row._gekisouMission3].some(v => v !== 0)) throw new Error('Unsupported challenge missions');
           return { ...song, _musicType: row._musicType, _gekisouMission1: 0, _gekisouMission2: 0, _gekisouMission3: 0 };
         }
       } };

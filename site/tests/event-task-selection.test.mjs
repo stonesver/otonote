@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createEventTaskSelection,defaultEventId} from '../src/lib/event-task-selection.mjs';
-test('entry selects newest challenge event by schedule and preserves explicit valid links',()=>{
+test('entry selects newest supported event by schedule and preserves explicit valid links',()=>{
  const events=[{_id:99,_eventType:1,_startAt:'2026/09/01 18:00:00'},{_id:3,_eventType:1,_startAt:'2026/10/10 18:00:00'},{_id:4,_eventType:2,_startAt:'2026/11/01 18:00:00'}];
- assert.equal(defaultEventId(events,null),'3');
+ assert.equal(defaultEventId(events,null),'4');
  assert.equal(defaultEventId(events,'99'),'99');
- assert.equal(defaultEventId(events,'404'),'3');
+ assert.equal(defaultEventId(events,'404'),'4');
  assert.equal(defaultEventId([],null),null);
  assert.equal(defaultEventId([{_id:1,_eventType:1},{_id:2,_eventType:1}],null),'2');
 });

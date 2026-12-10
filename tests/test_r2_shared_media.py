@@ -117,6 +117,16 @@ class SharedMediaTests(unittest.TestCase):
         self.upload()
         self.assertEqual(self.bucket.objects[shard], stored)
 
+    def test_first_seen_does_not_replace_the_ledger_with_an_unreadable_object(self):
+        now = 1_800_000_000
+        shared.merge_first_seen(self.bucket, 'global', [sha(b'first')], now)
+        key = shared.first_seen_key('global')
+        before = self.bucket.get(key)
+        with patch.object(shared, 'SMALL_LIMIT', len(before[0])):
+            with self.assertRaisesRegex(ValueError, 'control object size limit'):
+                shared.merge_first_seen(self.bucket, 'global', [sha(b'second')], now + 1)
+        self.assertEqual(self.bucket.get(key), before)
+
     def test_many_unchanged_files_need_no_media_get_or_put(self):
         for identifier in ('a' * 24, 'b' * 24):
             release = self.build(identifier)

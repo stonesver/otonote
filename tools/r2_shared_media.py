@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import time
 
-from tools.r2_content import (SHA256, RELEASE, canonical, digest, check_public_path,
+from tools.r2_content import (SHA256, RELEASE, SMALL_LIMIT, canonical, digest, check_public_path,
                               file_hash, same_object, _run_bounded)
 
 LAYOUT = "shared-media-v1"
@@ -20,7 +20,6 @@ LAYOUT_V2 = "shared-media-v2"
 LAYOUTS = (LAYOUT, LAYOUT_V2)
 MAX_INDEX = 4 * 1024 * 1024
 MAX_FILES = 100_000
-MAX_FIRST_SEEN = 1_000_000
 MEDIA_FIELDS = {"sha256", "bytes", "etag", "contentType"}
 REGIONS = ("global", "jp")
 
@@ -165,12 +164,12 @@ def _first_seen(raw, region):
     entries = value.get("bySha256")
     if (value.get("schemaVersion") != 1 or value.get("region") != region
             or type(value.get("updatedAt")) is not int or value["updatedAt"] <= 0
-            or not isinstance(entries, dict) or len(entries) > MAX_FIRST_SEEN):
+            or not isinstance(entries, dict)):
         raise ValueError("invalid media first seen ledger")
     for sha, stamp in entries.items():
         if not SHA256.fullmatch(sha) or type(stamp) is not int or stamp <= 0:
             raise ValueError("invalid media first seen entry")
-    return dict(entries)
+    return entries
 
 
 def load_first_seen(bucket, region):
@@ -194,10 +193,10 @@ def merge_first_seen(bucket, region, shas, now, *, first_published_at=None):
         added = shas - merged.keys()
         if not added:
             return merged
-        if len(merged) + len(added) > MAX_FIRST_SEEN:
-            raise ValueError("media first seen ledger exceeds limit")
         merged.update(dict.fromkeys(added, stamp))
         raw = canonical({"schemaVersion": 1, "region": region, "updatedAt": now, "bySha256": merged})
+        if len(raw) > SMALL_LIMIT:
+            raise ValueError("media first seen ledger exceeds R2 control object size limit")
         try:
             bucket.replace(key, raw, item[1] if item else None,
                            content_type="application/json", cache_control="no-store")

@@ -9,6 +9,7 @@ from tools.materialize_r2_content import parse_manifest, parse_pointer
 from tools.publication_items import item_directory
 from tools.r2_content import canonical, digest, pointer_key, _promote_verified_pointer
 from tools.recompute_published_rankings import download_snapshot, upload_snapshot
+from tools.review_data_repair import TARGETS as DATA_REPAIRS
 from tools.review_snapshot import PartialSnapshot, item_signatures, public_paths, remove_published_tracks
 from tools.r2_shared_media import SharedMediaResolver, _control, blob_key
 
@@ -217,6 +218,12 @@ def plan(row, action, target, stamp=None):
     items = row['summary']['items']
     if 'operation' in row or row.get('remaining') == 'scheduled' or any(r['state'] == 'withdrawing' for r in items.values()):
         raise ValueError('finish or retry the outstanding publication first')
+    if target in DATA_REPAIRS:
+        if action != 'publish' or row['region'] != 'global' or row['public'] is None:
+            raise ValueError('data repair requires an existing Global publication')
+        row['operation'] = {'withdraw': [], 'publish': [], 'entire': False, 'repair': target}
+        row['summary']['processing'] = True
+        return
     if target == 'remaining':
         if row.get('remaining') == 'published' or action != 'publish' or any(item['state'] != 'published' for item in items.values()):
             raise ValueError('review all managed items before releasing the remaining changes')
@@ -269,7 +276,7 @@ def cancel_operation(bucket, row):
     if not op:
         raise ValueError('no interrupted operation')
     selected = op['withdraw'] or op['publish']
-    identity = view_id(row, op['entire'], selected)
+    identity = view_id(row, op['entire'], selected, op.get('repair'))
     region = row['region']
     current = bucket.get(pointer_key(region))
     if ((json.loads(current[0]) if current else None) != row['public']
@@ -287,9 +294,11 @@ def cancel_operation(bucket, row):
     timing(row)
 
 
-def view_id(row, entire, selected):
-    return digest(canonical([row['region'], row['releaseId'], row['revision'], row['public'],
-                             entire, sorted(selected)]))[:24]
+def view_id(row, entire, selected, repair=None):
+    parts = [row['region'], row['releaseId'], row['revision'], row['public'], entire, sorted(selected)]
+    if repair:
+        parts.append(repair)
+    return digest(canonical(parts))[:24]
 
 
 def run(bucket, region, row, etag, source_run):
@@ -297,13 +306,14 @@ def run(bucket, region, row, etag, source_run):
     rows = row['summary']['items']
     now = time.time()
     operation = row.get('operation')
+    repair = operation.get('repair') if operation else None
     if operation:
         withdrawing, due, entire = set(operation['withdraw']), set(operation['publish']), operation['entire']
     else:
         withdrawing = {k for k, r in rows.items() if r['state'] == 'withdrawing'}
         due = {k for k, r in rows.items() if r['state'] == 'scheduled' and r['at'] <= now}
         entire = row.get('remaining') == 'scheduled'
-    if not withdrawing and not due and not entire:
+    if not withdrawing and not due and not entire and not repair:
         return {'status': row['status']}
     expected = row['public']
     if expected is None and not entire:
@@ -318,7 +328,7 @@ def run(bucket, region, row, etag, source_run):
         return {'status': 'awaiting_initial_baseline'}
     # Finish withdrawals before applying any other scheduled releases.
     selected = withdrawing or due
-    identity = view_id(row, entire, selected)
+    identity = view_id(row, entire, selected, repair)
     current = bucket.get(pointer_key(region))
     active, active_id = parse_pointer(current[0], region) if current else (None, None)
     if active_id != identity and active != expected:
@@ -367,7 +377,7 @@ def run(bucket, region, row, etag, source_run):
             view = PartialSnapshot(base_dir, source_dir, work/'result', baseline, candidate,
                                    set() if songs_only else selected, identity, approved if not withdrawing else selected)
             cover_holds = list((row.get('coverHolds', {}) | row.get('pendingCoverHolds', {})).values())
-            manifest, files, media_paths = view.compose(full=entire, cover_holds=cover_holds)
+            manifest, files, media_paths = view.compose(full=entire, cover_holds=cover_holds, repair=repair)
             if entire:
                 media = full_media(bucket, view, source_media, expected)
             elif songs_only:
@@ -382,7 +392,7 @@ def run(bucket, region, row, etag, source_run):
                 media = dict(base_media)
             for path in media_paths:
                 media[path] = source_media[path]
-            if cover_holds:
+            if cover_holds and not repair:
                 from tools.review_cover_rewards import filter_media
                 filter_media(bucket, media, cover_holds, view.blocked_cover_paths)
             if not entire:

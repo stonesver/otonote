@@ -23,12 +23,14 @@ class ItemPublicationTests(unittest.TestCase):
         self.candidate = self.prepare('b', True)
         r2_publication.record(self.bucket, self.root/'b', 'global','100_1',digest(self.bucket.get('content/current.json')[0]))
 
-    def prepare(self, key, updated, *, cover=False, related_song=False):
+    def prepare(self, key, updated, *, cover=False, related_song=False, repair=False):
         root = self.root / key
         ident = key*24
         pointer_path = fixture(root, release_id=ident)
         release = root/'releases'/ident
         manifest = json.loads((release/'manifest.json').read_text())
+        master = ('1' if repair else '0') * 32
+        manifest['releaseRecord'] = {'masterVersion': master}
         prefix = manifest['root']
         for locale in ('en','zh-CN'):
             catalog = {'musicTracks': [{'id':'music-1','title':'Old'}], 'memberCards': [], 'assets': []}
@@ -53,7 +55,22 @@ class ItemPublicationTests(unittest.TestCase):
                               {'description':'Clear Old', 'related':[{'name':'Old','href':'/music/music-1/'}]}]}]}
                 for file in ('held.m4a','single.m4a','card.png','orphan.png'):
                     (release/'public/media'/file).write_bytes(file.encode())
-            docs = {'catalog.json':catalog,'game-modes.json':{'events':{'records':event}},'story-library.json':{'entries':entries,'chapters':[]},**extra}
+            catalog['memberCards'].append({'id': 'member-card-87'})
+            if repair:
+                catalog['supportCards'] = [{'id': 'support-card-8'}]
+            scopes = ('global-hmt', 'global-en', 'global-kr')
+            arena = dict(schemaVersion=1, sourceReleaseId='sample', region='global',
+                         sourceMasterVersion=master, sourceMasterVersions=dict.fromkeys(scopes, master),
+                         serverScopes=list(scopes), capabilities={'conditions': True, 'ranks': True},
+                         seasons=[], leagues=[], ranks=[], completeRankBands=[], regulations=[], basePoints=[], rewards=[])
+            rules = {'sourceReleaseId': 'sample', 'schemaVersion': 1, 'ruleSetVersion': 'test',
+                     'tables': {'MemberCard': [{'_id': 87, '_leaderSkillID': 10}] if repair else [],
+                                'SupportCard': [{'_id': 8, '_supportSkillId01': 20}] if repair else [],
+                                'LeaderSkillEffect': [{'_id': 1, '_leaderSkillID': 10}] if repair else [],
+                                'SupportSkillEffect': [{'_id': 2, '_supportSkillID': 20}] if repair else []}}
+            docs = {'catalog.json':catalog,'game-modes.json':{'events':{'records':event}},
+                    'story-library.json':{'entries':entries,'chapters':[]}, 'arena.json': arena,
+                    '_supplemental/formal-scoring-rules.json': rules, **extra}
             if cover:
                 resource = 'Image/Jacket/cover'
                 track = next(t for t in catalog['musicTracks'] if t['id']=='music-3')
@@ -83,7 +100,8 @@ class ItemPublicationTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 raw = canonical(data)
                 path.write_bytes(raw)
-                manifest['locales'][locale]['files']['projection/'+name] = {'path':locale+'/'+name,'sha256':digest(raw),'bytes':len(raw)}
+                record_key = name.removeprefix('_') if name.startswith('_supplemental/') else 'projection/'+name
+                manifest['locales'][locale]['files'][record_key] = {'path':locale+'/'+name,'sha256':digest(raw),'bytes':len(raw)}
         (release/'manifest.json').write_bytes(canonical(manifest))
         ptr = json.loads(pointer_path.read_bytes())
         ptr['sha256'] = digest(canonical(manifest))
@@ -205,6 +223,37 @@ class ItemPublicationTests(unittest.TestCase):
         stages = systems['missions'][0]['stages']
         self.assertEqual(stages[0], {'description': 'Clear the required song', 'related': []})
         self.assertEqual(stages[1]['related'][0]['href'], '/music/music-1/')
+
+    def test_repair_uses_only_public_card_rules_and_updates_arena_separately(self):
+        from tools.item_publication import seed_signatures
+        seed_signatures(self.bucket, 'global', self.baseline)
+        candidate = self.prepare('c', True, repair=True)
+        r2_publication.record(self.bucket, self.root/'c', 'global', '101_1',
+                              digest(self.bucket.get('content/current.json')[0]))
+        before, _ = review.read(self.bucket, 'global')
+        before_media = self.public()[2]
+
+        self.assertEqual(self.decide('publish', 'growth-rules')['status'], 'published')
+        _, docs, media = self.public()
+        self.assertEqual(media, before_media)
+        for locale in ('zh-CN', 'en'):
+            rules = next(v for k, v in docs.items() if k.endswith(f'/{locale}/_supplemental/formal-scoring-rules.json'))
+            self.assertEqual(rules['tables']['MemberCard'], [{'_id': 87, '_leaderSkillID': 10}])
+            self.assertEqual(rules['tables']['LeaderSkillEffect'], [{'_id': 1, '_leaderSkillID': 10}])
+            self.assertEqual(rules['tables']['SupportCard'], [])
+            self.assertEqual(rules['tables']['SupportSkillEffect'], [])
+            self.assertEqual(next(v for k, v in docs.items() if k.endswith(f'/{locale}/arena.json'))['sourceMasterVersion'], '0'*32)
+
+        self.assertEqual(self.decide('publish', 'arena-rules')['status'], 'published')
+        _, updated, updated_media = self.public()
+        for locale in ('zh-CN', 'en'):
+            arena = next(v for k, v in updated.items() if k.endswith(f'/{locale}/arena.json'))
+            self.assertEqual(set(arena['sourceMasterVersions'].values()), {'1'*32})
+        after, _ = review.read(self.bucket, 'global')
+        self.assertEqual(after['summary']['items'], before['summary']['items'])
+        self.assertEqual(after['remaining'], before['remaining'])
+        self.assertEqual(updated_media, media)
+        self.assertFalse(review.has_access(self.bucket, candidate, 'global'))
 
     def test_cover_hold_removes_only_linked_sticker_and_rewards(self):
         self.prepare('c', True, cover=True)

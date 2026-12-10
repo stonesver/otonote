@@ -19,7 +19,7 @@ on:
         type: choice
         options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, inventory, bootstrap]
       target:
-        description: Item, event group, or batch selection from the private review
+        description: Review item, event group, batch selection, or Global rules repair (growth-rules or arena-rules)
         type: string
       revision:
         description: Pending review revision shown in the workbench

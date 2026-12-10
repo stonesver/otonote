@@ -106,6 +106,10 @@ Global 规则故障可用 `retry-content-publication.yml` 定向修复。选择 
 5. 部署支持撤回记录的内容网关、静态 Worker、Actions 和管理服务。静态 Worker 需要内容桶读取绑定与 Worker 优先路由；静态交付先将本次代码及资产送到独立的候选 Worker 验收，再激活现有正式 Worker，核验正式入口后关闭历史版本的公开预览 URL。对已切换到 Workers 的站点，在源站 HTTPS 配置加入[源站关闭公开副本示例](../../deploy/reviewed-content-origin.locations.conf.example)，核对旧 HTML、payload、静态媒体和 JSON 无旁路。按原缓存策略清理仍可能缓存的受影响 URL。两服分别运行恢复工作流的 `inventory` 建立既有内容的逐项审核清单。该操作只写审核资料。
 6. 用候选批次验收待审直链拒绝、暂缓、定时未到、到期放行、旧决定拒绝，再核对现有内容和下载入口、两服两语言页面与 HTML 回执。迁移只有这些线上检查通过后才算完成。
 
+静态站 Worker 按区服独立门禁：访问 `/global/…` 或 `/jp/…` 时只核对该服的 `content/reviews/<region>/visibility.json` 是否等于该服已部署的渲染标识；访问 `/rendered/releases/<pair>/…` 时先确认该 `<pair>` 属于当前部署的某个区服发布，不属于任何有效发布直接拒绝，随后只检查所属区服是否已撤回。撤回一服不会封锁另一服的页面与发布目录。`visibility.json` 在 Worker 进程内按内容桶绑定与区服分别缓存五秒，读取异常或记录非法不写缓存并返回不可缓存的 503。
+
+未撤回的资源命中保留部署时 `_headers` 声明的缓存策略：`/rendered/releases/*` 继续使用 `public, max-age=31536000, immutable`，`/global/*` 与 `/jp/*` 页面使用 `private, max-age=30, must-revalidate`。只有因撤回退回入口页或返回拒绝时才下发 `Cache-Control: no-store`。
+
 仅 UI／管理服务回退时保留 R2 审核策略和网关门禁；不能通过回退旧发布器或关闭网关门禁恢复发布。已获准快照可按原流程回滚，未授权快照不能用回滚绕过审核。
 
 ## 健康与故障

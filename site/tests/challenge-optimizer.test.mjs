@@ -192,3 +192,14 @@ test('owned reward override scores exactly like the same explicitly trained inve
  assert.deepEqual(actual.results.map(r=>[r.id,r.value,r.draft.modifiers.growth]),expected.results.map(r=>[r.id,r.value,r.draft.modifiers.growth]));
  assert.deepEqual(input.inventory,before);
 });
+
+test('trial song search scores the current team with the trial attribute and event power',async()=>{
+  const input=fixture();
+  const [song]=input.rules.tables.ChallengeMusic;
+  input.rules.tables.Event[0]._eventType=2;
+  input.rules.tables.ChallengeMusic=[];
+  input.rules.tables.TryMusic=[{_eventId:1,_liveMusicId:song._liveMusicId,_liveMusicType:3}];
+  const result=await optimizeChallenge({...input,scope:'selected'});
+  assert.ok(result.results[0].value>0);
+  assert.equal(result.results[0].draft.modifiers.event.id,1);
+});

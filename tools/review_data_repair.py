@@ -1,5 +1,8 @@
 """Repair rules for public content using a manifest-verified review candidate."""
+import hashlib
 import json
+import os
+import re
 
 from tools.arena_content import validate_arena_publication
 
@@ -81,16 +84,77 @@ def repair_arena(current, candidate, manifest):
             ('seasons', 'sourceMasterVersion', 'sourceMasterVersions')}}
 
 
+# Older review candidates predate the TryMusic projection. Pin the reviewed
+# supplement in the operation so an interrupted publication retries the same input.
+TRIAL_REPAIR = re.compile(r'trial-rules-([1-9][0-9]*):([a-f0-9]{64})')
+
+
+def read_trial_songs(digest, manifest):
+    from tools.r2_content import S3Bucket
+    bucket = S3Bucket.from_environment()
+    bucket.bucket = os.environ['R2_PRIVATE_BUCKET']
+    obj = bucket.get('state/objects/' + digest)
+    if not obj or hashlib.sha256(obj[0]).hexdigest() != digest:
+        raise ValueError('reviewed trial songs do not match their digest')
+    supplement = json.loads(obj[0])
+    if (supplement['region'] != manifest['region'] or
+            supplement['masterVersion'] != manifest['releaseRecord']['masterVersion']):
+        raise ValueError('reviewed trial songs belong to another Master')
+    return supplement['songs']
+
+
+def repair_trial(current, candidate, catalog, public_events, event_id, songs):
+    if any(current.get(key) != candidate.get(key) for key in ('schemaVersion', 'ruleSetVersion', 'native')):
+        raise ValueError('trial repair requires the same scoring model')
+    tables, incoming = current['tables'], candidate['tables']
+    if (not any(row['id'] == event_id and row.get('eventType') == 2 for row in public_events)
+            or not any(row['_id'] == event_id and row['_eventType'] == 2 for row in incoming['Event'])):
+        raise ValueError('trial repair needs a published trial event')
+    tracks = {row['masterId'] for row in catalog['musicTracks']}
+    songs = [row for row in songs if row['_eventId'] == event_id and row['_liveMusicId'] in tracks]
+    if not songs:
+        raise ValueError('no published trial songs')
+    track_ids = {row['_liveMusicId'] for row in songs}
+    track_keys = {f'music-{i}' for i in track_ids}
+    charts = {row['masterId'] for row in catalog['musicCharts'] if row['trackId'] in track_keys}
+
+    def merge(name, rows):
+        by_id = {row['_id']: row for row in tables.get(name, [])}
+        by_id.update((row['_id'], row) for row in rows)
+        tables[name] = list(by_id.values())
+
+    merge('Event', (r for r in incoming['Event'] if r['_id'] == event_id))
+    for name in ('TryMusic', 'EventEffect'):
+        tables[name] = [r for r in tables.get(name, []) if r['_eventId'] != event_id]
+    merge('TryMusic', songs)
+    member_ids = {row['masterId'] for row in catalog['memberCards']}
+    support_ids = {row['masterId'] for row in catalog['supportCards']}
+    merge('EventEffect', (r for r in incoming['EventEffect'] if r['_eventId'] == event_id
+                          and (not r.get('_memberCardId') or r['_memberCardId'] in member_ids)
+                          and (not r.get('_supportCardId') or r['_supportCardId'] in support_ids)))
+    merge('LiveMusic', (r for r in incoming['LiveMusic'] if r['_id'] in track_ids))
+    merge('LiveMusicScore', (r for r in incoming['LiveMusicScore'] if r['_id'] in charts))
+    return current
+
+
 def apply_repair(view, locale, target):
-    key = 'supplemental/formal-scoring-rules.json' if target == 'growth-rules' else 'projection/arena.json'
+    trial = TRIAL_REPAIR.fullmatch(target)
+    key = 'projection/arena.json' if target == 'arena-rules' else 'supplemental/formal-scoring-rules.json'
     current_path = view.updated['locales'][locale]['files'][key]['path']
     candidate_path = view.manifest['locales'][locale]['files'][key]['path']
     current = json.loads((view.target / current_path).read_bytes())
     candidate = json.loads((view.source / candidate_path).read_bytes())
-    if target == 'growth-rules':
+    if target == 'growth-rules' or trial:
         catalog_path = view.updated['locales'][locale]['files']['projection/catalog.json']['path']
         catalog = json.loads((view.target / catalog_path).read_bytes())
-        repaired = repair_growth(current, candidate, catalog, view.approved)
+        if trial:
+            event_id, digest = trial.groups()
+            path = view.updated['locales'][locale]['files']['projection/game-modes.json']['path']
+            events = json.loads((view.target / path).read_bytes())['events']['records']
+            songs = read_trial_songs(digest, view.manifest)
+            repaired = repair_trial(current, candidate, catalog, events, int(event_id), songs)
+        else:
+            repaired = repair_growth(current, candidate, catalog, view.approved)
     else:
         repaired = repair_arena(current, candidate, view.manifest)
     view.json(current_path, repaired)

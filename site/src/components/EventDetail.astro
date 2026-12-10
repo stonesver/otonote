@@ -35,7 +35,7 @@ const points = (value: number) => !en && value >= 10000 && value % 1000 === 0 ? 
     return <article class="ea-event">
       <a class="ea-back" href={href('/events/')}>← {copy.back}</a>
       <EventHero event={event} artwork={artworks[event.id]} locale={locale} />
-      <EventIdentity identity={identities[event.id]} locale={locale}><div class="ef-identity-actions">{event.mode === 'challenge_live' && <a class="ui-btn-soft ef-tool-cta" href={href(`/tools/event-efficiency/?eventId=${event.id}`)}><ToolGlyph kind="event-efficiency" /><span>{t('活动收益配队', 'Event efficiency')}</span></a>}<button type="button" class="ui-btn-outline" data-event-dialog={dialogId('bonus')} aria-haspopup="dialog">{t('加成详情', 'Bonus details')} <EventIcon name="arrow" size={14} /></button></div></EventIdentity>
+      <EventIdentity identity={identities[event.id]} locale={locale}><div class="ef-identity-actions">{['challenge_live','trial_live'].includes(event.mode) && <a class="ui-btn-soft ef-tool-cta" href={href(`/tools/event-efficiency/?eventId=${event.id}${event.mode === 'trial_live' ? '&eventTask=challenge' : ''}`)}><ToolGlyph kind="event-efficiency" /><span>{event.mode === 'trial_live' ? t('试炼曲冲分', 'Score trial songs') : t('活动收益配队', 'Event efficiency')}</span></a>}<button type="button" class="ui-btn-outline" data-event-dialog={dialogId('bonus')} aria-haspopup="dialog">{t('加成详情', 'Bonus details')} <EventIcon name="arrow" size={14} /></button></div></EventIdentity>
       <StickyBanner event={event} logo={artworks[event.id]?.logo} attributes={identities[event.id]?.attributes} locale={locale} />
       <div class="ef-schedule"><Countdown start={event.schedule.startAt} end={event.schedule.endAt} edition={event.edition} timeZone={event.schedule.timeZone} locale={locale} /><EventIcon name="calendar" size={15} /><span>{copy.displayEnd}：{formatEventTime(event.schedule.displayEndAt, event.edition, event.schedule.timeZone, true)}</span><small>{eventTimeLabel(event.edition, locale === 'en')}</small></div>
 
@@ -83,7 +83,7 @@ const points = (value: number) => !en && value >= 10000 && value % 1000 === 0 ? 
         })}</div>
       </section>
 
-      <section class="ef-section ef-ranking-section ui-sheet" id={dialogId('songs')}>
+      {event.mode !== 'trial_live' && <section class="ef-section ef-ranking-section ui-sheet" id={dialogId('songs')}>
         <div class="ea-section-head">
           <div><h2><EventIcon name="trophy" />{t('歌曲与榜单奖励', 'Songs & ranking rewards')}</h2></div>
           <div class="ef-ranking-head-meta">
@@ -123,13 +123,13 @@ const points = (value: number) => !en && value >= 10000 && value % 1000 === 0 ? 
           </article>;
         })}</div>
         {event.ranking.rewards.length > 0 && <div class="ef-ranking-footer"><button type="button" class="ui-btn-outline" data-event-dialog={dialogId('ranking')} aria-haspopup="dialog">{t('查看活动排名奖励', 'Event ranking rewards')} <EventIcon name="arrow" size={14} /></button></div>}
-      </section>
+      </section>}
 
       <EventRelated event={event} media={media} locale={locale} href={href} />
       <div class="ef-utility" aria-label={t('更多活动资料', 'More event information')}>
         <button data-event-dialog={dialogId('rewards')} aria-haspopup="dialog"><EventIcon name="gift" /><span>{t('积分奖励', 'Point rewards')}<small>{event.achievements.length} {t('档奖励', 'milestones')}</small></span><EventIcon name="arrow" size={17} /></button>
         <button data-event-dialog={dialogId('exchange')} aria-haspopup="dialog"><EventIcon name="shop" /><span>{t('活动兑换所', 'Event exchange')}<small>{event.exchanges.reduce((sum, shop) => sum + shop.products.length, 0)} {t('项商品', 'items')}</small></span><EventIcon name="arrow" size={17} /></button>
-        <button data-event-dialog={dialogId('rules')} aria-haspopup="dialog"><EventIcon name="ticket" /><span>{t('玩法与积分', 'How it works')}<small>{t('挑战规则与收益', 'Challenge rules & rewards')}</small></span><EventIcon name="arrow" size={17} /></button>
+        {event.mode !== 'trial_live' && <button data-event-dialog={dialogId('rules')} aria-haspopup="dialog"><EventIcon name="ticket" /><span>{t('玩法与积分', 'How it works')}<small>{t('挑战规则与收益', 'Challenge rules & rewards')}</small></span><EventIcon name="arrow" size={17} /></button>}
         {event.story.episodes.length > 0 && <a href={href(`/stories/events/${event.id}/`)}><EventIcon name="book" /><span>{copy.stories}<small>{event.story.episodes.length} {copy.episodes}</small></span><EventIcon name="arrow" size={17} /></a>}
       </div>
 

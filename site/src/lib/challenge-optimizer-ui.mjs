@@ -1,3 +1,4 @@
+import {eventScoreSongs} from './scoring-rules/event-efficiency.mjs';
 import {hasApTimingInstructions} from './ap-timing-presentation.mjs';
 import {readCardBandConstraints,cardBandFilterSummary} from './card-band-constraints.mjs';
 import {scopeSummary,selectedChartScope} from './calculation-scope.mjs';
@@ -105,7 +106,7 @@ export function setupChallengeOptimizer(tool){
     try{
       const draft=currentDraft();
       assertToolTeamCompatible(tool.teamWorkspaceContext,draft);
-      calculationScope=tool.calculationScope?.require({allowedTrackIds:tool.data.rules.tables.ChallengeMusic.filter(r=>r._eventId===Number(tool.q('event').value)).map(r=>`music-${r._liveMusicId}`)});
+      calculationScope=tool.calculationScope?.require({allowedTrackIds:eventScoreSongs(tool.data.rules.tables,Number(tool.q('event').value)).map(r=>`music-${r._liveMusicId}`)});
       if(calculationScope)calculationScope=selectedChartScope(calculationScope,{...draft,selectedDifficulty:draft.selectedDifficulty??'expert'});
       const chart=tool.data.charts.find(c=>c.trackId===draft.selectedSongId&&c.difficulty===(draft.selectedDifficulty??'expert'));
       if(!chart?.analysisDataUrl)throw Error('该难度没有可计算谱面，请重新选歌');

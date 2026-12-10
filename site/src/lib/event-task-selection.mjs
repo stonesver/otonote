@@ -1,6 +1,6 @@
-/** Explicit event links win; otherwise use the newest available challenge event. */
+/** Explicit event links win; otherwise use the newest available scoring event. */
 export function defaultEventId(events, linkedId) {
- const available=events.filter(event=>event._eventType===1);
+ const available=events.filter(event=>event._eventType===1 || event._eventType===2);
  const linked=available.find(event=>String(event._id)===linkedId);
  if(linked)return String(linked._id);
  const start=event=>String(event._startAt??'').replaceAll('/','-');

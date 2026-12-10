@@ -213,7 +213,7 @@ def build_event_archive(root: Path, release_id: str, *, edition: str | None, loc
         records.append({"id": identity, "edition": edition, "sourceReleaseId": release_id,
                         "name": title.text, "nameLocale": title.actual_locale,
                         "eventType": row.get("_eventType"),
-                        "mode": "challenge_live" if row.get("_eventType") == 1 else "unknown",
+                        "mode": {1: "challenge_live", 2: "trial_live"}.get(row.get("_eventType"), "unknown"),
                         "schedule": {"startAt": configured_time(row.get("_startAt")), "endAt": configured_time(row.get("_endAt")),
                                      "displayEndAt": configured_time(row.get("_displayEndAt")),
                                      "timeZone": "Asia/Tokyo", "status": "master_configuration"},

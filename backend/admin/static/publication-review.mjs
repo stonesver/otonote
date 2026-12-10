@@ -26,6 +26,49 @@ const reviewStates = {new:'新增待审', update:'更新待审', published:'已�
 const reviewState = row => row.state === 'pending' ? (row.visible ? 'update' : 'new') : row.state;
 const normalize = value => value.normalize('NFKC').trim().toLowerCase();
 
+export function openingTime(opening = {}) {
+  const raw = String(opening.startAt || '').replaceAll('/', '-').replace(' ', 'T');
+  if (/T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) return Date.parse(raw);
+  if (!opening.timeZone || !raw) return NaN;
+  const wall = Date.parse(raw + 'Z');
+  if (!Number.isFinite(wall)) return NaN;
+  // Resolve the Master's wall clock in its source zone, independently of the browser's zone.
+  const formatter = new Intl.DateTimeFormat('sv-SE', {timeZone:opening.timeZone,
+    year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23'});
+  let instant = wall;
+  for (let i = 0; i < 3; i++) {
+    const parts = Object.fromEntries(formatter.formatToParts(instant).map(part => [part.type, part.value]));
+    const local = Date.parse(`${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}Z`);
+    if (local === wall) return instant;
+    instant += wall - local;
+  }
+  return NaN;
+}
+
+export function openingStatus(item, now = Date.now()) {
+  const at = openingTime(item.opening);
+  if (!Number.isFinite(at) && item.opening?.startAt && !item.opening.timeZone) {
+    const wall = Date.parse(item.opening.startAt.replaceAll('/', '-').replace(' ', 'T') + 'Z');
+    if (wall - 14 * 3600000 > now) return '未来未开放';
+    if (wall + 12 * 3600000 <= now) return '已到开放时间';
+  }
+  return !Number.isFinite(at) ? '缺少开放时间' : at > now ? '未来未开放' : '已到开放时间';
+}
+
+export function releaseSelection(items, selected) {
+  const ids = new Set(selected.map(item => item.id));
+  const updates = Object.values(items).filter(item => item.update && !ids.has(item.id));
+  const releasing = [...selected, ...updates];
+  const events = new Set(releasing.filter(item => item.kind === 'events').map(item => item.id));
+  const related = Object.values(items).filter(item => item.events?.some(id => events.has(id)));
+  const closure = new Set();
+  for (const item of [...releasing, ...related]) {
+    closure.add(`${kinds[item.kind]} · ${item.name}（${item.id}）`);
+    for (const dependency of item.dependencies || []) closure.add(dependency);
+  }
+  return {updates, releasing, closure:[...closure], held:updates.filter(item => item.state === 'held')};
+}
+
 function itemPicker(items, identity, viewKey, el, remaining) {
   const wrapper = el('div', null, 'review-finder');
   const entries = Object.keys(items).sort().map(key => items[key]);
@@ -84,9 +127,9 @@ function itemPicker(items, identity, viewKey, el, remaining) {
     if (group && members.some(entry => entry.state !== 'published'))
       choices.set(group, {label:`活动整组 · ${item.name}`, items:members.filter(entry => entry.state !== 'published')});
     options.push({value, group, kind:item.kind, states, query,
-      label:`${category} · ${item.name} · ${stateLabel}${suffix}`});
+      label:`${category} · ${item.name} · ${stateLabel} · ${openingStatus(item)}${suffix}`});
   }
-  if (remaining !== 'published' && entries.every(item => item.state === 'published')) {
+  if (remaining === 'pending' && entries.every(item => item.state === 'published')) {
     const label = '整版其他变更（通用资料及其引用的媒体）';
     options.push({value:'remaining', kind:'', states:['update'], query:normalize(label), label});
   }
@@ -160,7 +203,25 @@ function itemPicker(items, identity, viewKey, el, remaining) {
   search.addEventListener('input', () => { filter.query = search.value; render(); });
   state.addEventListener('change', () => { filter.state = state.value; render(); });
   mode.addEventListener('click', () => { batch.enabled = !batch.enabled; render(); });
-  selectAll.addEventListener('click', () => { for (const key of resultKeys()) batch.selected.add(key); syncSelection(); });
+  selectAll.addEventListener('click', () => {
+    const excluded = new Set();
+    for (const key of resultKeys()) {
+      const [item] = choices.get(key).items;
+      if (openingStatus(item) === '未来未开放') excluded.add(item.id);
+      else batch.selected.add(key);
+    }
+    for (const key of [...batch.selected]) {
+      const picked = choices.get(key).items;
+      if (picked.some(item => excluded.has(item.id))) {
+        batch.selected.delete(key);
+        for (const item of picked) {
+          if (!excluded.has(item.id)) batch.selected.add('item-' + entries.indexOf(item));
+        }
+      }
+    }
+    count.textContent = `匹配 ${matches.length} 个审核对象 · 已自动排除 ${excluded.size} 项未来未开放条目`;
+    syncSelection();
+  });
   clear.addEventListener('click', () => { batch.selected.clear(); syncSelection(); });
   wrapper.append(categories, fields, batchControls, count, picker, batchResults, selection); render();
   return {wrapper, picker, batch, selectedItems};
@@ -175,6 +236,7 @@ function renderOpening(host, item, group, items, el) {
   host.replaceChildren();
   const opening = item.opening || {};
   function fact(name, value) { host.append(el('dt', name), el('dd', value)); }
+  fact('开放状态', openingStatus(item));
   if (opening.startAt) fact(group ? '活动配置开始时间' : '游戏配置开放时间', configuredTime(opening));
   else fact('游戏配置开放时间', '未提供单项时间');
   if (item.kind === 'stories') {
@@ -228,7 +290,7 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
       const header = el('div', null, 'review-selected-heading'); header.append(heading, badge);
       const facts = el('dl', null, 'review-opening');
       const label = el('label', '网站定时发布时间（北京时间）');
-      const input = document.createElement('input'); input.type = 'datetime-local';
+      const input = document.createElement('input'); input.type = 'datetime-local'; input.step = '1';
       const scopeLabel = el('label', '操作范围', 'review-event-scope');
       const scope = el('select'); scope.setAttribute('aria-label', '操作范围');
       scope.add(new Option('仅活动本身', 'item')); scope.add(new Option('整组', 'group'));
@@ -250,6 +312,28 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
       if (!canWrite) message.textContent = '当前账号或工作台尚未开放发布审核操作。';
       else if (submitted.has(identity)) message.textContent = submitted.get(identity);
       const ordered = items ? Object.keys(items).sort() : [];
+      function releaseDetails() {
+        const target = actionTarget();
+        const [type, ordinal] = target.split('-');
+        const id = ordered[Number(ordinal)];
+        const selected = controls?.batch.enabled ? controls.selectedItems()
+          : type === 'group' ? Object.values(items).filter(item => item.groups.includes(id))
+          : items?.[id] ? [items[id]] : [];
+        return releaseSelection(items || {}, selected);
+      }
+      const updateNotice = el('p', '', 'review-update-warning');
+      function refreshGuidance() {
+        const {updates, held, releasing} = releaseDetails();
+        updateNotice.textContent = held.length ? '请先解除这些公开更新的暂缓，或将其一并选中：' + held.map(item => item.name).join('、')
+          : updates.length ? '本次轻编译还会同步以下公开更新：' + updates.map(item => item.name).join('、') : '';
+        updateNotice.hidden = !updateNotice.textContent || !actionTarget();
+        const future = releasing.map(item => openingTime(item.opening)).filter(at => at > Date.now());
+        if (actionTarget() && future.length && !drafts.has(draftKey())) {
+          input.value = new Date(Math.max(...future) + 8 * 3600000).toISOString().slice(0,19);
+          schedule.open = true;
+        }
+        if (actionTarget() && releasing.some(item => openingStatus(item) === '未来未开放')) schedule.open = true;
+      }
       function selectedDetails() {
         if (controls?.batch.enabled) {
           const picked = controls.selectedItems();
@@ -257,6 +341,7 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
           heading.textContent = picked.length ? `批量审核 ${picked.length} 项` : '请勾选要审核的条目';
           badge.hidden = true;
           input.value = drafts.get(draftKey()) ?? '';
+          refreshGuidance();
           return;
         }
         const [type, ordinal] = (picker?.value || '').split('-');
@@ -274,6 +359,7 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
         facts.hidden = !facts.childElementCount;
         const at = picker ? (!group && item?.at) : row.publishAt;
         input.value = drafts.get(draftKey()) ?? (at ? new Date(at * 1000 + 8 * 3600000).toISOString().slice(0,16) : '');
+        refreshGuidance();
       }
       scope.addEventListener('change', () => {
         eventScopes.set(identity + ':' + picker.value, scope.value);
@@ -283,6 +369,7 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
       picker?.addEventListener('change', selectedDetails);
       function applicable(action) {
         if (!picker || ['process','cancel'].includes(action)) return true;
+        if (['schedule', 'publish'].includes(action) && releaseDetails().held.length) return false;
         if (controls.batch.enabled) return action !== 'withdraw' && controls.batch.selected.size > 0;
         if (picker.value === 'remaining') return action === 'publish';
         const match = /^(item|group)-(\d+)$/.exec(actionTarget());
@@ -313,6 +400,20 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
           if (action === 'schedule' && (!Number.isFinite(publishAt) || publishAt <= Date.now() / 1000)) {
             message.textContent = '请填写未来的、已确认的正式公开时间。'; return;
           }
+          let confirmApprovedUpdates = false, confirmEarlyPublish = false;
+          if (['publish', 'schedule'].includes(action) && items) {
+            const details = releaseDetails();
+            if (details.held.length) { message.textContent = updateNotice.textContent; return; }
+            if (details.updates.length) {
+              confirmApprovedUpdates = await confirm('以下已公开条目的新版也会随本次操作发布，确认一并同步？\n' +
+                details.updates.map(item => item.name + '（' + item.id + '）').join('\n'));
+              if (!confirmApprovedUpdates) return;
+            }
+            if (action === 'publish' && details.releasing.some(item => openingStatus(item) === '未来未开放')) {
+              confirmEarlyPublish = await confirm('所选内容含未来未开放条目。建议取消并使用已填入开放时间的“定时发布”。仍要提前发布？\n关联内容：\n' + details.closure.join('\n'));
+              if (!confirmEarlyPublish) return;
+            }
+          }
           if (['publish', 'schedule'].includes(action) && !await confirm(action === 'publish'
             ? `确认「${selected}」已在 ${row.serverScopes.map(scope => scopes[scope]).join('、')} 正式公开，并立即发布？`
             : `确认「${selected}」在 ${row.serverScopes.map(scope => scopes[scope]).join('、')} 的正式公开时间为 ${displayTime(publishAt)}（北京时间），届时发布？`)) return;
@@ -322,7 +423,8 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
           try {
             await api(`/api/nodes/${encodeURIComponent(node.id)}/publication-review`, {method:'POST',
               headers:{'Content-Type':'application/json','X-OurNotes-Request':'1'},
-              body:JSON.stringify({region, publication:row.publication, revision:row.revision, action, publishAt, ...(target ? {target} : {})})});
+              body:JSON.stringify({region, publication:row.publication, revision:row.revision, action, publishAt, ...(confirmEarlyPublish ? {confirmEarlyPublish} : {}),
+                ...(confirmApprovedUpdates ? {confirmApprovedUpdates} : {}), ...(target ? {target} : {})})});
             submitted.set(identity, '审核决定已提交 Actions，尚不代表内容已发布。请等待运行完成及状态采样更新。');
             status(submitted.get(identity));
           } catch (error) {
@@ -336,7 +438,7 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
         else immediate.append(button);
         button.dataset.action = action;
       }
-      panel.append(header, scopeLabel, facts, actions, message);
+      panel.append(header, scopeLabel, facts, updateNotice, actions, message);
       card.append(panel);
     }
     section.append(card);

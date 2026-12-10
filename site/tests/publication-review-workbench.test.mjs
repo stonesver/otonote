@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {openingStatus, openingTime, renderPublicationReview} from '../../backend/admin/static/publication-review.mjs';
+
+test('opening status follows the source timezone and the exact opening boundary', () => {
+  const item = {opening:{startAt:'2030/01/01 09:00:00', timeZone:'Asia/Tokyo'}};
+  const at = Date.parse('2030-01-01T00:00:00Z');
+  assert.equal(openingTime(item.opening), at);
+  assert.equal(openingStatus(item, at - 1), '未来未开放');
+  assert.equal(openingStatus(item, at), '已到开放时间');
+  assert.equal(openingStatus({}, at), '缺少开放时间');
+  assert.equal(openingStatus({opening:{startAt:'2031/01/01 00:00:00'}}, at), '未来未开放');
+  assert.equal(openingStatus({opening:{startAt:'2030/01/01 00:00:00'}}, at), '缺少开放时间');
+});
+
+class Control extends EventTarget {
+  constructor(tag, text, style) {
+    super();
+    this.tag = tag; this.textContent = text || ''; this.styleClass = style;
+    this.dataset = {}; this.children = []; this.value = ''; this.attrs = {};
+  }
+  append(...children) { this.children.push(...children); }
+  add(option) { this.append(option); }
+  replaceChildren(...children) { this.children = children; }
+  setAttribute(key, value) { this.attrs[key] = value; }
+  get options() { return this.children; }
+  get selectedOptions() { return this.children.filter(child => child.value === this.value); }
+  get childElementCount() { return this.children.length; }
+  querySelectorAll(tag) { return this.children.flatMap(child => [...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag)]); }
+}
+
+test('bulk selection skips future items and early group publication requires both confirmations', async t => {
+  const el = (tag, text, style) => new Control(tag, text, style);
+  t.mock.method(Date, 'now', () => Date.parse('2030-01-01T00:00:00Z'));
+  const oldDocument = globalThis.document, oldOption = globalThis.Option;
+  globalThis.document = {createElement: el};
+  globalThis.Option = class extends Control {
+    constructor(label, value) { super('option', label); this.value = value; }
+  };
+  t.after(() => { globalThis.document = oldDocument; globalThis.Option = oldOption; });
+  const items = {};
+  function add(id, kind, name, extra = {}) {
+    items[id] = {id, kind, name, groups:['event-1'], events:['event-1'], state:'pending', ...extra};
+  }
+  add('event-1', 'events', '活动', {opening:{startAt:'2030/01/03 12:00:00', timeZone:'Asia/Tokyo'}});
+  add('music-2', 'musicTracks', '曲目', {dependencies:['贴纸 Degree-4', '任务 Mission-5']});
+  add('member-card-1', 'memberCards', '卡牌');
+  add('story-entry-main-2', 'stories', '剧情');
+  add('support-card-3', 'supportCards', '已公开留影', {groups:[], events:[], visible:true, update:true});
+  const row = {serverScopes:['jp'], summary:{items, entities:[], changedProjections:[], allowlist:true},
+    revision:1, publication:'1_1', status:'pending', publishAt:null};
+  const prompts = [], requests = [];
+  let rejectEarly = true;
+  const section = renderPublicationReview({node:{id:'test', canPublish:true}, enabled:true, el,
+    profile:{id:'work', health:{publicationReviews:{status:'ready', regions:{jp:row}}}},
+    confirm:async text => { prompts.push(text); return !(rejectEarly && text.includes('仍要提前发布')); },
+    api:async (_, options) => requests.push(JSON.parse(options.body)), status:() => {}, refresh:async () => {}});
+  const click = element => element.dispatchEvent(new Event('click'));
+  const button = text => section.querySelectorAll('button').find(node => node.textContent === text);
+  click(button('多选')); click(button('全选当前结果'));
+  assert.ok(section.querySelectorAll('p').some(node => node.textContent.includes('已自动排除 1 项')));
+  assert.ok(!section.querySelectorAll('input').find(node => node.value === 'item-0').checked);
+  click(button('清空')); click(button('多选'));
+  const picker = section.querySelectorAll('select').find(node => node.attrs['aria-label'] === '审核对象');
+  picker.value = 'item-0'; picker.dispatchEvent(new Event('change'));
+  const scope = section.querySelectorAll('select').find(node => node.attrs['aria-label'] === '操作范围');
+  scope.value = 'group'; scope.dispatchEvent(new Event('change'));
+  assert.equal(section.querySelectorAll('input').find(node => node.type === 'datetime-local').value, '2030-01-03T11:00:00');
+  click(button('立即发布')); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 0);
+  const early = prompts.find(text => text.includes('仍要提前发布'));
+  for (const label of ['贴纸 Degree-4','任务 Mission-5','卡牌','曲目','剧情','已公开留影','定时发布']) assert.ok(early.includes(label));
+  rejectEarly = false;
+  click(button('立即发布')); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests.map(({target,confirmEarlyPublish,confirmApprovedUpdates}) =>
+    [target,confirmEarlyPublish,confirmApprovedUpdates]), [['group-0',true,true]]);
+});

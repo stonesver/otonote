@@ -175,3 +175,209 @@ class PublicationReviewTests(unittest.TestCase):
                                     env={**os.environ, 'GITHUB_OUTPUT': str(output)})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(output.read_text(), f'skip={str(skip).lower()}\npublicStatus={status}\n')
+
+
+class AllowlistPublicationTests(unittest.TestCase):
+    def setUp(self):
+        from tests.test_light_compile import Bucket, bundle_fixture
+        from tests.test_r2_state import FakePrivateBucket
+        from tools.compile_bundle import pack, read
+        from tools.content_publication import write
+        from tools.light_compile import light_compile
+        from tools.item_publication import item_signatures, save_signatures
+        from tools.r2_content import canonical
+        self.public, self.private = Bucket(), FakePrivateBucket()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        bundle = root / 'inputs'
+        bundle_fixture(bundle, self.public)
+        seed = FakePrivateBucket()
+        pack(bundle, root / 'seed.tgz', seed)
+
+        def snapshot(name, ids):
+            path = root / name
+            allow = {'schemaVersion': 1, 'region': 'global', 'entities': {
+                f'member-card-{i}': {'status': 'approved'} for i in ids}}
+            ptr = light_compile(seed, self.public, 'global', '1_1', allow, path, operation_id=name)
+            return path, ptr, read(path / 'manifest.json')
+
+        path, baseline, manifest = snapshot('baseline', [1])
+        self.public.put_new('content/current.json', canonical(baseline))
+        save_signatures(self.public, 'global', baseline, item_signatures(path, manifest, {}))
+        review.bootstrap(self.public)
+        self.assertEqual(review.migrate_allowlist(self.public, 'global')['status'], 'migrated')
+        self.assertEqual(set(review.read_allowlist(self.public, 'global')[0]['entities']), {'member-card-1'})
+        # The new candidate revises an existing card as well as adding two cards.
+        cards = read(bundle / 'master/MasterMemberCard.json')
+        cards['_allData'][0]['_rarity'] = 3
+        write(bundle / 'master/MasterMemberCard.json', cards)
+        seed = FakePrivateBucket()
+        pack(bundle, root / 'updated.tgz', seed)
+        def register_candidate(publication):
+            path, ptr, manifest = snapshot(publication, [1, 87, 88])
+            meta = read(bundle / 'bundle.json')
+            meta.update(candidateReleaseId=ptr['manifest'].split('/')[3], publication=publication)
+            write(bundle / 'bundle.json', meta)
+            pack(bundle, root / (publication + '.tgz'), self.private)
+            return review.register(self.public, 'global', publication, path, canonical(ptr), manifest,
+                                   private_bucket=self.private)
+
+        self.register_candidate = register_candidate
+        self.row = register_candidate('1_1')
+        self.assertTrue(self.row['summary']['items']['member-card-1']['update'])
+        self.assertNotIn('remaining', self.row)
+        self.assertFalse(review.has_access(self.public, self.row['candidate'], 'global'))
+
+    def decide(self, action, target, **kwargs):
+        row, _ = review.read(self.public, 'global')
+        return review.decide(self.public, 'global', '1_1', row['revision'], action, target=target, **kwargs)
+
+    def process(self):
+        return review.process(self.public, 'global', source_run='test', private_bucket=self.private)
+
+    def test_update_hold_and_explicit_selection(self):
+        self.decide('hold', 'item-0')
+        self.process()
+        with self.assertRaisesRegex(ValueError, '暂缓'):
+            self.decide('publish', 'item-1', confirmApprovedUpdates=True)
+        self.decide('publish', 'batch:item-0,item-1')
+        self.assertEqual(self.process()['status'], 'published')
+        row, _ = review.read(self.public, 'global')
+        self.assertFalse(row['summary']['items']['member-card-1']['update'])
+        self.decide('publish', 'item-2')
+        self.process()
+
+    def test_confirm_updates_retry_withdraw_and_reapprove(self):
+        from tools.item_publication import epoch, load_signatures
+        from tools.r2_shared_media import load_first_seen
+        for action in ('publish', 'schedule'):
+            with self.assertRaisesRegex(ValueError, '更新'):
+                self.decide(action, 'item-1', publish_at=200, now=100)
+        self.decide('publish', 'item-1', confirmApprovedUpdates=True)
+        seen = load_first_seen(self.public, 'global')
+        old_current = self.public.get('content/current.json')
+        interrupted = []
+        def fail_after_compile(bucket, region, row, etag):
+            interrupted.append(row['operation']['pointer'])
+            raise OSError('lost saved compilation')
+        with patch.object(review, 'save', side_effect=fail_after_compile):
+            with self.assertRaises(OSError):
+                self.process()
+        with patch.object(review, 'grant', side_effect=OSError('interrupted')):
+            with self.assertRaises(OSError):
+                self.process()
+        row, _ = review.read(self.public, 'global')
+        first = row['operation']['pointer']
+        self.assertEqual(interrupted, [first])
+        self.assertFalse(review.has_access(self.public, first, 'global'))
+        self.assertEqual(load_first_seen(self.public, 'global'), seen)
+        with patch('tools.r2_shared_media.record_first_published', side_effect=OSError('ledger unavailable')):
+            with self.assertRaises(OSError):
+                self.process()
+        self.assertTrue(review.has_access(self.public, first, 'global'))
+        self.assertEqual(self.public.get('content/current.json'), old_current)
+        self.process()
+        self.assertTrue(review.has_access(self.public, first, 'global'))
+        allow, _ = review.read_allowlist(self.public, 'global')
+        self.assertEqual(allow['entities']['member-card-1']['signature'],
+                         load_signatures(self.public, 'global', row['candidate'])['member-card-1'])
+        self.assertTrue(load_first_seen(self.public, 'global'))
+        self.assertEqual(review.migrate_allowlist(self.public, 'global')['status'], 'unchanged')
+        self.assertEqual(allow, review.read_allowlist(self.public, 'global')[0])
+        self.decide('withdraw', 'item-1')
+        self.process()
+        self.assertFalse(review.has_access(self.public, first, 'global'))
+        self.assertTrue(epoch(self.public, 'global'))
+        self.decide('publish', 'item-1')
+        self.process()
+        current = json.loads(self.public.get('content/current.json')[0])
+        self.assertNotEqual(current['manifest'], first['manifest'])
+        self.assertTrue(review.has_access(self.public, current, 'global'))
+
+    def test_due_publication_keeps_updated_card_until_deadline(self):
+        self.decide('schedule', 'item-1', publish_at=200, now=100, confirmApprovedUpdates=True)
+        with patch.object(review.time, 'time', return_value=100):
+            self.process()
+            self.assertEqual(self.process()['status'], 'scheduled')
+            allow, _ = review.read_allowlist(self.public, 'global')
+            self.assertEqual(allow['entities']['member-card-1']['status'], 'approved')
+            self.assertEqual(allow['entities']['member-card-87']['status'], 'scheduled')
+        with patch.object(review.time, 'time', return_value=200):
+            self.assertEqual(self.process()['status'], 'published')
+        self.assertEqual(review.read_allowlist(self.public, 'global')[0]['entities']['member-card-87']['status'], 'approved')
+
+    def test_actions_rechecks_future_targets_using_the_reviewed_zone(self):
+        row, etag = review.read(self.public, 'global')
+        row['summary']['items']['member-card-87']['opening'] = {
+            'startAt': '2030/01/01 09:00:00', 'timeZone': 'Asia/Tokyo'}
+        review.save(self.public, 'global', row, etag)
+        with self.assertRaisesRegex(ValueError, '未来'):
+            self.decide('publish', 'item-1', now=1893455999, confirmApprovedUpdates=True)
+        with self.assertRaisesRegex(ValueError, 'boolean'):
+            self.decide('publish', 'item-1', confirmApprovedUpdates=True, confirmEarlyPublish='true')
+        self.decide('publish', 'item-1', now=1893455999, confirmApprovedUpdates=True, confirmEarlyPublish=True)
+        self.assertEqual(self.process()['status'], 'published')
+
+    def test_missing_bundle_keeps_registered_queue_and_allowlist_byte_for_byte(self):
+        from tools.compile_bundle import bundle_key
+        from tools.r2_content import canonical
+        from tests.test_r2_state import FakePrivateBucket
+        raw = canonical(self.row['candidate'])
+        for receipt_only in (False, True):
+            private = FakePrivateBucket()
+            if receipt_only:
+                private.put_small_new(bundle_key('global', '2_1') + '.json',
+                                      canonical({'sha256':'0' * 64, 'bytes':1}))
+            before = dict(self.public.objects), dict(self.public.etags)
+            with self.assertRaisesRegex(review.MissingCompileBundleRunFullProduction, '完整生产'):
+                review.register(self.public, 'global', '2_1', None, raw, {}, private_bucket=private)
+            self.assertEqual((self.public.objects, self.public.etags), before)
+
+    def test_cancel_before_authorization_restores_approved_state(self):
+        before = review.read_allowlist(self.public, 'global')[0]['entities']
+        self.decide('publish', 'batch:item-0,item-1')
+        with patch.object(review, 'grant', side_effect=OSError('offline')):
+            with self.assertRaises(OSError):
+                self.process()
+        self.decide('cancel', None)
+        self.process()
+        self.assertEqual(review.read_allowlist(self.public, 'global')[0]['entities'], before)
+        self.assertNotIn('operation', review.read(self.public, 'global')[0])
+
+    def test_register_keeps_revocation_and_updates_common_data_without_remaining(self):
+        self.decide('publish', 'item-0')
+        self.process()
+        self.decide('withdraw', 'item-0')
+        self.process()
+        before, _ = review.read(self.public, 'global')
+        active = self.public.get('content/current.json')
+        fresh = self.register_candidate('2_1')
+        self.assertEqual(fresh['status'], 'scheduled')
+        self.assertNotIn('remaining', fresh)
+        self.assertEqual(self.public.get('content/current.json'), active)
+        self.assertEqual(review.read_allowlist(self.public, 'global')[0]['entities']['member-card-1']['status'], 'revoked')
+        self.assertEqual(self.process()['status'], 'published')
+        self.assertNotEqual(review.read(self.public, 'global')[0]['public'], before['public'])
+
+
+class ReviewRelationTests(unittest.TestCase):
+    def test_private_confirmation_includes_cover_stickers_and_mission_stages(self):
+        from tests.test_master_filter import tables
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tables(root, {
+                'LiveMusic': [{'_id': 8, '_jacketAssetName': 'cover'}],
+                'Degree': [{'_id': 17, '_imagePath': 'Image/Jacket/cover'}],
+                'MissionReward': [{'_id': 1, '_resourceType': 17, '_resourceId': 17}],
+                'LimitedMissionGroup': [{'_id': 2, '_completeRewardIds': [1]}],
+                'LimitedMission': [{'_id': 3, '_limitedMissionGroupId': 2}],
+                'SeasonPassMission': [{'_id': 4, '_seasonPassId': 9, '_missionRewardIds': [1]}],
+            })
+            items = {'music-8': {}, 'event-5': {}}
+            review.add_review_relations(items, root, [{'id': 5, 'related': {'passes': [{'id': 9}]},
+                'ranking': {'rewards': [{'resourceType': 9, 'resourceId': 11}]}}])
+            self.assertEqual(set(items['music-8']['dependencies']), {
+                '贴纸 Degree-17', '任务 LimitedMission-3', '任务 SeasonPassMission-4'})
+            self.assertEqual(set(items['event-5']['dependencies']), {
+                '贴纸 Degree-17', '贴纸 Stamp-11', '任务 SeasonPassMission-4'})

@@ -500,7 +500,7 @@ def upload_auxiliary(public_bucket, records, altered):
             raise ValueError('auxiliary manifest readback failed')
 
 
-def light_compile(private_bucket, public_bucket, region, publication, allowlist, output_dir):
+def light_compile(private_bucket, public_bucket, region, publication, allowlist, output_dir, *, operation_id=None):
     if (allowlist['schemaVersion'], allowlist['region']) != (1, region):
         raise ValueError('allowlist edition mismatch')
     target = Path(output_dir)
@@ -561,7 +561,10 @@ def light_compile(private_bucket, public_bucket, region, publication, allowlist,
                 rules,
                 recognition,
             )
-        identifier = digest(canonical([manifest, inventory(stage), aux, meta['candidateReleaseId']]))[:24]
+        identity = [manifest, inventory(stage), aux, meta['candidateReleaseId']]
+        if operation_id is not None:
+            identity.append(operation_id)
+        identifier = digest(canonical(identity))[:24]
         root = f'/content/releases/{identifier}/'
         manifest['root'] = root
         manifest['locales'] = {

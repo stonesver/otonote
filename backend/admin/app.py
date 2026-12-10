@@ -236,7 +236,7 @@ def create_admin(config, transport=request_json, publication_dispatch=None):
         node = nodes.get(node_id)
         if not c.get('publicationReview') or not node or request.state.actor not in node.get('publishUsers', []):
             raise HTTPException(403, 'publication review not allowed')
-        from .publications import dispatch, validate_decision
+        from .publications import dispatch, validate_decision, validated_release_keys
         from starlette.concurrency import run_in_threadpool
         try:
             decision = validate_decision(await small_json(request, 4096))
@@ -247,12 +247,18 @@ def create_admin(config, transport=request_json, publication_dispatch=None):
             rows = [profile.get('health', {}).get('publicationReviews', {})
                     for profile in state['profiles'] if profile.get('productionOwner') == 'github-actions-r2']
             candidates = [row.get('regions', {}).get(decision['region']) for row in rows if row.get('status') == 'ready']
-            if not any(row and row['publication'] == decision['publication'] and row['revision'] == decision['revision']
+            row = next((row for row in candidates if row and row['publication'] == decision['publication'] and row['revision'] == decision['revision']
                        and (row['status'] in ('pending', 'scheduled', 'held') or
                             row['status'] == 'published' and 'items' in row.get('summary', {}))
                        and ('items' not in row.get('summary', {}) or decision.get('target') or decision['action'] in ('process', 'cancel'))
-                       for row in candidates):
+                       ), None)
+            if row is None:
                 raise HTTPException(409, 'publication review changed or unavailable; reload')
+            try:
+                validated_release_keys(row, decision['action'], decision.get('target'),
+                                       decision.get('confirmEarlyPublish'), decision.get('confirmApprovedUpdates'), time.time())
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
             return await run_in_threadpool(publication_dispatch or dispatch, c['publicationReview'], decision)
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403, 404, 422):

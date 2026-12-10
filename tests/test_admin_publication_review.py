@@ -113,3 +113,36 @@ class AdminPublicationReviewTests(unittest.TestCase):
             for now in (200, 201, 799, 800):
                 publish_due(self.config, lambda *_: self.state, attempts, send=self.send, now=now)
         self.assertEqual(self.send.call_count, 2)
+
+    def test_future_group_and_public_updates_are_checked_before_dispatch(self):
+        row = self.state['profiles'][0]['health']['publicationReviews']['regions']['global']
+        items = {
+            'event-1': {'kind':'events', 'groups':['event-1']},
+            'member-card-1': {'state':'pending', 'visible':True, 'update': True, 'groups':[]},
+            'music-3': {'state':'pending', 'groups':['event-1'], 'opening':{
+                'startAt':'2099/12/01 09:00:00', 'timeZone':'Asia/Tokyo'}},
+        }
+        row['summary'] = {'items': items}
+        payload = {**self.decision, 'target':'group-0'}
+        with self.client() as client:
+            def post(**fields):
+                return client.post('/api/nodes/content/publication-review', json={**payload, **fields}, headers=self.headers)
+            self.assertEqual(post(confirmEarlyPublish=True).status_code, 400)
+            self.assertEqual(post(confirmApprovedUpdates=True).status_code, 400)
+            self.assertEqual(post(confirmApprovedUpdates='true', confirmEarlyPublish=True).status_code, 400)
+            items['member-card-1']['state'] = 'held'
+            self.assertEqual(post(confirmApprovedUpdates=True, confirmEarlyPublish=True).status_code, 400)
+            self.send.assert_not_called()
+            items['member-card-1']['state'] = 'pending'
+            self.assertEqual(post(confirmApprovedUpdates=True, confirmEarlyPublish=True).status_code, 200)
+            self.assertEqual(self.send.call_args.args[1], {**payload, 'confirmApprovedUpdates':True, 'confirmEarlyPublish':True})
+
+    def test_dispatch_forwards_only_explicit_confirmations(self):
+        reply = Mock(status=204)
+        reply.__enter__ = Mock(return_value=reply)
+        reply.__exit__ = Mock(return_value=False)
+        send = Mock(return_value=reply)
+        dispatch(self.config['publicationReview'], {**self.decision, 'confirmEarlyPublish':True,
+                 'confirmApprovedUpdates':True}, send=send)
+        inputs = json.loads(send.call_args.args[0].data)['inputs']
+        self.assertEqual((inputs['confirm_early_publish'], inputs['confirm_approved_updates']), ('true', 'true'))

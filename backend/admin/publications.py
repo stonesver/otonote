@@ -4,14 +4,87 @@ import math
 import re
 import time
 import logging
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.request import Request, build_opener, ProxyHandler
 
 from .config import secret
 from .transport import NoRedirect
 
 
+class ReviewConfirmationRequired(ValueError):
+    """Messages for this exception are public-safe and contain no item metadata."""
+
+
+def opening_epoch(opening, *, earliest=False):
+    """An unzoned wall time is certainly future if even UTC+14 hasn't reached it."""
+    raw = opening.get('startAt')
+    if not raw:
+        return None
+    try:
+        stamp = datetime.fromisoformat(raw.replace('/', '-').replace('Z', '+00:00'))
+        if stamp.tzinfo is None:
+            if opening.get('timeZone'):
+                stamp = stamp.replace(tzinfo=ZoneInfo(opening['timeZone']))
+            elif earliest:
+                stamp = stamp.replace(tzinfo=timezone(timedelta(hours=14)))
+            else:
+                return None
+    except (ValueError, ZoneInfoNotFoundError):
+        return None
+    return stamp.timestamp()
+
+
+def require_early_confirmation(items, keys, confirmed, now):
+    if confirmed is True:
+        return
+    for key in keys:
+        opening = opening_epoch(items[key].get('opening', {}), earliest=True)
+        if opening is not None and opening > now:
+            raise ReviewConfirmationRequired('目标包含未来未开放条目，立即发布需要明确确认。')
+
+
+def decision_keys(row, target):
+    items = row['summary']['items']
+    ordered = sorted(items)
+    selected = set()
+    for selector in target.removeprefix('batch:').split(','):
+        ordinal = re.fullmatch(r'(item|group)-([0-9]{1,6})', selector)
+        if ordinal:
+            index = int(ordinal[2])
+            if index >= len(ordered):
+                raise ValueError('unknown review target')
+            selector = ('group-' if ordinal[1] == 'group' else '') + ordered[index]
+        if selector.startswith('group-event-') and selector[6:] in items:
+            selected.update(key for key, item in items.items() if selector[6:] in item['groups'])
+        elif selector in items:
+            selected.add(selector)
+        else:
+            raise ValueError('unknown review target')
+    return selected
+
+
+def validated_release_keys(row, action, target, early, updates, now):
+    items = row.get('summary', {}).get('items', {})
+    if not items or not target or target == 'remaining' or action not in ('publish', 'schedule'):
+        return set()
+    keys = decision_keys(row, target)
+    pending_updates = {k for k, item in items.items() if item.get('update')}
+    outstanding = pending_updates - keys
+    if any(items[k]['state'] == 'held' for k in outstanding):
+        raise ReviewConfirmationRequired('存在已暂缓的公开条目更新，请先解除暂缓或显式选中该更新。')
+    if outstanding and updates is not True:
+        raise ReviewConfirmationRequired('本次会同步已公开条目的更新，请一并选择或明确确认。')
+    keys.update(pending_updates)
+    if action == 'publish':
+        require_early_confirmation(items, keys, early, now)
+    return keys
+
+
 def validate_decision(value):
-    if (not isinstance(value, dict) or set(value) - {'target'} != {'region', 'publication', 'revision', 'action', 'publishAt'}
+    if (not isinstance(value, dict) or set(value) - {'target', 'confirmEarlyPublish', 'confirmApprovedUpdates'} != {'region', 'publication', 'revision', 'action', 'publishAt'}
+            or type(value.get('confirmEarlyPublish', False)) is not bool
+            or type(value.get('confirmApprovedUpdates', False)) is not bool
             or value['region'] not in ('global', 'jp')
             or not isinstance(value['publication'], str) or not re.fullmatch(r'[1-9][0-9]*_[1-9][0-9]*', value['publication'])
             or type(value['revision']) is not int or value['revision'] < 1
@@ -42,6 +115,10 @@ def dispatch(settings, decision, *, send=None):
               'publish_at': str(value['publishAt']) if value['publishAt'] is not None else ''}
     if 'target' in value:
         inputs['target'] = value['target']
+    if value.get('confirmEarlyPublish') is True:
+        inputs['confirm_early_publish'] = 'true'
+    if value.get('confirmApprovedUpdates') is True:
+        inputs['confirm_approved_updates'] = 'true'
     url = 'https://api.github.com/repos/' + settings['repository'] + '/actions/workflows/retry-content-publication.yml/dispatches'
     request = Request(url, data=json.dumps({'ref': 'main', 'inputs': inputs}).encode(),
         headers={'Authorization': 'Bearer ' + secret(settings['tokenEnv']),

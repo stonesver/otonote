@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from tools import r2_content
 
@@ -179,6 +180,33 @@ class R2PublicationTests(unittest.TestCase):
                                        source_run="preview", dry_run=True)
             self.assertEqual(ready["status"], "ready")
             self.assertEqual(bucket.objects, before)
+
+    def test_shared_promotion_records_media_even_if_permission_already_exists(self):
+        from tests.test_r2_shared_media import TrackedBucket
+        from tools import publication_review, r2_shared_media
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pointer = json.loads(fixture(root, region='jp').read_bytes())
+            bucket = TrackedBucket()
+            publication_review.bootstrap(bucket)
+            r2_content.upload_release(bucket, root, 'jp', shared_media=True)
+            ledger = r2_shared_media.first_seen_key('jp')
+            self.assertNotIn(ledger, bucket.objects)
+            blocked = r2_content.promote(bucket, root, 'jp', 'none', source_run='blocked')
+            self.assertEqual(blocked['status'], 'awaiting_review')
+            self.assertNotIn(ledger, bucket.objects)
+
+            # A prior attempt can leave an access record before switching the pointer.
+            publication_review.grant(bucket, pointer, 'jp')
+            ready = r2_content.promote(bucket, root, 'jp', 'none', source_run='preview', dry_run=True)
+            self.assertEqual(ready['status'], 'ready')
+            self.assertNotIn(ledger, bucket.objects)
+            with patch('tools.r2_shared_media.time.time', return_value=1_800_000_000):
+                result = r2_content.promote(bucket, root, 'jp', 'none', source_run='retry')
+            self.assertEqual(result['status'], 'published')
+            self.assertEqual(r2_shared_media.load_first_seen(bucket, 'jp'), {sha(b'public image'): 1_800_000_000})
+            self.assertNotIn(r2_shared_media.first_seen_key('global'), bucket.objects)
 
     def test_missing_remote_file_cannot_be_promoted(self):
         with tempfile.TemporaryDirectory() as temporary:

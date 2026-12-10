@@ -337,7 +337,7 @@ def upload_release(bucket, store: Path, region: str, *, dry_run=False, workers: 
                 "bytes": sum((release / name).stat().st_size for name in files)}
     if shared_media:
         from tools.r2_shared_media import upload
-        return upload(bucket, release, pointer_bytes, manifest, files, workers, progress)
+        return upload(bucket, release, pointer_bytes, manifest, files, workers, region=region, progress=progress)
     # Do not silently change an already shared release back to direct storage.
     from tools.r2_shared_media import descriptor_key
     if bucket.get(descriptor_key(release_id)) is not None:
@@ -447,6 +447,10 @@ def _promote_verified_pointer(bucket, pointer_bytes, region, expected_current, *
     if dry_run:
         return {"status": "ready", "region": region, "releaseId": release_id,
                 "previousSha256": actual, "pointerSha256": digest(pointer_bytes)}
+    # Authorization succeeded. Record shared media before making the snapshot
+    # current, including a retry that finds an already-written permission.
+    from tools.r2_shared_media import record_first_published
+    record_first_published(bucket, pointer, region)
     promotion = {"schemaVersion": 1, "region": region, "run": source_run,
                  "previousPointer": json.loads(current_bytes) if current_bytes else None,
                  "nextPointer": json.loads(pointer_bytes), "previousSha256": actual,

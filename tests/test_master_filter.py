@@ -85,8 +85,8 @@ class MasterFilterTests(unittest.TestCase):
                 'LiveSkillEffect': [1],
                 'CharacterCostume': [1],
                 'GachaPrize': [1, 3, 4, 5],
-                'Gacha': [5],
-                'GachaProduct': [5],
+                'Gacha': [4, 5],
+                'GachaProduct': [4, 5],
                 'Degree': [3],
                 'Stamp': [],
                 'Mission': [1],
@@ -102,4 +102,44 @@ class MasterFilterTests(unittest.TestCase):
             self.assertEqual(read(target / 'MasterMemberCardAwake.json')['_allData'], [{'_group': 501}])
             self.assertEqual(
                 (source / 'MasterParameter.json').read_bytes(), (target / 'MasterParameter.json').read_bytes()
+            )
+
+    def test_shared_prizes_preserve_public_pools_and_hide_future_pickups(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target = Path(tmp) / 'raw', Path(tmp) / 'filtered'
+            tables(
+                source,
+                {
+                    'MemberCard': [{'_id': i} for i in (87, 88)],
+                    'GachaPrize': [
+                        {'_groupId': group, '_resourceType': 2, '_resourceId': card, '_pickUpType': pickup}
+                        for group, card, pickup in ((10, 87, 0), (10, 88, 0), (20, 88, 2), (30, 88, 0))
+                    ],
+                    'GachaLot': [
+                        {'_id': lot, '_lotGroupId': group, '_prizeGroupId': prize}
+                        for lot, group, prize in (
+                            (1, 100, 10),
+                            (2, 100, 30),
+                            (3, 200, 10),
+                            (4, 200, 20),
+                            (5, 300, 30),
+                        )
+                    ],
+                    'Gacha': [
+                        {'_id': 1, '_lotGroupId': 100},  # Shared pool still has card 87.
+                        {'_id': 2, '_lotGroupId': 200},  # Future pickup on top of the shared group.
+                        {'_id': 3, '_lotGroupId': 300},  # All prizes removed.
+                        {'_id': 4, '_lotGroupId': 100, '_pickUpSelectPrizeGroupId': 10},
+                        {'_id': 5, '_lotGroupId': 100, '_eventId': 200},
+                        {'_id': 6, '_lotGroupId': 100},
+                        {'_id': 7, '_lotGroupId': 100, '_specialLotId': 4},
+                        {'_id': 8, '_lotGroupId': 100, '_specialLotId': 3},
+                    ],
+                    'GachaView': [{'_gachaId': 6, '_memberCardIds': [88]}],
+                },
+            )
+            filter_master(source, target, {'entities': {'member-card-87': {'status': 'approved'}}})
+            self.assertEqual([r['_id'] for r in read(target / 'MasterGacha.json')['_allData']], [1, 8])
+            self.assertEqual(
+                [r['_resourceId'] for r in read(target / 'MasterGachaPrize.json')['_allData']], [87]
             )

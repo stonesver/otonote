@@ -225,6 +225,10 @@ def compile_locale(
         else None
     )
     audio = read(bundle / 'music-audio/index.json')
+    arena = read(bundle / 'arena-verified.json')[locale]
+    arena['activityPeriods'] = [
+        period for period in arena.get('activityPeriods', []) if f'event-{period["id"]}' in approved
+    ]
     build = build_catalog(
         bundle / 'asset-manifest.json',
         bundle,
@@ -238,7 +242,7 @@ def compile_locale(
         include_music=scores is not None,
         live2d_runtime_report={},
         adv_runtime_report={},
-        verified_arena=read(bundle / 'arena-verified.json')[locale],
+        verified_arena=arena,
         sealed_textures=textures,
         sealed_audio=audio,
         generated_at=sealed['generatedAt'],
@@ -312,13 +316,16 @@ def compile_locale(
     def assets(name, key):
         return {r['groupId']: r for r in aux.get(name, {}).get(key, [])}
 
-    live2d = read(source / 'live2d-catalog.json')
-    costume_paths = values(master, 'CharacterCostume', '_live2dPath')
-    live2d['models'] = [
-        m
-        for m in live2d.get('models', [])
-        if m.get('source') != 'master-costume' or m['modelPath'] in costume_paths
-    ]
+    live2d_path = source / 'live2d-catalog.json'
+    live2d = None
+    if live2d_path.is_file():
+        live2d = read(live2d_path)
+        costume_paths = values(master, 'CharacterCostume', '_live2dPath')
+        live2d['models'] = [
+            m
+            for m in live2d.get('models', [])
+            if m.get('source') != 'master-costume' or m['modelPath'] in costume_paths
+        ]
     emit(
         'costumes.json',
         project_costumes(
@@ -342,16 +349,20 @@ def compile_locale(
     emit('media-index.json', read(data / 'media-index.json'))
     supplemental = {
         'formal-scoring-rules.json': rules,
-        'live2d-catalog.json': live2d,
         'scoring-compatibility.json': scoring_compatibility(rules, catalog),
     }
+    if live2d is not None:
+        supplemental['live2d-catalog.json'] = live2d
     for name in (
         'immersive-scenes.json',
         'auto-stage-skin.json',
         'music-previews.json',
         'song-rankings.json',
     ):
-        value = read(source / name)
+        path = source / name
+        if not path.is_file():
+            continue
+        value = read(path)
         if name == 'song-rankings.json':
             for mode in ('ordinary', 'gekisou'):
                 value[mode] = [r for r in value.get(mode, []) if r['trackId'] in approved]
@@ -364,7 +375,9 @@ def compile_locale(
     for name, value in supplemental.items():
         emit('_supplemental/' + name, value)
     for group in ('growth', 'system-banners', 'mission-rewards'):
-        emit('_supplemental/' + group + '.json', aux['public/' + group + '/manifest.json'])
+        key = f'public/{group}/manifest.json'
+        if key in aux:
+            emit('_supplemental/' + group + '.json', aux[key])
     contexts = [
         dict(
             contentReleaseId=release,

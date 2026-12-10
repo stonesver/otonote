@@ -234,6 +234,101 @@ def bundle_fixture(base, bucket):
 
 
 class LightCompileTests(unittest.TestCase):
+    def test_only_approved_arena_activity_periods_are_published(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bundle = root / 'bundle'
+            private, public = FakePrivateBucket(), Bucket()
+            bundle_fixture(bundle, public)
+            master = bundle / 'master'
+            tables(
+                master,
+                {
+                    'Event': [
+                        {'_id': i, '_startAt': '2026/01/01 00:00:00', '_endAt': '2026/01/02 23:59:59'}
+                        for i in (199, 200)
+                    ]
+                },
+            )
+            review = {
+                'schemaVersion': 1,
+                'region': 'global',
+                'sourceReleaseId': 'fixture',
+                'activityTime': {'semanticsVersion': 'inclusive-second-v1', 'timeZone': 'UTC'},
+                'tables': {
+                    'MasterEvent': {
+                        'sha256': digest((master / 'MasterEvent.json').read_bytes()),
+                        'publishedIds': [199, 200],
+                    }
+                },
+            }
+            sealed = {
+                lang: build_arena_content(master, 'fixture', 'global', lang, review)
+                for lang in ('en', 'zh-CN')
+            }
+            self.assertEqual([row['id'] for row in sealed['en']['activityPeriods']], ['199', '200'])
+            write(bundle / 'arena-verified.json', sealed)
+            pack(bundle, root / 'inputs.tgz', private)
+            allow = {
+                'schemaVersion': 1,
+                'region': 'global',
+                'entities': {
+                    'event-199': {'status': 'approved'},
+                    'event-200': {'status': 'revoked'},
+                },
+            }
+            dest = root / 'out'
+            light_compile(private, public, 'global', '1_1', allow, dest)
+            for lang, arena in sealed.items():
+                self.assertEqual(
+                    read(dest / lang / 'arena.json'),
+                    {
+                        **arena,
+                        'activityPeriods': arena['activityPeriods'][:1],
+                    },
+                )
+
+    def test_missing_optional_supplemental_files_and_manifests(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bundle = root / 'bundle'
+            private, public = FakePrivateBucket(), Bucket()
+            bundle_fixture(bundle, public)
+            names = (
+                'live2d-catalog',
+                'song-rankings',
+                'immersive-scenes',
+                'auto-stage-skin',
+                'music-previews',
+            )
+            for name in names:
+                (bundle / 'supplemental-data/en' / (name + '.json')).unlink()
+            groups = ('growth', 'system-banners', 'mission-rewards')
+            media = read(bundle / 'media-blobs.json')
+            for group in groups:
+                (bundle / 'supplemental-manifests' / group / 'manifest.json').unlink()
+                del media[f'public/{group}/manifest.json']
+            write(bundle / 'media-blobs.json', media)
+            pack(bundle, root / 'inputs.tgz', private)
+            dest = root / 'out'
+            light_compile(
+                private,
+                public,
+                'global',
+                '1_1',
+                {'schemaVersion': 1, 'region': 'global', 'entities': {}},
+                dest,
+            )
+            locales = read(dest / 'manifest.json')['locales']
+            for name in names:
+                key = f'supplemental/{name}.json'
+                self.assertNotIn(key, locales['en']['files'])
+                self.assertIn(key, locales['zh-CN']['files'])
+            for locale in locales.values():
+                self.assertIn('projection/costumes.json', locale['files'])
+                for group in groups:
+                    self.assertNotIn(f'public/{group}/manifest.json', locale['files'])
+
     def test_approval_and_removal_recompile_all_outputs(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

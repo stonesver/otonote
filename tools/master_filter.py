@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from collections import defaultdict
 from pathlib import Path
 
 from tools.event_catalog import EventSource
@@ -141,25 +142,36 @@ def filter_master(raw_master_dir, out_master_dir, allowlist):
     def allowed_prize(row):
         return row['_resourceType'] not in (2, 3) or allowed_ref(row)
 
-    bad_prizes = {r['_groupId'] for r in rows('GachaPrize') if not allowed_prize(r)}
+    withheld_prizes = [r for r in rows('GachaPrize') if not allowed_prize(r)]
+    withheld_groups = {r['_groupId'] for r in withheld_prizes}
+    withheld_pickups = {r['_groupId'] for r in withheld_prizes if r.get('_pickUpType') == 2}
     bad_views = {
         r['_gachaId']
         for r in rows('GachaView')
         if set(r.get('_memberCardIds', [])) - members or set(r.get('_supportCardIds', [])) - supports
     }
-    bad_lots = {r['_lotGroupId'] for r in rows('GachaLot') if r['_prizeGroupId'] in bad_prizes}
-    bad_special = {r['_id'] for r in rows('GachaLot') if r.get('_id') and r['_lotGroupId'] in bad_lots}
+    prize_groups_by_lot_group = defaultdict(set)
+    prize_group_by_lot_id = {}
+    for lot in rows('GachaLot'):
+        prize_groups_by_lot_group[lot['_lotGroupId']].add(lot['_prizeGroupId'])
+        if lot.get('_id'):
+            prize_group_by_lot_id[lot['_id']] = lot['_prizeGroupId']
     keep('GachaPrize', allowed_prize)
-    keep(
-        'Gacha',
-        lambda r: (
+    remaining_groups = {r['_groupId'] for r in rows('GachaPrize')}
+
+    def allowed_pool(r):
+        groups = prize_groups_by_lot_group[r['_lotGroupId']]
+        if r.get('_specialLotId') in prize_group_by_lot_id:
+            groups = groups | {prize_group_by_lot_id[r['_specialLotId']]}
+        return (
             r['_id'] not in bad_views
-            and r['_lotGroupId'] not in bad_lots
-            and r.get('_specialLotId') not in bad_special
-            and r.get('_pickUpSelectPrizeGroupId') not in bad_prizes
+            and groups.isdisjoint(withheld_pickups)
+            and not groups.isdisjoint(remaining_groups)
+            and r.get('_pickUpSelectPrizeGroupId') not in withheld_groups
             and (not r.get('_eventId') or r['_eventId'] in events)
-        ),
-    )
+        )
+
+    keep('Gacha', allowed_pool)
     pools = values('Gacha')
     keep('GachaView', lambda r: r['_gachaId'] in pools)
     lots = values('Gacha', '_lotGroupId')

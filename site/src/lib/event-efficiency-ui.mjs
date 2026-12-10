@@ -37,24 +37,41 @@ class EventEfficiencyTool extends HTMLElement {
 
   this.challengeOptimizer=setupChallengeOptimizer(this);
   this.yieldOptimizer=setupEventYieldOptimizer(this);
-  this.songPicker=setupCalculatorSongPicker(this,{getSelection:()=>this.draft,allowedTrackIds:()=>this.q('mode').value==='challenge'?new Set(eventScoreSongs(this.data.rules.tables,Number(this.q('event').value)).map(r=>`music-${r._liveMusicId}`)):null,onSelect:selection=>{Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId;this.render();}});
+  this.songPicker=setupCalculatorSongPicker(this,{getSelection:()=>this.draft,allowedTrackIds:()=>this.q('mode').value!=='ordinary'?new Set(eventScoreSongs(this.data.rules.tables,Number(this.q('event').value)).map(r=>`music-${r._liveMusicId}`)):null,onSelect:selection=>{Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId;this.render();}});
   this.addEventListener('change',event=>{if(event.target.closest('[data-card-dialog]')||event.target.closest('[data-song-picker]'))return;if(event.target.matches('[data-mode]')&&this.dataset.task==='team'){const {mode,songScope,...selection}=this.yieldPhases.switchTo(this.q('mode').value,songState());Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId??'';this.q('yield-songs').value=songScope;}if(event.target.matches('[data-mode],[data-event]'))this.songPicker?.reset();if(event.target.matches('[data-event]'))setTask(this.dataset.task);else this.render();});this.q('suggest').addEventListener('click',()=>this.suggest());
   this.q('copy-bonus').addEventListener('click',()=>{if(this.rewardBP!=null){this.q('challenge-bonus').value=this.rewardBP/100;this.q('challenge-point-bonus').value=this.eventPointBP/100;this.render();}});
   this.q('save').addEventListener('click',()=>{if(this.current){this.saved={...this.current};this.render();}});
   const bonusPanel=this.querySelector('.event-quick-bonus');
-  const isTrial=()=>this.data.rules.tables.Event.find(row=>row._id===Number(this.q('event').value))?._eventType===2;
-  const initialTask=isTrial()?'challenge':['team','challenge','quick'].includes(linked.get('eventTask'))?linked.get('eventTask'):'team';
+  const initialTask=['team','challenge','quick'].includes(linked.get('eventTask'))?linked.get('eventTask'):'team';
   const songState=()=>({selectedSongId:this.draft.selectedSongId,selectedDifficulty:this.draft.selectedDifficulty,mode:this.q('mode').value,songScope:this.q('yield-songs').value});
   this.yieldPhases=createEventPhaseSelection(initialTask==='team'?songState():{selectedSongId:null,selectedDifficulty:null,mode:'ordinary',songScope:'all'});
   const selections=createEventTaskSelection(initialTask,songState());
-  const setTask=task=>{if(isTrial())task='challenge';const {mode,songScope,...selection}=selections.switchTo(task,songState());Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId??'';this.q('mode').value=mode;this.q('yield-songs').value=songScope;this.dataset.task=task;for(const b of this.querySelectorAll('[data-event-task]'))b.hidden=isTrial()&&b.dataset.eventTask!=='challenge';this.q('bonus-source').value=task==='quick'?'manual':'team';bonusPanel.open=task==='quick';for(const b of this.querySelectorAll('[data-event-task]'))b.setAttribute('aria-pressed',String(b.dataset.eventTask===task));this.render();this.taskWorkbench?.refresh();};
+  const setTask=requested=>{
+   const trial=this.isTrial(),task=trial&&requested==='quick'?'team':requested;
+   const {mode,songScope,...selection}=selections.switchTo(task,songState());
+   Object.assign(this.draft,selection);
+   this.q('song').value=selection.selectedSongId??'';
+   const field=this.q('mode');
+   field.querySelector('[value=trial]').hidden=!trial;
+   field.querySelector('[value=challenge]').hidden=trial;
+   field.value=mode;
+   if(task!=='challenge'&&field.selectedOptions[0]?.hidden)field.value=trial?'trial':'ordinary';
+   this.q('yield-songs').value=songScope;
+   this.dataset.task=task;
+   for(const b of this.querySelectorAll('[data-event-task]')){
+    b.hidden=trial&&b.dataset.eventTask==='quick';
+    b.setAttribute('aria-pressed',String(b.dataset.eventTask===task));
+   }
+   this.q('bonus-source').value=task==='quick'?'manual':'team';
+   bonusPanel.open=task==='quick';this.render();this.taskWorkbench?.refresh();
+  };
   for(const b of this.querySelectorAll('[data-event-task]'))b.addEventListener('click',()=>setTask(b.dataset.eventTask));
   this.shortcuts=setupQuickOptions(this);
   this.addEventListener('input',event=>{if(event.target.matches('[data-manual-bonus],[data-manual-point-bonus],[data-budget],[data-start-cp]'))this.render();});
   setTask(initialTask);
   this.teamWorkspaceCleanup=registerToolTeamContext(this,{
    data:this.data,rules:this.data.rules,label:'活动队伍',getDraft:()=>currentEventDraft(this),
-   getRestrictions:()=>this.q('mode').value==='challenge'?{
+   getRestrictions:()=>this.q('mode').value!=='ordinary'?{
     allowedTrackIds:eventScoreSongs(this.data.rules.tables,Number(this.q('event').value)).map(row=>`music-${row._liveMusicId}`)
    }:{},
    invalidate:()=>{this.challengeOptimizer?.invalidate();this.yieldOptimizer?.invalidate();},
@@ -65,6 +82,7 @@ class EventEfficiencyTool extends HTMLElement {
   else if(linked.has('apBasis'))this.q('team-status').textContent='已带入 AP 预测的队伍、歌曲和估计档位，可按实打调整。';
  }
  disconnectedCallback(){this.taskWorkbench?.destroy();this.teamWorkspaceCleanup?.();this.shortcuts?.destroy();this.challengeOptimizer?.destroy();this.yieldOptimizer?.destroy();}
+ isTrial(){return this.data.rules.tables.Event.find(row=>row._id===Number(this.q('event').value))?._eventType===2;}
  model(){return createEventEfficiency({tables:this.data.rules.tables,sourceReleaseId:this.data.rules.sourceReleaseId,eventId:Number(this.q('event').value)});}
  suggest(){this.yieldOptimizer?.run();}
  render(){
@@ -76,13 +94,13 @@ class EventEfficiencyTool extends HTMLElement {
   this.shortcuts?.sync();
   this.q('unit').textContent=mode==='challenge'?'徽章 / 挑战 pt':'徽章 / 火';
   this.q('rewards').replaceChildren();this.q('cycle').textContent='';this.q('comparison').textContent='';
-  this.q('boost-wrap').hidden=true;this.q('cost-wrap').hidden=mode!=='challenge';
-  this.q('budget-details').hidden=mode==='challenge';
+  this.q('boost-wrap').hidden=mode==='challenge';this.q('cost-wrap').hidden=mode!=='challenge';
+  this.q('budget-details').hidden=this.isTrial()||mode==='challenge';
   this.q('pool-hint').textContent=this.q('pool').value==='reference'?'全卡库按卡片满养成比较；账号、乐器和 TGW 使用页面设置，不代表实际持有。':this.q('pool').value==='owned'?'使用已保存卡库的实际等级、突破、觉醒与技能，比较队伍和歌曲。':'保留当前十张卡，比较队长、留影配对和歌曲；缺失养成沿用计算器默认值。';
-  this.q('mode-hint').textContent=mode==='challenge'?'挑战演出消耗挑战 pt，不耗火。下方仅展示本活动的挑战歌曲。':'普通演出获得徽章、活动 pt 和挑战 pt；后者还能用于挑战演出。';
+  this.q('mode-hint').textContent=this.isTrial()?'按每场耗火计算活动 pt 与徽章。':mode==='challenge'?'挑战演出消耗挑战 pt，不耗火。下方仅展示本活动的挑战歌曲。':'普通演出获得徽章、活动 pt 和挑战 pt；后者还能用于挑战演出。';
   this.q('rank-hint').textContent=mode==='challenge'?'填写活动内挑战的稳定评分；普通歌曲估分不包含挑战专属加成。':'填写稳定评分。可用下方分数计算辅助判断，最终以游戏内结算为准。';
   this.songPicker?.refresh();
-  const allowed=mode==='challenge'?eventScoreSongs(this.data.rules.tables,Number(this.q('event').value)).map(r=>`music-${r._liveMusicId}`):null;
+  const allowed=mode!=='ordinary'?eventScoreSongs(this.data.rules.tables,Number(this.q('event').value)).map(r=>`music-${r._liveMusicId}`):null;
   if(allowed&&!allowed.includes(this.q('song').value)){this.q('song').value='';this.draft.selectedSongId=null;this.draft.selectedDifficulty=null;this.songPicker?.sync();}
   this.q('selected-song').textContent=this.q('song').value?`${this.q('song').selectedOptions[0].textContent} · ${(this.draft.selectedDifficulty??'expert').toUpperCase()}`:'选择一首歌曲';
   this.q('save').disabled=true;this.q('copy-bonus').disabled=true;
@@ -91,7 +109,7 @@ class EventEfficiencyTool extends HTMLElement {
   this.q('summary-title').textContent='先准备活动队伍';this.q('summary-context').textContent='选择五组卡牌，或直接填写加成。';this.q('next-step').textContent='推荐候选后，确认卡片突破与稳定评分。';
   this.q('result-caption').textContent='完成队伍或填写加成后，即可查看收益。';
   try{
-   if(this.data.rules.tables.Event.find(row=>row._id===Number(this.q('event').value))?._eventType===2){this.q('bonus').textContent='试炼曲按本期歌曲属性和队伍能力加成估分。';return;}
+   if(this.isTrial()&&this.dataset.task==='challenge'){this.q('bonus').textContent='试炼曲按本期歌曲属性和队伍能力加成估分。';return;}
    const model=this.model();
    if(!manual)assertToolTeamCompatible(this.teamWorkspaceContext);
    const slots=this.draft.slots.map(slot=>({memberId:id(slot.memberCardId),supportId:id(slot.supportCardId),memberRank:this.draft.modifiers.growth?.[slot.memberCardId]?.rank??1,supportRank:this.draft.modifiers.growth?.[slot.supportCardId]?.rank??1}));
@@ -99,10 +117,10 @@ class EventEfficiencyTool extends HTMLElement {
    let teamBonuses;try{teamBonuses=model.teamBonus(slots);this.canEstimateTeam=true;}catch(error){if(!manual)throw error;}
    const bonuses=manual?{rewardBP:percent(this.q('manual-bonus')),eventPointBP:percent(this.q('manual-point-bonus'))}:teamBonuses;
    const bp=bonuses.rewardBP,pointBP=bonuses.eventPointBP;this.rewardBP=bp;this.eventPointBP=pointBP;
-   this.q('bonus').textContent=`道具加成 +${fmt(bp/100)}% · 活动 pt 加成 +${fmt(pointBP/100)}%。两者分别计算，挑战 pt 不受这两项加成影响。`;
+   this.q('bonus').textContent=`道具加成 +${fmt(bp/100)}% · 活动 pt 加成 +${fmt(pointBP/100)}%。两者分别计算。${this.isTrial()?'':'挑战 pt 不受这两项加成影响。'}`;
    this.draft.selectedSongId=this.q('song').value;this.draft.selectedDifficulty??='expert';
    this.q('score-link').href=toolRoute('/tools/song-calculator/',location.pathname)+serializeTeamDraftSearch(this.draft);
-   this.q('score-link').hidden=!this.canEstimateTeam||mode==='challenge'||!this.draft.selectedSongId;
+   this.q('score-link').hidden=!this.canEstimateTeam||mode!=='ordinary'||!this.draft.selectedSongId;
    if(mode==='gekisou')this.q('score-link').href+='&scoreMode=gekisou';
    const opts={mode,rewardBP:bp,eventPointBP:pointBP,liveBoost:mode==='challenge'?0:Number(this.q('boost').value),challengeCost:Number(this.q('cost').value)};
    for(let scoreRank=2;scoreRank<=7;scoreRank++){
@@ -118,6 +136,7 @@ class EventEfficiencyTool extends HTMLElement {
    this.q('next-step').textContent=this.dataset.task==='quick'?'调整加成、评分或耗火，结果会立即更新。也可记住方案再比较。':!this.q('song').value?'下一步：选择歌曲与难度，确认能否稳定达到这个评分。':mode==='challenge'?'确认活动内评分后，可记住方案，换一支队伍比较。':'可记住当前方案，再换卡或改变稳定评分，查看同耗火收益差异。';
    this.q('result-caption').textContent=`高亮行是当前 ${ranks[current.scoreRank-2]} 评分，每次${mode==='challenge'?'消耗 '+current.challengeCost+' 挑战 pt':'消耗 '+current.liveBoost+' 火'}，道具加成 +${fmt(bp/100)}%、活动 pt 加成 +${fmt(pointBP/100)}%。`;
    if(this.saved){const s=this.saved,r=this.current;this.q('comparison').textContent=s.eventId!==r.eventId||s.mode!==r.mode||s.liveBoost!==r.liveBoost||s.challengeCost!==r.challengeCost?'已保存方案与当前活动、模式或消耗不同，请使用相同条件比较。':`已保存：${s.title} · ${ranks[s.scoreRank-2]} · 道具 +${fmt(s.rewardBP/100)}% / 活动 pt +${fmt(s.eventPointBP/100)}% · ${fmt(s.badges)} 徽章。当前每次${r.badges>=s.badges?'多':'少'} ${fmt(Math.abs(r.badges-s.badges))} 徽章，活动 pt ${r.eventPoints>=s.eventPoints?'多':'少'} ${fmt(Math.abs(r.eventPoints-s.eventPoints))}。`;}
+   if(this.isTrial())return;
    if(mode==='challenge'){this.q('cycle').textContent='切换普通或激奏演出，计算刷取与后续挑战的完整预算。';return;}
    try{const budget=Number(this.q('budget').value),start=Number(this.q('start-cp').value),boost=opts.liveBoost;
    if(!Number.isInteger(budget)||budget<1||budget>10000||!Number.isInteger(start)||start<0||start>1000000)throw Error('请使用范围内的整数预算。');

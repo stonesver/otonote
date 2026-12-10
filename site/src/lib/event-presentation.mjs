@@ -223,7 +223,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  }
 
  function refresh(){
-  const task=host.dataset.task,isQuick=task==='quick',isRush=task==='challenge',ordinary=q('[data-mode]').value==='ordinary';
+  const task=host.dataset.task,isQuick=task==='quick',isRush=task==='challenge',ordinary=q('[data-mode]').value!=='challenge',trial=host.isTrial();
   if(task!==lastTask){collapsed=false;lastTask=task;}
   const feedback=q(`[data-calculation-progress="${isRush?'challenge':'yield'}"]`);
   const running=q(isRush?'[data-challenge-optimizer]':'[data-yield-optimizer]').getAttribute('aria-busy')==='true';
@@ -246,8 +246,8 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
 
   team.hidden=isQuick||isRush;quick.hidden=!isQuick;rush.hidden=!isRush;
   field('[data-yield-budget]').hidden=!ordinary;
-  field('[data-yield-stages]').hidden=isQuick||isRush||!ordinary;
-  field('[data-yield-starting]').hidden=isQuick||isRush||!ordinary;
+  field('[data-yield-stages]').hidden=trial||isQuick||isRush||!ordinary;
+  field('[data-yield-starting]').hidden=trial||isQuick||isRush||!ordinary;
   field('[data-yield-basis]').hidden=isQuick||isRush;
   teamExtra.hidden=isQuick||isRush;
   rushExtras.hidden=!isRush;
@@ -256,8 +256,8 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   columns.dataset.singleCol=String(singleCol);
   filters.hidden=isQuick||isRush||!ordinary||q('[data-yield-songs]').value==='selected';
   field('[data-yield-level]').hidden=!ordinary||q('[data-yield-songs]').value==='selected';
-  const songFilters=q('[data-yield-song-filters]');if(songFilters)songFilters.hidden=!ordinary||q('[data-yield-songs]').value==='selected';
-  const showCont=!isQuick&&!isRush&&ordinary&&q('[data-yield-stages]').value==='cycle';
+  const songFilters=q('[data-yield-song-filters]');if(songFilters)songFilters.hidden=q('[data-mode]').value!=='ordinary'||q('[data-yield-songs]').value==='selected';
+  const showCont=!trial&&!isQuick&&!isRush&&ordinary&&q('[data-yield-stages]').value==='cycle';
   continuation.hidden=!showCont;continuationFold.hidden=!showCont;
 
   const bandCount=multiCount('[data-yield-member-band]')+multiCount('[data-yield-support-band]');
@@ -278,7 +278,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   cancelWrap.hidden=!running||isRush;rushCancelWrap.hidden=!running||!isRush;
   dock.hidden=isQuick;actions.hidden=isQuick;
   set(dockTitle,isRush?'活动曲冲榜':ordinary?`${q('[data-yield-budget]').value} 火 · ${selectedOptionText(q('[data-yield-goal]'))}`:'挑战收益');
-  set(dockNote,running?'计算中，可随时停止':isRush?selectedOptionText(q('[data-challenge-opt-scope]')):`${selectedOptionText(q('[data-pool]'))} · ${ordinary?selectedOptionText(q('[data-yield-stages]')):'当前挑战'}`);
+  set(dockNote,running?'计算中，可随时停止':isRush?selectedOptionText(q('[data-challenge-opt-scope]')):`${selectedOptionText(q('[data-pool]'))} · ${trial?'按火计算':ordinary?selectedOptionText(q('[data-yield-stages]')):'当前挑战'}`);
 
   q('.task-event-toolbar').hidden=true;q('.task-challenge-toolbar').hidden=true;instant.hidden=true;tags.hidden=true;
   empty.hidden=true;

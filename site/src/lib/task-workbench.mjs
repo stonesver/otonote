@@ -125,6 +125,7 @@ export function setupTaskWorkbench(host,kind) {
       if(!field.isConnected){conditionFields.delete(field);continue;}
       if(kind==='event'){
         const task=host.dataset.task;
+        if(host.isTrial?.()&&field.matches('[data-yield-starting],[data-yield-stages],[data-cost],[data-yield-challenge-scope],[data-yield-challenge-basis],[data-yield-challenge-difficulty],[data-yield-challenge-level]'))continue;
         const active=task==='quick'?'[data-event],[data-mode],[data-boost],[data-cost],[data-manual-bonus],[data-manual-point-bonus],[data-rank]':task==='challenge'?'[data-event],[data-cost],[data-challenge-opt-scope],[data-challenge-opt-objective],[data-challenge-opt-rewards],[data-challenge-opt-reward-growth]':'[data-event],[data-mode],[data-boost],[data-cost],[data-pool],[data-yield-goal],[data-yield-stages],[data-yield-budget],[data-yield-starting],[data-yield-basis],[data-yield-songs],[data-yield-difficulty],[data-yield-level],[data-yield-band],[data-yield-attribute],[data-yield-challenge-scope],[data-yield-challenge-basis],[data-yield-challenge-difficulty],[data-yield-challenge-level],[data-yield-rewards],[data-yield-reward-growth]';
         if(!field.matches(active))continue;
         if(field.matches('[data-yield-reward-growth]')&&!q('[data-yield-rewards]').checked||field.matches('[data-challenge-opt-reward-growth]')&&(!q('[data-challenge-opt-rewards]').checked||q('[data-challenge-opt-scope]').value==='reference'))continue;
@@ -158,11 +159,11 @@ export function setupTaskWorkbench(host,kind) {
       const selected=s=>selectedOptionText(q(s));
       const mode=q('[data-mode]').value;
       const summaries={
-        '活动':`${mode==='challenge'?'挑战':'普通'} · ${mode==='challenge'?q('[data-cost]').value+' pt':q('[data-boost]').value+' 火'}`,
+        '活动':`${mode==='challenge'?'挑战':mode==='trial'?'试炼':'普通'} · ${mode==='challenge'?q('[data-cost]').value+' pt':q('[data-boost]').value+' 火'}`,
         '加成与评分':`道具 +${q('[data-manual-bonus]').value}% · pt +${q('[data-manual-point-bonus]').value}%`,
         '队伍':host.dataset.task==='challenge'?selected('[data-challenge-opt-scope]'):selected('[data-pool]'),
         '计算目标':host.dataset.task==='challenge'?selected('[data-challenge-opt-objective]'):selected('[data-yield-goal]'),
-        '预算':`${q('[data-yield-budget]').value} 火 · CP ${q('[data-yield-starting]').value}`,
+        '预算':`${q('[data-yield-budget]').value} 火${host.isTrial?.()?'':' · CP '+q('[data-yield-starting]').value}`,
         '选曲条件':q('[data-yield-songs]').value==='selected'?`指定谱面 · ${(draft.selectedDifficulty??'expert').toUpperCase()}`:`自动选曲 · ${selected('[data-yield-difficulty]')}`,
         '账号加成':Object.keys(mods.bandItems??{}).length||Object.keys(mods.characterRanks??{}).length||(mods.tgwCardRank??1)>1?'账号加成':'账号默认',
       };

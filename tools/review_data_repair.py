@@ -123,7 +123,12 @@ def repair_trial(current, candidate, catalog, public_events, event_id, songs):
         by_id.update((row['_id'], row) for row in rows)
         tables[name] = list(by_id.values())
 
-    merge('Event', (r for r in incoming['Event'] if r['_id'] == event_id))
+    event = next(r for r in incoming['Event'] if r['_id'] == event_id)
+    merge('Event', [event])
+    merge('LiveEventPoint', (r for r in incoming['LiveEventPoint'] if r['_group'] == event['_liveEventPointGroup']))
+    merge('LiveEventReward', (r for r in incoming['LiveEventReward']
+                              if r['_eventGroup'] == event['_liveEventRewardGroup']
+                              and r['_resourceType'] == 1 and r['_resourceId'] == event['_eventItemId']))
     for name in ('TryMusic', 'EventEffect'):
         tables[name] = [r for r in tables.get(name, []) if r['_eventId'] != event_id]
     merge('TryMusic', songs)
@@ -132,7 +137,10 @@ def repair_trial(current, candidate, catalog, public_events, event_id, songs):
     merge('EventEffect', (r for r in incoming['EventEffect'] if r['_eventId'] == event_id
                           and (not r.get('_memberCardId') or r['_memberCardId'] in member_ids)
                           and (not r.get('_supportCardId') or r['_supportCardId'] in support_ids)))
-    merge('LiveMusic', (r for r in incoming['LiveMusic'] if r['_id'] in track_ids))
+    music = [r for r in incoming['LiveMusic'] if r['_id'] in track_ids]
+    merge('LiveMusic', music)
+    rank_groups = {r['_liveScoreRankGroup'] for r in music}
+    merge('LiveScoreRank', (r for r in incoming['LiveScoreRank'] if r['_group'] in rank_groups))
     merge('LiveMusicScore', (r for r in incoming['LiveMusicScore'] if r['_id'] in charts))
     return current
 

@@ -46,8 +46,8 @@ def blob_key(sha):
     return "content/blobs/" + sha
 
 
-def _json(raw):
-    if not isinstance(raw, bytes) or len(raw) > MAX_INDEX:
+def _json(raw, *, limit=MAX_INDEX):
+    if not isinstance(raw, bytes) or len(raw) > limit:
         raise ValueError("invalid shared media index size")
     def pairs(values):
         result = {}
@@ -160,7 +160,7 @@ def first_seen_key(region):
 
 
 def _first_seen(raw, region):
-    value = _json(raw)
+    value = _json(raw, limit=SMALL_LIMIT)
     entries = value.get("bySha256")
     if (value.get("schemaVersion") != 1 or value.get("region") != region
             or type(value.get("updatedAt")) is not int or value["updatedAt"] <= 0

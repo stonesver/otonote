@@ -117,6 +117,15 @@ class SharedMediaTests(unittest.TestCase):
         self.upload()
         self.assertEqual(self.bucket.objects[shard], stored)
 
+    def test_first_seen_round_trips_a_ledger_larger_than_a_shared_index(self):
+        now = 1_800_000_000
+        expected = {f'{i:064x}': now for i in range(60_000)}
+        shared.merge_first_seen(self.bucket, 'global', expected, now)
+        raw, _ = self.bucket.get(shared.first_seen_key('global'))
+        self.assertGreater(len(raw), shared.MAX_INDEX)
+        self.assertLessEqual(len(raw), shared.SMALL_LIMIT)
+        self.assertEqual(shared.load_first_seen(self.bucket, 'global'), expected)
+
     def test_first_seen_does_not_replace_the_ledger_with_an_unreadable_object(self):
         now = 1_800_000_000
         shared.merge_first_seen(self.bucket, 'global', [sha(b'first')], now)

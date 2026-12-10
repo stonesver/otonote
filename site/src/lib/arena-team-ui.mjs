@@ -1,4 +1,4 @@
-import bandIcons from './arena-band-icons.json';
+import { bandIconUrl } from './arena-band-icons.mjs';
 import { createPersonalGrowthStore } from './personal-growth-store.mjs';
 import { createTeamWorkspaceStore } from './team-workspace-store.mjs';
 import { buildArenaTeamSkills, arenaMissionNames } from './arena-team-skills.mjs';
@@ -94,10 +94,11 @@ class ArenaTeamWorkbench extends HTMLElement {
       this.invalidate(); this.renderSongs();
     } });
     this.append(this.songPicker.element);
-    const iconRoot = `/content/releases/${bandIcons.releaseId}/public/`;
     for (const option of this.q('form').elements.bandId.options) {
+      const icon = bandIconUrl(option.value);
+      if (!icon) continue;
       if (option.dataset.icon && !option.dataset.fallbackIcon) option.dataset.fallbackIcon = option.dataset.icon;
-      option.dataset.icon = `${iconRoot}images/filter-bands/band-${option.value}.png`;
+      option.dataset.icon = icon;
       option.dataset.round = 'true';
     }
     this.stageOptions = setupQuickOptions(this.q('stage'));

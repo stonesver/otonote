@@ -75,11 +75,25 @@ Global 规则故障可用 `retry-content-publication.yml` 定向修复。选择 
 
 已撤回歌曲的封面贴纸可在恢复工作流以 `withdraw-cover` 单独撤回。沿用该歌曲的审核版本和单项选项编号。工作流核对曲封与贴纸的游戏素材来源，唯一匹配后移除图鉴记录、原图、缩略图和对应奖励。仅含该奖励的任务阶段一并隐藏，多奖励阶段保留其余奖励。贴纸暂缓会跨候选保留。确认贴纸也已正式公开后，可对同一歌曲执行 `allow-cover` 解除暂缓，再审核并发布“整版其他变更”以恢复资料。
 
-审核状态在私有的 `content/reviews/<region>/current.json`。内容网关按 `content/access/<releaseId>.json` 和分服撤回记录检查每次访问。工作台只向固定工作流传审核版本与选项编号；候选名称和对照数据留在私有工作台。工作流返回 published 表示内容指针已切换，网页交付另行核对。
+审核状态在私有的 `content/reviews/<region>/current.json`。内容网关按 `content/access/<releaseId>.json` 和分服撤回记录检查每次内容快照访问。工作台只向固定工作流传审核版本与选项编号；候选名称和对照数据留在私有工作台。工作流返回 published 表示内容指针已切换，网页交付另行核对。
 
-网关在每次权限检查通过后，使用 Cache API 缓存已解析的不可变文件正文；缓存键按实际对象区分，旧谱面链接切换到干净快照时不会复用旧正文。公开响应使用 `private, no-cache, must-revalidate`，浏览器可保存文件但再次使用前必须校验；匹配 ETag 时返回 304。CDN 不在权限检查前缓存公开响应。指针、拒绝和异常响应保持 `no-store`，Range 只复用完整文件缓存，不缓存部分正文。`X-Content-Cache` 表示权限检查后的正文缓存命中情况。
+网关在权限检查通过后，使用 Cache API 缓存已解析的不可变文件正文；缓存键按实际对象区分，旧谱面链接切换到干净快照时不会复用旧正文。已审核快照的响应使用 `private, no-cache, must-revalidate`，浏览器可保存文件但再次使用前必须校验；匹配 ETag 时返回 304。CDN 不在权限检查前缓存这类快照响应。指针、拒绝和异常响应保持 `no-store`，Range 只复用完整文件缓存，不缓存部分正文。`X-Content-Cache` 表示权限检查后的正文缓存命中情况。
 
 内容网关的请求日志默认采样 10%。正文缓存降低 R2 正文读取和传输，但请求仍执行权限检查，也仍会调用 Worker；日志用量由采样单独控制，不能通过绕开撤回检查来降低调用数。
+
+### 独立静态素材
+
+乐队徽记使用 `/content/static/<releaseId>/public/...`。网关通过独立许可
+`content/access/static/<releaseId>.json` 校验同版本清单的 SHA-256，仅交付清单中的公开文件。
+这条路由独立于分服审核与撤回记录。成功响应（含 304）使用
+`Cache-Control: public, max-age=31536000, immutable`。徽记字节变化时使用新版本。
+
+首次切换前将 `STATIC_SITE_ENABLED` 设为 `false`，暂停自动交付并保留当前静态站版本。
+先部署支持 `/content/static/` 的内容网关。待新版发布脚本随批准的版本进入默认分支后，
+手动运行 `publish-arena-band-icons.yml`，提供五张已审核 PNG。目标静态版本已备齐时可省略图片输入，
+工作流会复核库存、摘要、公开 URL 和缓存头。五张图均通过公开检查后，再交付引用新路径的静态站并恢复自动交付。
+
+### 审核启用
 
 生产、恢复审核和榜单重算共用分服串行组，使用 GitHub 的 [`queue: max`](https://github.blog/changelog/2026-05-07-github-actions-concurrency-groups-now-allow-larger-queues/) 保留排队操作，避免新任务替换掉等待中的人工决定。已获 GitHub 受理的同版本定时请求不会在管理进程中重复提交；到期执行时保留已确认的时间和审核版本，验证中的批次不会被下一轮采样误认为新决定。受理未知才延后重试。人工决定需等工作流实际更新审核状态才生效。
 

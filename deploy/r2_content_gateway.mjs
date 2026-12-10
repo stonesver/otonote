@@ -1,5 +1,6 @@
 /** Serve only public content keys from a private R2 bucket on /content/*. */
 const release = /^\/content\/releases\/([a-f0-9]{24})\/([A-Za-z0-9_./()\-]+)$/;
+const staticAsset = /^\/content\/static\/([a-f0-9]{24})\/([A-Za-z0-9_./()\-]+)$/;
 const pointer = new Map([
   ['/content/current.json', 'content/current.json'],
   ['/content/global/current.json', 'content/current.json'],
@@ -8,17 +9,20 @@ const pointer = new Map([
 
 export function contentKey(pathname) {
   if (pointer.has(pathname)) return {key: pointer.get(pathname), mutable: true};
-  const match = release.exec(pathname);
+  const staticMatch = staticAsset.exec(pathname);
+  const match = staticMatch ?? release.exec(pathname);
   if (!match) return null;
   const parts = match[2].split('/');
   if (parts.some(part => !part || part === '.' || part === '..' || part.startsWith('.'))
-      || !['manifest.json', 'en', 'zh-CN', 'public', 'recognition'].includes(parts[0])
-      || (parts[0] === 'manifest.json' && parts.length !== 1)
       || /\.(?:apk|secret|credentials)$/i.test(pathname)) return null;
+  if (staticMatch ? parts[0] !== 'public' || parts.length < 2
+    : !['manifest.json', 'en', 'zh-CN', 'public', 'recognition'].includes(parts[0])
+      || (parts[0] === 'manifest.json' && parts.length !== 1)) return null;
   return {key: pathname.slice(1), mutable: false};
 }
 
 const SHA256 = /^[a-f0-9]{64}$/;
+const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 const MAX_CONTROL_BYTES = 4 * 1024 * 1024;
 const MAX_CACHE_BYTES = 8 * 1024 * 1024;
 const bucketCaches = new WeakMap();
@@ -102,6 +106,30 @@ function record(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+async function staticManifest(bucket, id) {
+  const key = `content/static/${id}/manifest.json`;
+  const cache = cacheFor(bucket);
+  const stored = cache.entries.get(key);
+  if (stored) return stored.value;
+
+  const accessBytes = await control(bucket, `content/access/static/${id}.json`);
+  if (accessBytes === null) return null;
+  const decode = new TextDecoder('utf-8', {fatal: true});
+  const access = JSON.parse(decode.decode(accessBytes));
+  if (!record(access) || access.schemaVersion !== 1 || access.kind !== 'static-asset' || access.releaseId !== id
+      || typeof access.manifestSha256 !== 'string' || !SHA256.test(access.manifestSha256))
+    throw Error('Invalid static asset permission');
+
+  const bytes = await control(bucket, key);
+  if (bytes === null || await hash(bytes) !== access.manifestSha256)
+    throw Error('Missing or invalid static asset manifest');
+  const manifest = JSON.parse(decode.decode(bytes));
+  if (!record(manifest) || manifest.schemaVersion !== 1 || !record(manifest.files))
+    throw Error('Invalid static asset manifest');
+  // A published static permission and its authenticated manifest are immutable.
+  return remember(cache, key, manifest, accessBytes.byteLength + bytes.byteLength);
+}
+
 function sharedPath(path) {
   return path.startsWith('public/');
 }
@@ -182,7 +210,13 @@ export default {
     let shared = null;
     let reviewedChartKey;
     const match = release.exec(url.pathname);
+    const staticMatch = staticAsset.exec(url.pathname);
     try {
+      if (staticMatch) {
+        const manifest = await staticManifest(env.CONTENT, staticMatch[1]);
+        if (!manifest || !Object.hasOwn(manifest.files, staticMatch[2]))
+          return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
+      }
       if (match && env.PUBLICATION_REVIEW !== 'disabled') {
         const bytes = await control(env.CONTENT, `content/access/${match[1]}.json`);
         if (bytes === null) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
@@ -214,7 +248,7 @@ export default {
     }
     if (shared?.missing) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
     const objectKey = shared?.key ?? reviewedChartKey ?? allowed.key;
-    // This cache is consulted only AFTER the fresh permission/withdrawal check.
+    // Consult the body cache after the applicable permission check.
     // Key by resolved immutable object, so an old chart URL cannot reuse the
     // body from a different clean snapshot. Internal keys are not public routes.
     const cache = !allowed.mutable && ctx && globalThis.caches?.default;
@@ -226,13 +260,15 @@ export default {
         cacheHeaders.set(name, request.headers.get(name));
     }
     const cacheRequest = new Request(cacheURL, {headers: cacheHeaders});
+    const reviewed = !staticMatch && env.PUBLICATION_REVIEW !== 'disabled';
     const browserCache = allowed.mutable ? 'no-store'
-      : env.PUBLICATION_REVIEW === 'disabled' ? 'public, max-age=31536000, immutable'
+      : !reviewed ? IMMUTABLE_CACHE
       : 'private, no-cache, must-revalidate';
     const deliver = async (response, cacheStatus) => {
       const headers = new Headers(response.headers);
       headers.set('Cache-Control', browserCache);
-      if (env.PUBLICATION_REVIEW !== 'disabled') headers.set('CDN-Cache-Control', 'no-store');
+      if (staticMatch) headers.delete('CDN-Cache-Control');
+      else if (reviewed) headers.set('CDN-Cache-Control', 'no-store');
       if (cacheStatus) headers.set('X-Content-Cache', cacheStatus);
       if (request.method === 'HEAD') {
         await response.body?.cancel();
@@ -257,7 +293,7 @@ export default {
     object.writeHttpMetadata(headers);
     if (shared) headers.set('Content-Type', shared.contentType);
     headers.set('ETag', object.httpEtag);
-    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    headers.set('Cache-Control', IMMUTABLE_CACHE);
     headers.set('X-Content-Type-Options', 'nosniff');
     headers.set('Accept-Ranges', 'bytes');
     // R2 may report the full returned span even for an ordinary GET. Only a

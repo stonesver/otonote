@@ -49,10 +49,16 @@ class ArenaBandIconTests(unittest.TestCase):
         payload, inventory = self.fixture()
         bucket = Bucket()
         self.assertEqual(publish(bucket, payload, inventory)['verifiedObjects'], 6)
-        access = 'content/access/' + inventory['releaseId'] + '.json'
-        self.assertEqual(json.loads(bucket.objects[access])['manifestSha256'],
-                         hashlib.sha256(bucket.get('content/releases/' + inventory['releaseId'] + '/manifest.json')[0]).hexdigest())
-        self.assertEqual(len(bucket.objects), 7)
+        identifier = inventory['releaseId']
+        access = f'content/access/static/{identifier}.json'
+        prefix = f'content/static/{identifier}/'
+        manifest = bucket.objects[prefix + 'manifest.json']
+        self.assertEqual(json.loads(bucket.objects[access]), {
+            'schemaVersion': 1, 'kind': 'static-asset', 'releaseId': identifier,
+            'manifestSha256': hashlib.sha256(manifest).hexdigest(),
+        })
+        expected_paths = {prefix + key for key in payload} | {access, prefix + 'manifest.json'}
+        self.assertEqual(set(bucket.objects), expected_paths)
         before = dict(bucket.objects)
         publish(bucket, None, inventory)
         self.assertEqual(bucket.objects, before)
@@ -65,28 +71,39 @@ class ArenaBandIconTests(unittest.TestCase):
         bucket = Bucket()
         publish(bucket, payload, inventory)
         identifier = inventory['releaseId']
-        access = f'content/access/{identifier}.json'
+        access = f'content/access/static/{identifier}.json'
         del bucket.objects[access]
-        bucket.objects[f'content/releases/{identifier}/public/other.png'] = b'other'
+        bucket.objects[f'content/static/{identifier}/public/other.png'] = b'other'
         with self.assertRaises(ValueError):
             publish(bucket, None, inventory)
         self.assertNotIn(access, bucket.objects)
 
-    def test_public_verification_reads_every_png_and_rejects_wrong_bytes(self):
+    def test_public_verification_requires_expected_bytes_and_immutable_caching(self):
         payload, inventory = self.fixture()
+        response_headers = {'Cache-Control': 'public, max-age=31536000, immutable'}
+
         def serve(request, timeout):
             self.assertEqual(request.get_header('User-agent'), 'OurNotes-Release-Verification/1.0')
             url = request.full_url
-            name = url.split(inventory['releaseId'] + '/')[1]
+            prefix = f"https://example.invalid/content/static/{inventory['releaseId']}/"
+            self.assertTrue(url.startswith(prefix))
+            name = url.removeprefix(prefix)
             response = BytesIO(base64.b64decode(payload[name]))
             response.status = 200
             response.geturl = lambda: url
             response.headers = Message()
             response.headers['Content-Type'] = 'image/png'
+            for header, value in response_headers.items():
+                response.headers[header] = value
             return response
         with patch('tools.publish_arena_band_icons.urlopen', side_effect=serve) as request:
             self.assertEqual(verify_public('https://example.invalid', inventory), 5)
             self.assertEqual(request.call_count, 5)
+            for cache_headers in [{}, {'Cache-Control': 'public, max-age=31536000'},
+                                  {**response_headers, 'CDN-Cache-Control': 'public, no-store'}]:
+                with self.subTest(cache_headers=cache_headers):
+                    with patch.dict(response_headers, cache_headers, clear=True), self.assertRaises(ValueError):
+                        verify_public('https://example.invalid', inventory)
             payload[next(iter(payload))] = base64.b64encode(b'wrong')
             with self.assertRaises(ValueError):
                 verify_public('https://example.invalid', inventory)

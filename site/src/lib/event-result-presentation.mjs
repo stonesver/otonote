@@ -112,16 +112,16 @@ export function eventYieldBreakdown(row){
  for(const label of ['阶段','次数','道具','活动 pt'])heading.append(el('th',label));head.append(heading);table.append(head);
  const body=el('tbody'),line=(label,plays,badges,points)=>{const tr=el('tr');tr.append(el('th',label),el('td',plays),el('td',fmt(badges)),el('td',fmt(points)));body.append(tr);};
  line('单次',1,row.reward.badges,row.reward.eventPoints);
- if(row.reward.mode==='ordinary'){
-   line('普通',row.normalPlays,row.normalPlays*row.reward.badges,row.normalPlays*row.reward.eventPoints);
+ if(row.reward.mode!=='challenge'){
+   line(row.reward.mode==='trial'?'试炼':'普通',row.normalPlays,row.normalPlays*row.reward.badges,row.normalPlays*row.reward.eventPoints);
    if(row.continuation)line('挑战',row.continuation.plays,row.continuation.badges,row.continuation.eventPoints);
    line('合计',row.normalPlays+(row.continuation?.plays??0),row.total.badges,row.total.eventPoints);
  }
  table.append(body);bodyWrap.append(table);
- const ordinary=row.reward.mode==='ordinary',cost=ordinary?row.spentFire:row.reward.challengeCost;
+ const ordinary=row.reward.mode!=='challenge',cost=ordinary?row.spentFire:row.reward.challengeCost;
  const entries=ordinary?[
-   ['单次挑战 pt',fmt(row.reward.challengePoints)],['新获挑战 pt',fmt(row.earnedCP)],['已有挑战 pt',fmt(row.startingCP??0)],
-   ['剩余挑战 pt',fmt(row.continuation?.remainingCP??(row.earnedCP+(row.startingCP??0)))],['剩余火',fmt(row.remainingFire)],
+   ...(row.reward.trialEvent?[]:[['单次挑战 pt',fmt(row.reward.challengePoints)],['新获挑战 pt',fmt(row.earnedCP)],['已有挑战 pt',fmt(row.startingCP??0)],
+   ['剩余挑战 pt',fmt(row.continuation?.remainingCP??(row.earnedCP+(row.startingCP??0)))]]),['剩余火',fmt(row.remainingFire)],
    [row.startingCP?'预算比值 · 道具 / 火':'道具 / 火',fmt(cost>0?row.total.badges/cost:null)],
    [row.startingCP?'预算比值 · pt / 火':'活动 pt / 火',fmt(cost>0?row.total.eventPoints/cost:null)]
  ]:[

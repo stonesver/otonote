@@ -67,13 +67,13 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
    }});
  const stop=(publish=false)=>{worker?.terminate();worker=null;updates.stop({flushResult:publish});if(publish&&result)render();q('cancel').hidden=true;tool.q('suggest').disabled=false;q('run').disabled=false;root.setAttribute('aria-busy','false');};
  function context(){const rewards=q('rewards')?.checked&&tool.q('pool').value!=='reference';return {eventId:Number(tool.q('event').value),mode:tool.q('mode').value,scope:tool.q('pool').value,constraints:readCardBandConstraints(q('member-band'),q('support-band')),draft:currentEventDraft(tool),
-   liveBoost:Number(tool.q('boost').value),challengeCost:Number(tool.q('cost').value),budget:Number(q('budget').value),startingCP:Number(q('starting').value),
-   rewardCards:rewards?tool.data.eventRewardCards?.[Number(tool.q('event').value)]??[]:[],rewardGrowth:q('reward-growth')?.value??'level',searchDepth:'full',goal:q('goal').value,basis:q('basis').value,includeChallenge:q('stages').value==='cycle',songs:q('songs').value,band:selectedControlValues(q('band')),attribute:selectedControlValues(q('attribute')),difficulty:selectedDifficulties(q('difficulty')),maxLevel:Number(q('level').value),challengeScope:q('challenge-scope').value,challengeBandScope:q('challenge-band-scope')?.checked?'same':'all',challengeBasis:q('challenge-basis').value,challengeDifficulty:selectedDifficulties(q('challenge-difficulty')),challengeMaxLevel:Number(q('challenge-level').value)};}
+   liveBoost:Number(tool.q('boost').value),challengeCost:Number(tool.q('cost').value),budget:Number(q('budget').value),startingCP:tool.isTrial?.()?0:Number(q('starting').value),
+   rewardCards:rewards?tool.data.eventRewardCards?.[Number(tool.q('event').value)]??[]:[],rewardGrowth:q('reward-growth')?.value??'level',searchDepth:'full',goal:q('goal').value,basis:q('basis').value,includeChallenge:!tool.isTrial?.()&&q('stages').value==='cycle',songs:q('songs').value,band:selectedControlValues(q('band')),attribute:selectedControlValues(q('attribute')),difficulty:selectedDifficulties(q('difficulty')),maxLevel:Number(q('level').value),challengeScope:q('challenge-scope').value,challengeBandScope:q('challenge-band-scope')?.checked?'same':'all',challengeBasis:q('challenge-basis').value,challengeDifficulty:selectedDifficulties(q('challenge-difficulty')),challengeMaxLevel:Number(q('challenge-level').value)};}
  function filters(c,challenge=false){
    const allowed=eventScoreSongs(tool.data.rules.tables,c.eventId).map(r=>`music-${r._liveMusicId}`);
    if(challenge)return {allowedTrackIds:allowed,difficulty:c.challengeDifficulty,maxLevel:c.challengeMaxLevel};
    const selected=c.songs==='selected',normal=c.mode==='ordinary'&&!selected;
-   return {allowedTrackIds:c.mode==='challenge'?allowed:null,difficulty:selected?'all':c.difficulty,maxLevel:selected?40:c.maxLevel,band:normal?c.band:'',attribute:normal?c.attribute:''};
+   return {allowedTrackIds:c.mode!=='ordinary'?allowed:null,difficulty:selected?'all':c.difficulty,maxLevel:selected?40:c.maxLevel,band:normal?c.band:'',attribute:normal?c.attribute:''};
  }
  function sync(){
    if(tool.q('mode').value==='challenge'&&q('goal').value==='grade')q('goal').value='badges';
@@ -88,8 +88,8 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
    q('normal-settings').hidden=c.mode==='challenge';q('stages').disabled=c.mode==='challenge';
    q('song-filters').hidden=c.mode!=='ordinary'||c.songs==='selected';
    q('goal').querySelector('[value="grade"]').disabled=c.mode==='challenge';
-   q('goal-help').textContent=c.goal==='both'?'比较档位、加成与后续挑战的实际收益，分别给出道具优先和活动 pt 优先方案；不限定稀有度，两种点数不直接相加。':c.goal==='eventPoints'?'先比较活动 pt 总收益，相同再比较道具。若包含后续挑战，挑战队伍与次数也按活动 pt 优化。':c.goal==='grade'?'先比较普通演出的估计档位，相同再比较道具总收益；不一定能获得最多活动 pt。':'先比较道具总收益，相同再比较活动 pt。道具最多的方案不一定活动 pt 最多。';
-   q('hint').textContent=c.mode==='challenge'?'比较本期挑战歌曲的直接收益；消耗沿用上方设置，挑战 pt 不参与收益排序。':'按整份耗火预算比较，自动估算队伍在歌曲中的档位。完整循环允许普通和挑战使用不同队伍；已有挑战 pt 单列，不冒充本次刷取所得。';
+   q('goal-help').textContent=tool.isTrial?.()?EVENT_YIELD_GOAL_LABELS[c.goal]??'分别推荐徽章和活动 pt 收益最高的队伍。':c.goal==='both'?'比较档位、加成与后续挑战的实际收益，分别给出道具优先和活动 pt 优先方案；不限定稀有度，两种点数不直接相加。':c.goal==='eventPoints'?'先比较活动 pt 总收益，相同再比较道具。若包含后续挑战，挑战队伍与次数也按活动 pt 优化。':c.goal==='grade'?'先比较普通演出的估计档位，相同再比较道具总收益；不一定能获得最多活动 pt。':'先比较道具总收益，相同再比较活动 pt。道具最多的方案不一定活动 pt 最多。';
+   q('hint').textContent=tool.isTrial?.()?'按整份耗火预算比较活动 pt 和徽章。':c.mode==='challenge'?'比较本期挑战歌曲的直接收益；消耗沿用上方设置，挑战 pt 不参与收益排序。':'按整份耗火预算比较，自动估算队伍在歌曲中的档位。完整循环允许普通和挑战使用不同队伍；已有挑战 pt 单列，不冒充本次刷取所得。';
  }
  function render(){
    scopeControls?.refresh?.();
@@ -187,16 +187,16 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
      if(reuse){for(const [index,node] of article.querySelectorAll('.task-event-yield-gap').entries()){const value=gap(row)[['badges','eventPoints'][index]];const text=`比收益第一${gapText(value)}`;if(node.textContent!==text)node.textContent=text;node.hidden=value===0;}}
      if(!reuse){
      const differences=gap(row),metrics=el('div',null,'task-event-total-grid');for(const [key,label] of [['badges','道具总收益'],['eventPoints','活动 pt 总收益']]){const cell=el('div');cell.append(el('small',`${row.continuation?'默认推荐 · ':''}${label}`),el('strong',fmt(row.total[key])),el('small',`比收益第一${gapText(differences[key])}`,'task-event-yield-gap'));cell.children[2].hidden=differences[key]===0;metrics.append(cell);}article.append(metrics);
-     const ordinary=row.reward.mode==='ordinary',cost=ordinary?row.spentFire:row.reward.challengeCost;
+     const ordinary=row.reward.mode!=='challenge',trialSong=row.reward.mode==='trial',cost=ordinary?row.spentFire:row.reward.challengeCost;
      const eventName=tool.q('event')?.selectedOptions?.[0]?.textContent?.trim()||'';
      const perUnit=cost>0?`${ordinary?'每火道具':'道具 / 挑战 pt'} ${fmt(row.total.badges/cost)}`:'';
-     const factsParts=[eventName,ordinary?`${row.spentFire} 火 · ${row.normalPlays} 次普通${row.continuation?' · '+row.continuation.plays+' 次挑战':''}`:`每次 ${row.reward.challengeCost} 挑战 pt`,perUnit].filter(Boolean);
+     const factsParts=[eventName,ordinary?`${row.spentFire} 火 · ${row.normalPlays} 次${trialSong?'试炼':'普通'}${row.continuation?' · '+row.continuation.plays+' 次挑战':''}`:`每次 ${row.reward.challengeCost} 挑战 pt`,perUnit].filter(Boolean);
      const factsBar=el('div',null,'event-plan-facts-bar');
      factsBar.append(el('p',factsParts.join(' · '),'event-plan-facts'),eventYieldBreakdown(row));
      metrics.append(factsBar);
      const ordinaryPanel=el('section',null,'event-stage-panel');
-     ordinaryPanel.append(eventPlanHeading(tool.data,row,{label:row.reward.mode==='ordinary'?'普通演出':'挑战演出',referenceCache}),eventTeamDetails(tool,row));
-     const apply=el('button',row.reward.mode==='challenge'?'使用挑战方案':'使用普通方案','ui-btn-soft');apply.type='button';apply.addEventListener('click',()=>applyEventPlan(tool,row,row.reward.mode));const actions=el('div',null,'event-result-actions');actions.append(apply,eventTeamSaveButton(row.draft,`${row.song.title} · 收益队伍`));ordinaryPanel.append(actions);
+     ordinaryPanel.append(eventPlanHeading(tool.data,row,{label:trialSong?'试炼演出':ordinary?'普通演出':'挑战演出',referenceCache}),eventTeamDetails(tool,row));
+     const apply=el('button',row.reward.mode==='challenge'?'使用挑战方案':trialSong?'使用试炼方案':'使用普通方案','ui-btn-soft');apply.type='button';apply.addEventListener('click',()=>applyEventPlan(tool,row,row.reward.mode));const actions=el('div',null,'event-result-actions');actions.append(apply,eventTeamSaveButton(row.draft,`${row.song.title} · 收益队伍`));ordinaryPanel.append(actions);
      if(row.continuation){
        const section=el('section',null,'event-recommendations event-stage-panel');
        const switcherBar=el('div',null,'event-challenge-song-switcher');
@@ -283,7 +283,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
    if(worker)return;
    try{
      const c=context();assertToolTeamCompatible(tool.teamWorkspaceContext,c.draft);if(c.mode==='gekisou')throw Error('激奏请手填团队结算档位');
-     if(c.mode==='ordinary'&&(!Number.isInteger(c.liveBoost)||c.liveBoost<1||!Number.isInteger(c.budget)||c.budget<c.liveBoost||c.budget>10000))throw Error('普通收益配队需消耗至少 1 火，预算不少于单次耗火且不超过 10000 火。');
+     if(c.mode!=='challenge'&&(!Number.isInteger(c.liveBoost)||c.liveBoost<1||!Number.isInteger(c.budget)||c.budget<c.liveBoost||c.budget>10000))throw Error('收益配队需消耗至少 1 火，预算不少于单次耗火且不超过 10000 火。');
      if(!Number.isInteger(c.startingCP)||c.startingCP<0||c.startingCP>1000000)throw Error('已有挑战 pt 需为 0 至 1000000 的整数。');
      const needsInventory=c.scope==='owned'||c.mode==='ordinary'&&c.includeChallenge&&c.challengeScope==='owned';
      const profile=needsInventory||c.rewardCards.length?tool.personalGrowthStore.read():null;

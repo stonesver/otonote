@@ -23,7 +23,7 @@ export function createEventTaskSelection(initialTask, initial) {
 
 /** Ordinary filters and the directly selected challenge chart have separate homes. */
 export function createEventPhaseSelection(initial) {
- const saved={ordinary:{mode:'ordinary',selectedSongId:null,selectedDifficulty:null,songScope:'all'},challenge:{mode:'challenge',selectedSongId:null,selectedDifficulty:null,songScope:'selected'}};
+ const saved={trial:{mode:'trial',selectedSongId:null,selectedDifficulty:null,songScope:'all'},ordinary:{mode:'ordinary',selectedSongId:null,selectedDifficulty:null,songScope:'all'},challenge:{mode:'challenge',selectedSongId:null,selectedDifficulty:null,songScope:'selected'}};
  let active=initial.mode;
  const capture=current=>{active=current.mode;saved[active]={...current,songScope:active==='challenge'?'selected':current.songScope};};
  capture(initial);

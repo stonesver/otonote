@@ -267,6 +267,8 @@ def register_allowlist(bucket, row, items, release, manifest, inventory_records,
     review = inventory(items, existing)
     for key, item in review.items():
         entry = entries.setdefault(key, {'status': 'pending'})
+        if entry.get('holdCoverSticker'):
+            item['holdCoverSticker'] = True
         if entry['status'] == 'approved':
             if key not in items:
                 item.update(state='held', update=True)
@@ -288,8 +290,8 @@ def register_allowlist(bucket, row, items, release, manifest, inventory_records,
     row['summary']['items'] = review
     row['summary']['allowlist'] = True
     row['candidateItems'] = sorted(items)
-    # Common projections can advance without an artificial final review item.
-    row['refresh'] = not any(item.get('update') for item in review.values())
+    if row['summary']['changedProjections']:
+        row['remaining'] = 'pending'
     allowlist.update(revision=allowlist['revision'] + 1, updatedAt=int(row['updatedAt']))
     row['allowlistRevision'] = allowlist['revision']
     save_allowlist(bucket, allowlist, allow_etag)
@@ -299,8 +301,8 @@ def register_allowlist(bucket, row, items, release, manifest, inventory_records,
 def allowlist_timing(row):
     from tools.item_publication import timing
     timing(row)
-    if row.get('refresh') or row.get('operation'):
-        row.update(status='scheduled', publishAt=row['updatedAt'])
+    if row['status'] == 'published' and row.get('remaining') == 'pending':
+        row['status'] = 'pending'
 
 
 def register(bucket, region, publication, release, raw, manifest, inventory_records=None, *, private_bucket=None):
@@ -434,17 +436,16 @@ def decide_allowlist(bucket, row, etag, action, target, stamp, early, updates, n
     from backend.admin.publications import decision_keys, validated_release_keys
     if row.get('operation'):
         raise ValueError('finish the outstanding publication first')
-    if not target or target == 'remaining':
+    if not target:
         raise ValueError('select review items')
     items = row['summary']['items']
-    keys = decision_keys(row, target)
+    keys = validated_release_keys(row, action, target, early, updates, now)
     if action in ('publish', 'schedule'):
-        keys = validated_release_keys(row, action, target, early, updates, now)
         keys = {k for k in keys if items[k]['state'] != 'published'}
         if keys - set(row['candidateItems']):
             raise ValueError('selected item missing from candidate')
     elif action == 'hold':
-        keys = {k for k in keys if items[k]['state'] != 'published'}
+        keys = {k for k in decision_keys(row, target) if items[k]['state'] != 'published'}
     elif action == 'withdraw':
         keys = {k for k in keys if items[k]['visible']}
     elif action in ('withdraw-cover', 'allow-cover'):
@@ -458,12 +459,8 @@ def decide_allowlist(bucket, row, etag, action, target, stamp, early, updates, n
             raise ValueError('select a previously withdrawn individual song')
     else:
         raise ValueError('unsupported allowlist decision')
-    if not keys:
+    if not keys and target != 'remaining':
         raise ValueError('no applicable review items')
-    if action in ('withdraw', 'withdraw-cover', 'allow-cover'):
-        remaining = {k for k, v in items.items() if v.get('update')}
-        if remaining - (keys if action == 'withdraw' else set()):
-            raise ValueError('resolve pending public updates before recompiling this candidate')
     return queue_allowlist(bucket, row, etag, action, keys, stamp)
 
 
@@ -491,7 +488,7 @@ def cancel_allowlist(bucket, row, etag, ledger, ledger_etag, now):
             items[key].pop('at', None)
     row.pop('operation')
     row['summary'].pop('processing', None)
-    row.update(refresh=False, revision=row['revision'] + 1, updatedAt=now, allowlistRevision=ledger['revision'])
+    row.update(revision=row['revision'] + 1, updatedAt=now, allowlistRevision=ledger['revision'])
     allowlist_timing(row)
     save(bucket, region, row, etag)
     return {'status': row['status']}
@@ -538,7 +535,7 @@ def process_allowlist(bucket, row, etag, source_run, private_bucket):
     now = time.time()
     if 'operation' not in row:
         due = {k for k, r in items.items() if r['state'] == 'scheduled' and r['at'] <= now}
-        if not due and not row.get('refresh'):
+        if not due:
             return {'status': row['status']}
         if any(v.get('update') and k not in due for k, v in items.items()):
             raise ValueError('scheduled publication would include an unconfirmed public update')
@@ -583,11 +580,19 @@ def process_allowlist(bucket, row, etag, source_run, private_bucket):
                 raise ValueError('allowlisted snapshot failed promotion')
         confirmed = {k: sigs[k] for k, v in entries.items() if v['status'] == 'approved' and k in sigs}
         save_signatures(bucket, region, pointer, confirmed)
-        if any(entries[k].get('signature') != sig for k, sig in confirmed.items()):
-            for key, sig in confirmed.items():
-                entries[key]['signature'] = sig
+        ledger_changed = False
+        for key, sig in confirmed.items():
+            entry = entries[key]
+            if entry.get('signature') != sig or items[key].get('update'):
+                entry['signature'] = sig
+                for field in ('decision', 'publishAt', 'scheduledSignature'):
+                    entry.pop(field, None)
+                items[key].update(state='published', visible=True, update=False)
+                items[key].pop('at', None)
+                ledger_changed = True
+        if ledger_changed:
             save_allowlist(bucket, ledger, ledger_etag)
-        row.update(public=pointer, refresh=False)
+        row.update(public=pointer, remaining='published')
     for key in keys:
         item = items[key]
         if action in ('hold', 'schedule'):
@@ -598,6 +603,8 @@ def process_allowlist(bucket, row, etag, source_run, private_bucket):
         elif action in ('publish', 'withdraw'):
             item.update(state='published' if action == 'publish' else 'held', visible=action == 'publish', update=False)
             item.pop('at', None)
+        elif action in ('withdraw-cover', 'allow-cover'):
+            item['holdCoverSticker'] = entries[key]['holdCoverSticker']
     row.pop('operation')
     row['summary'].pop('processing', None)
     row.update(allowlistRevision=ledger['revision'], revision=row['revision'] + 1, updatedAt=now)

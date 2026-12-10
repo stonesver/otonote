@@ -65,17 +65,26 @@ def decision_keys(row, target):
 
 
 def validated_release_keys(row, action, target, early, updates, now):
-    items = row.get('summary', {}).get('items', {})
-    if not items or not target or target == 'remaining' or action not in ('publish', 'schedule'):
+    summary = row.get('summary', {})
+    items = summary.get('items', {})
+    if target == 'remaining':
+        if not summary.get('allowlist'):
+            return set()
+        if action != 'publish' or row.get('remaining') != 'pending':
+            raise ValueError('仅可发布待审的通用资料变更。')
+        keys = set()
+    elif not target or 'items' not in summary or action not in ('publish', 'schedule', 'withdraw', 'withdraw-cover', 'allow-cover'):
         return set()
-    keys = decision_keys(row, target)
+    else:
+        keys = decision_keys(row, target)
     pending_updates = {k for k, item in items.items() if item.get('update')}
-    outstanding = pending_updates - keys
+    outstanding = pending_updates if action in ('withdraw-cover', 'allow-cover') else pending_updates - keys
     if any(items[k]['state'] == 'held' for k in outstanding):
-        raise ReviewConfirmationRequired('存在已暂缓的公开条目更新，请先解除暂缓或显式选中该更新。')
+        raise ReviewConfirmationRequired('存在已暂缓的公开条目更新，请先处理该更新。')
     if outstanding and updates is not True:
         raise ReviewConfirmationRequired('本次会同步已公开条目的更新，请一并选择或明确确认。')
-    keys.update(pending_updates)
+    if action in ('publish', 'schedule'):
+        keys.update(outstanding)
     if action == 'publish':
         require_early_confirmation(items, keys, early, now)
     return keys
@@ -88,7 +97,7 @@ def validate_decision(value):
             or value['region'] not in ('global', 'jp')
             or not isinstance(value['publication'], str) or not re.fullmatch(r'[1-9][0-9]*_[1-9][0-9]*', value['publication'])
             or type(value['revision']) is not int or value['revision'] < 1
-            or value['action'] not in ('publish', 'schedule', 'hold', 'withdraw', 'cancel', 'process')):
+            or value['action'] not in ('publish', 'schedule', 'hold', 'withdraw', 'withdraw-cover', 'allow-cover', 'cancel', 'process')):
         raise ValueError('invalid publication decision')
     if 'target' in value:
         target = value['target']
@@ -97,7 +106,7 @@ def validate_decision(value):
             raise ValueError('invalid review target')
         if target.startswith('batch:') and value['action'] not in ('publish', 'schedule', 'hold'):
             raise ValueError('unsupported batch review action')
-    if value['action'] == 'withdraw' and not value.get('target'):
+    if value['action'] in ('withdraw', 'withdraw-cover', 'allow-cover') and not value.get('target'):
         raise ValueError('missing withdrawal target')
     stamp = value['publishAt']
     if value['action'] == 'schedule':
@@ -150,7 +159,7 @@ def publish_due(config, transport, attempts, *, send=dispatch, now=None):
                     # An immediate decision records its own timestamp as publishAt.
                     # Only a deadline chosen in the future belongs to this timer.
                     granular = 'items' in row.get('summary', {})
-                    if not granular and row['publishAt'] == row.get('updatedAt'):
+                    if row.get('summary', {}).get('processing') or row['publishAt'] == row.get('updatedAt'):
                         continue
                     key, identity = (node['id'], region), (row['publication'], row['revision'])
                     previous = attempts.get(key)

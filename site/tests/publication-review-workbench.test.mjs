@@ -29,15 +29,20 @@ class Control extends EventTarget {
   querySelectorAll(tag) { return this.children.flatMap(child => [...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag)]); }
 }
 
-test('bulk selection skips future items and early group publication requires both confirmations', async t => {
+function installControls(t) {
   const el = (tag, text, style) => new Control(tag, text, style);
-  t.mock.method(Date, 'now', () => Date.parse('2030-01-01T00:00:00Z'));
   const oldDocument = globalThis.document, oldOption = globalThis.Option;
   globalThis.document = {createElement: el};
   globalThis.Option = class extends Control {
     constructor(label, value) { super('option', label); this.value = value; }
   };
   t.after(() => { globalThis.document = oldDocument; globalThis.Option = oldOption; });
+  return el;
+}
+
+test('bulk selection skips future items and early group publication requires both confirmations', async t => {
+  const el = installControls(t);
+  t.mock.method(Date, 'now', () => Date.parse('2030-01-01T00:00:00Z'));
   const items = {};
   function add(id, kind, name, extra = {}) {
     items[id] = {id, kind, name, groups:['event-1'], events:['event-1'], state:'pending', ...extra};
@@ -75,3 +80,39 @@ test('bulk selection skips future items and early group publication requires bot
   assert.deepEqual(requests.map(({target,confirmEarlyPublish,confirmApprovedUpdates}) =>
     [target,confirmEarlyPublish,confirmApprovedUpdates]), [['group-0',true,true]]);
 });
+
+for (const [action, label] of [['withdraw', '撤回已公开内容'], ['withdraw-cover', '撤回曲封贴纸'],
+                                ['allow-cover', '恢复曲封贴纸'], ['publish', '立即发布']]) {
+  test(action + ' blocks held updates and submits only after confirming the listed updates', async t => {
+    const el = installControls(t);
+    const song = {id:'music-2', kind:'musicTracks', name:'目标歌曲', groups:[], state:'held',
+      visible:action === 'withdraw', holdCoverSticker:action === 'allow-cover'};
+    const card = {id:'member-card-1', kind:'memberCards', name:'卡牌新版', groups:[], state:'held', visible:true, update:true};
+    const row = {serverScopes:['jp'], publication:'2_1', revision:1, status:'pending', publishAt:null,
+      remaining:'pending', summary:{items:{[song.id]:song, [card.id]:card}, entities:[], changedProjections:[], allowlist:true}};
+    const requests = [], prompts = [];
+    let accept = false;
+    const section = renderPublicationReview({node:{id:action, canPublish:true}, enabled:true, el,
+      profile:{id:'work', health:{publicationReviews:{status:'ready', regions:{jp:row}}}},
+      confirm:async text => { prompts.push(text); return !text.includes('一并同步') || accept; },
+      api:async (_, options) => requests.push(JSON.parse(options.body)), status:() => {}, refresh:async () => {}});
+    const picker = section.querySelectorAll('select').find(node => node.attrs['aria-label'] === '审核对象');
+    const target = action === 'publish' ? 'remaining' : 'item-1';
+    assert.ok(picker.options.some(option => option.value === target));
+    picker.value = target;
+    picker.dispatchEvent(new Event('change'));
+    const button = section.querySelectorAll('button').find(node => node.textContent === label);
+    assert.equal(button.disabled, true);
+    card.state = 'pending';
+    picker.dispatchEvent(new Event('change'));
+    assert.equal(button.disabled, false);
+    const click = async () => { button.dispatchEvent(new Event('click')); await new Promise(resolve => setImmediate(resolve)); };
+    await click();
+    assert.ok(prompts.some(text => text.includes('一并同步') && text.includes('卡牌新版（member-card-1）')));
+    assert.deepEqual(requests, []);
+    accept = true;
+    await click();
+    assert.deepEqual(requests.map(({action, target, confirmApprovedUpdates}) => [action, target, confirmApprovedUpdates]),
+      [[action, target, true]]);
+  });
+}

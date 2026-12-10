@@ -114,6 +114,44 @@ class AdminPublicationReviewTests(unittest.TestCase):
                 publish_due(self.config, lambda *_: self.state, attempts, send=self.send, now=now)
         self.assertEqual(self.send.call_count, 2)
 
+    def test_granular_timer_skips_processing_and_immediate_timestamps(self):
+        row = self.state['profiles'][0]['health']['publicationReviews']['regions']['global']
+        row.update(status='scheduled', updatedAt=150, publishAt=200, summary={'items': {}, 'processing': True})
+        attempts = {}
+        def tick():
+            publish_due(self.config, lambda *_: self.state, attempts, send=self.send, now=201)
+        tick()
+        row['publishAt'] = 150
+        row['summary'].pop('processing')
+        tick()
+        self.send.assert_not_called()
+        row['publishAt'] = 200
+        tick()
+        self.send.assert_called_once_with(self.config['publicationReview'], {**self.decision, 'action': 'process'})
+
+    def test_withdrawal_cover_and_remaining_confirm_before_workflow_dispatch(self):
+        row = self.state['profiles'][0]['health']['publicationReviews']['regions']['global']
+        items = {'member-card-1': {'state': 'pending', 'update': True},
+                 'music-2': {'state': 'held', 'visible': False}}
+        row.update(remaining='pending', summary={'items': items, 'allowlist': True})
+        with self.client() as client:
+            for action in ('withdraw', 'withdraw-cover', 'allow-cover', 'publish'):
+                with self.subTest(action=action):
+                    target = 'remaining' if action == 'publish' else 'item-1'
+                    items['music-2']['visible'] = action == 'withdraw'
+                    def post(**flags):
+                        return client.post('/api/nodes/content/publication-review', headers=self.headers,
+                                           json={**self.decision, 'action': action, 'target': target, **flags})
+                    items['member-card-1']['state'] = 'pending'
+                    self.assertEqual(post().status_code, 400)
+                    items['member-card-1']['state'] = 'held'
+                    self.assertEqual(post(confirmApprovedUpdates=True).status_code, 400)
+                    self.send.assert_not_called()
+                    items['member-card-1']['state'] = 'pending'
+                    self.assertEqual(post(confirmApprovedUpdates=True).status_code, 200)
+                    self.send.assert_called_once()
+                    self.send.reset_mock()
+
     def test_future_group_and_public_updates_are_checked_before_dispatch(self):
         row = self.state['profiles'][0]['health']['publicationReviews']['regions']['global']
         items = {

@@ -55,10 +55,13 @@ export function openingStatus(item, now = Date.now()) {
   return !Number.isFinite(at) ? '缺少开放时间' : at > now ? '未来未开放' : '已到开放时间';
 }
 
-export function releaseSelection(items, selected) {
+const coverAction = action => ['withdraw-cover', 'allow-cover'].includes(action);
+const syncsUpdates = action => ['publish', 'schedule', 'withdraw'].includes(action) || coverAction(action);
+
+export function releaseSelection(items, selected, action = 'publish') {
   const ids = new Set(selected.map(item => item.id));
-  const updates = Object.values(items).filter(item => item.update && !ids.has(item.id));
-  const releasing = [...selected, ...updates];
+  const updates = Object.values(items).filter(item => item.update && (coverAction(action) || !ids.has(item.id)));
+  const releasing = action === 'withdraw' || coverAction(action) ? updates : [...selected, ...updates];
   const events = new Set(releasing.filter(item => item.kind === 'events').map(item => item.id));
   const related = Object.values(items).filter(item => item.events?.some(id => events.has(id)));
   const closure = new Set();
@@ -69,7 +72,7 @@ export function releaseSelection(items, selected) {
   return {updates, releasing, closure:[...closure], held:updates.filter(item => item.state === 'held')};
 }
 
-function itemPicker(items, identity, viewKey, el, remaining) {
+function itemPicker(items, identity, viewKey, el, remaining, allowlist) {
   const wrapper = el('div', null, 'review-finder');
   const entries = Object.keys(items).sort().map(key => items[key]);
   const filter = filters.get(viewKey) || {kind:'', state:'work', query:''};
@@ -129,7 +132,7 @@ function itemPicker(items, identity, viewKey, el, remaining) {
     options.push({value, group, kind:item.kind, states, query,
       label:`${category} · ${item.name} · ${stateLabel} · ${openingStatus(item)}${suffix}`});
   }
-  if (remaining === 'pending' && entries.every(item => item.state === 'published')) {
+  if (remaining === 'pending' && (allowlist || entries.every(item => item.state === 'published'))) {
     const label = '整版其他变更（通用资料及其引用的媒体）';
     options.push({value:'remaining', kind:'', states:['update'], query:normalize(label), label});
   }
@@ -282,7 +285,7 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
     if (items && row.remaining === 'pending') card.append(el('p', '本批其余通用资料尚未放行。', 'caption'));
     if (['pending', 'scheduled', 'held'].includes(row.status) || (items && row.status === 'published')) {
       const identity = `${node.id}:${region}:${row.publication}:${row.revision}`;
-      const controls = items ? itemPicker(items, identity, `${node.id}:${profile.id}:${region}`, el, row.remaining) : null;
+      const controls = items ? itemPicker(items, identity, `${node.id}:${profile.id}:${region}`, el, row.remaining, row.summary.allowlist) : null;
       const picker = controls?.picker;
       if (controls) card.append(controls.wrapper);
       const panel = el('section', null, 'review-publish-panel');
@@ -312,14 +315,14 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
       if (!canWrite) message.textContent = '当前账号或工作台尚未开放发布审核操作。';
       else if (submitted.has(identity)) message.textContent = submitted.get(identity);
       const ordered = items ? Object.keys(items).sort() : [];
-      function releaseDetails() {
+      function releaseDetails(action) {
         const target = actionTarget();
         const [type, ordinal] = target.split('-');
         const id = ordered[Number(ordinal)];
         const selected = controls?.batch.enabled ? controls.selectedItems()
           : type === 'group' ? Object.values(items).filter(item => item.groups.includes(id))
           : items?.[id] ? [items[id]] : [];
-        return releaseSelection(items || {}, selected);
+        return releaseSelection(items || {}, selected, action);
       }
       const updateNotice = el('p', '', 'review-update-warning');
       function refreshGuidance() {
@@ -369,17 +372,23 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
       picker?.addEventListener('change', selectedDetails);
       function applicable(action) {
         if (!picker || ['process','cancel'].includes(action)) return true;
-        if (['schedule', 'publish'].includes(action) && releaseDetails().held.length) return false;
-        if (controls.batch.enabled) return action !== 'withdraw' && controls.batch.selected.size > 0;
+        if (syncsUpdates(action) && releaseDetails(action).held.length) return false;
+        if (controls.batch.enabled) return ['publish', 'schedule', 'hold'].includes(action) && controls.batch.selected.size > 0;
         if (picker.value === 'remaining') return action === 'publish';
         const match = /^(item|group)-(\d+)$/.exec(actionTarget());
         if (!match) return false;
         const id = ordered[Number(match[2])];
         const selection = match[1] === 'group' ? Object.values(items).filter(item => item.groups.includes(id)) : [items[id]];
         if (action === 'withdraw') return selection.some(item => item.visible);
+        if (coverAction(action)) {
+          const song = items[id];
+          return match[1] === 'item' && song.kind === 'musicTracks' && (action === 'allow-cover'
+            ? song.holdCoverSticker : !song.holdCoverSticker && !song.visible && song.state === 'held');
+        }
         return selection.some(item => item.state !== 'published');
       }
       const choices = [['publish','立即发布'], ['schedule','按此时间发布'], ['hold','暂缓'], ...(items ? [['withdraw','撤回已公开内容']] : [])];
+      if (row.summary.allowlist) choices.push(['withdraw-cover', '撤回曲封贴纸'], ['allow-cover', '恢复曲封贴纸']);
       for (const [action, text] of row.summary.processing ? [['process','重试已保存的审核决定'], ['cancel','取消未生效的决定']] : choices) {
         const button = el('button', text); button.type = 'button';
         const update = () => { button.disabled = !canWrite || submitted.has(identity) || !applicable(action); };
@@ -395,14 +404,15 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
             : !scopeLabel.hidden ? heading.textContent + ' · ' + scope.selectedOptions[0].textContent
             : target ? picker.selectedOptions[0].textContent : '本批次全部内容';
           if (action === 'withdraw' && !await confirm(`撤回「${selected}」？已公开内容将重新生成，旧版本链接的访问许可也会更新。`)) return;
+          if (coverAction(action) && !await confirm(`确认对「${selected}」执行“${text}”？`)) return;
           if (action === 'hold' && picked.length && !await confirm(`暂缓「${selected}」的本次更新？`)) return;
           const publishAt = action === 'schedule' ? Date.parse(input.value + '+08:00') / 1000 : null;
           if (action === 'schedule' && (!Number.isFinite(publishAt) || publishAt <= Date.now() / 1000)) {
             message.textContent = '请填写未来的、已确认的正式公开时间。'; return;
           }
           let confirmApprovedUpdates = false, confirmEarlyPublish = false;
-          if (['publish', 'schedule'].includes(action) && items) {
-            const details = releaseDetails();
+          if (syncsUpdates(action) && items) {
+            const details = releaseDetails(action);
             if (details.held.length) { message.textContent = updateNotice.textContent; return; }
             if (details.updates.length) {
               confirmApprovedUpdates = await confirm('以下已公开条目的新版也会随本次操作发布，确认一并同步？\n' +

@@ -6,7 +6,7 @@ import sys
 import textwrap
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools import publication_review as review, r2_content as content, r2_publication as publication
 from tests.test_r2_content import fixture, sha
@@ -177,7 +177,17 @@ class PublicationReviewTests(unittest.TestCase):
             self.assertEqual(output.read_text(), f'skip={str(skip).lower()}\npublicStatus={status}\n')
 
 
-class AllowlistPublicationTests(unittest.TestCase):
+class AllowlistFixture(unittest.TestCase):
+    baseline_cards = (1,)
+
+    def revise_bundle(self, bundle):
+        from tools.compile_bundle import read
+        from tools.content_publication import write
+        path = bundle / 'master/MasterMemberCard.json'
+        cards = read(path)
+        cards['_allData'][0]['_rarity'] = 3
+        write(path, cards)
+
     def setUp(self):
         from tests.test_light_compile import Bucket, bundle_fixture
         from tests.test_r2_state import FakePrivateBucket
@@ -202,16 +212,14 @@ class AllowlistPublicationTests(unittest.TestCase):
             ptr = light_compile(seed, self.public, 'global', '1_1', allow, path, operation_id=name)
             return path, ptr, read(path / 'manifest.json')
 
-        path, baseline, manifest = snapshot('baseline', [1])
+        path, baseline, manifest = snapshot('baseline', self.baseline_cards)
         self.public.put_new('content/current.json', canonical(baseline))
         save_signatures(self.public, 'global', baseline, item_signatures(path, manifest, {}))
         review.bootstrap(self.public)
         self.assertEqual(review.migrate_allowlist(self.public, 'global')['status'], 'migrated')
-        self.assertEqual(set(review.read_allowlist(self.public, 'global')[0]['entities']), {'member-card-1'})
-        # The new candidate revises an existing card as well as adding two cards.
-        cards = read(bundle / 'master/MasterMemberCard.json')
-        cards['_allData'][0]['_rarity'] = 3
-        write(bundle / 'master/MasterMemberCard.json', cards)
+        self.assertEqual(set(review.read_allowlist(self.public, 'global')[0]['entities']),
+                         {f'member-card-{card}' for card in self.baseline_cards})
+        self.revise_bundle(bundle)
         seed = FakePrivateBucket()
         pack(bundle, root / 'updated.tgz', seed)
         def register_candidate(publication):
@@ -225,17 +233,17 @@ class AllowlistPublicationTests(unittest.TestCase):
 
         self.register_candidate = register_candidate
         self.row = register_candidate('1_1')
-        self.assertTrue(self.row['summary']['items']['member-card-1']['update'])
-        self.assertNotIn('remaining', self.row)
         self.assertFalse(review.has_access(self.public, self.row['candidate'], 'global'))
 
     def decide(self, action, target, **kwargs):
         row, _ = review.read(self.public, 'global')
-        return review.decide(self.public, 'global', '1_1', row['revision'], action, target=target, **kwargs)
+        return review.decide(self.public, 'global', row['publication'], row['revision'], action, target=target, **kwargs)
 
     def process(self):
         return review.process(self.public, 'global', source_run='test', private_bucket=self.private)
 
+
+class AllowlistPublicationTests(AllowlistFixture):
     def test_update_hold_and_explicit_selection(self):
         self.decide('hold', 'item-0')
         self.process()
@@ -345,7 +353,8 @@ class AllowlistPublicationTests(unittest.TestCase):
         self.assertEqual(review.read_allowlist(self.public, 'global')[0]['entities'], before)
         self.assertNotIn('operation', review.read(self.public, 'global')[0])
 
-    def test_register_keeps_revocation_and_updates_common_data_without_remaining(self):
+    def test_shadow_with_only_new_items_waits_for_explicit_release(self):
+        from backend.admin.publications import publish_due
         self.decide('publish', 'item-0')
         self.process()
         self.decide('withdraw', 'item-0')
@@ -353,12 +362,108 @@ class AllowlistPublicationTests(unittest.TestCase):
         before, _ = review.read(self.public, 'global')
         active = self.public.get('content/current.json')
         fresh = self.register_candidate('2_1')
-        self.assertEqual(fresh['status'], 'scheduled')
-        self.assertNotIn('remaining', fresh)
+        self.assertFalse(any(item.get('update') for item in fresh['summary']['items'].values()))
+        self.assertEqual(fresh['status'], 'pending')
+        self.assertIsNone(fresh['publishAt'])
+        self.assertEqual(fresh['remaining'], 'pending')
+        send = Mock()
+        reviews = {'status': 'ready', 'regions': {'global': fresh}}
+        state = {'profiles': [{'productionOwner': 'github-actions-r2', 'health': {'publicationReviews': reviews}}]}
+        publish_due({'nodes': [{'id': 'test', 'publishUsers': ['owner']}], 'publicationReview': {}},
+                    lambda *_: state, {}, send=send, now=fresh['updatedAt'] + 120)
+        send.assert_not_called()
+        self.assertEqual(self.process()['status'], 'pending')
         self.assertEqual(self.public.get('content/current.json'), active)
         self.assertEqual(review.read_allowlist(self.public, 'global')[0]['entities']['member-card-1']['status'], 'revoked')
+        self.decide('publish', 'remaining')
         self.assertEqual(self.process()['status'], 'published')
-        self.assertNotEqual(review.read(self.public, 'global')[0]['public'], before['public'])
+        final, _ = review.read(self.public, 'global')
+        self.assertNotEqual(final['public'], before['public'])
+        self.assertEqual(final['remaining'], 'published')
+        self.assertEqual(final['summary']['items']['member-card-87']['state'], 'pending')
+        with self.assertRaises(ValueError):
+            self.decide('publish', 'remaining')
+
+    def test_remaining_requires_confirmation_and_respects_held_updates(self):
+        with self.assertRaisesRegex(ValueError, '明确确认'):
+            self.decide('publish', 'remaining')
+        self.decide('hold', 'item-0')
+        self.process()
+        with self.assertRaisesRegex(ValueError, '暂缓'):
+            self.decide('publish', 'remaining', confirmApprovedUpdates=True)
+        self.decide('schedule', 'item-0', now=100, publish_at=200)
+        self.process()
+        self.decide('publish', 'remaining', confirmApprovedUpdates=True)
+        self.process()
+        row, _ = review.read(self.public, 'global')
+        self.assertEqual(row['remaining'], 'published')
+        self.assertIsNone(row['publishAt'])
+
+
+class AllowlistCommonProjectionTests(AllowlistFixture):
+    baseline_cards = (1, 87, 88)
+
+    def revise_bundle(self, bundle):
+        from tools.content_publication import write
+        write(bundle / 'supplemental-data/zh-CN/immersive-scenes.json', {'scenes': []})
+
+    def test_common_only_candidate_requires_explicit_publish_with_empty_selection(self):
+        self.assertIn('supplemental/immersive-scenes.json', self.row['summary']['changedProjections'])
+        self.assertTrue(all(item['state'] == 'published' for item in self.row['summary']['items'].values()))
+        current = self.public.get('content/current.json')
+        self.assertEqual(self.process()['status'], 'pending')
+        self.assertEqual(self.public.get('content/current.json'), current)
+        queued = self.decide('publish', 'remaining')
+        self.assertEqual(queued['operation']['keys'], [])
+        self.assertTrue(queued['summary']['processing'])
+        self.assertIsNone(queued['publishAt'])
+        self.process()
+        row, _ = review.read(self.public, 'global')
+        self.assertEqual((row['status'], row['remaining']), ('published', 'published'))
+        self.assertNotEqual(self.public.get('content/current.json'), current)
+        manifest = json.loads(self.public.get(row['public']['manifest'].lstrip('/'))[0])
+        record = manifest['locales']['zh-CN']['files']['supplemental/immersive-scenes.json']
+        self.assertEqual(json.loads(self.public.get(manifest['root'].strip('/') + '/' + record['path'])[0]), {'scenes': []})
+
+
+class AllowlistWithdrawalTests(AllowlistFixture):
+    baseline_cards = (1, 87)
+
+    def test_can_withdraw_the_held_update_itself(self):
+        self.decide('hold', 'item-0')
+        self.process()
+        self.decide('withdraw', 'item-0')
+        self.process()
+        entries = review.read_allowlist(self.public, 'global')[0]['entities']
+        self.assertEqual(entries['member-card-1']['status'], 'revoked')
+        self.assertEqual(entries['member-card-87']['status'], 'approved')
+
+    def test_withdraw_confirms_and_clears_only_the_synchronized_update(self):
+        from tools.item_publication import load_signatures
+        self.decide('hold', 'item-0')
+        self.process()
+        with self.assertRaisesRegex(ValueError, '暂缓'):
+            self.decide('withdraw', 'item-1', confirmApprovedUpdates=True)
+        self.decide('schedule', 'item-0', now=100, publish_at=200)
+        self.process()
+        with self.assertRaisesRegex(ValueError, '明确确认'):
+            self.decide('withdraw', 'item-1')
+        self.decide('withdraw', 'item-1', confirmApprovedUpdates=True)
+        self.process()
+        row, _ = review.read(self.public, 'global')
+        items = row['summary']['items']
+        entries = review.read_allowlist(self.public, 'global')[0]['entities']
+        entry = entries['member-card-1']
+        self.assertEqual(entry['status'], 'approved')
+        self.assertEqual(entry['signature'], load_signatures(self.public, 'global', row['candidate'])['member-card-1'])
+        self.assertFalse({'decision', 'publishAt', 'scheduledSignature'} & entry.keys())
+        item = items['member-card-1']
+        self.assertEqual((item['state'], item['visible'], item['update']), ('published', True, False))
+        self.assertNotIn('at', item)
+        self.assertEqual(entries['member-card-87']['status'], 'revoked')
+        self.assertFalse(items['member-card-87']['visible'])
+        self.assertEqual(row['remaining'], 'published')
+        self.assertIsNone(row['publishAt'])
 
 
 class ReviewRelationTests(unittest.TestCase):

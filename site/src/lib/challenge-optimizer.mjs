@@ -1,6 +1,6 @@
 import {optimizePractical,PRACTICAL_SEARCH_WARNINGS} from './practical-optimizer.mjs';
 import {prepareEventSearchInput} from './event-search-input.mjs';
-import {createEventEfficiency} from './scoring-rules/event-efficiency.mjs';
+import {createEventEfficiency,eventScoreSongs} from './scoring-rules/event-efficiency.mjs';
 import {searchEventFormations} from './event-formation-search.mjs';
 
 /** Challenge scoring and its certified bound share the event power/song context. */
@@ -12,7 +12,7 @@ export async function optimizeChallenge({rules,eventId,draft,chart,scope='owned'
   if(!['maximum_song_score','expected_song_score'].includes(objective))throw Error('无效的挑战出分目标');
   ({draft,scope,inventory}=prepareEventSearchInput({rules,draft,scope,inventory,rewardCards,rewardGrowth,rewardGrowthOverride}));
   const model=createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId});
-  if(!rules.tables.ChallengeMusic.some(r=>r._eventId===eventId&&`music-${r._liveMusicId}`===draft.selectedSongId))throw Error('请先选择本期挑战歌曲');
+  if(!eventScoreSongs(rules.tables,eventId).some(r=>`music-${r._liveMusicId}`===draft.selectedSongId))throw Error(model.event._eventType===2?'请先选择本期试炼歌曲':'请先选择本期挑战歌曲');
   const next=structuredClone(draft);
   next.modifiers??={};
   // A saved plan is a replay witness, not a reusable search certificate.

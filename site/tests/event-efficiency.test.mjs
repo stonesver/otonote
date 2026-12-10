@@ -119,3 +119,14 @@ test('mixed challenge tiers spend the remainder and minimize plays at equal yiel
   assert.equal(planChallengeSpending(options, 199).badges, 0);
   assert.throws(() => planChallengeSpending([...options, { ...options[0], eventId: 2 }], 1000));
 });
+
+test('trial scoring uses its own event songs and attribute, with no challenge-point settlement', () => {
+  const input = fixture();
+  input.tables.Event[0]._eventType = 2;
+  input.tables.TryMusic = [{_eventId: 1, _liveMusicId: 101, _liveMusicType: 3}];
+  const model = createEventEfficiency(input);
+  const adapter = model.challengeAdapter({tables: input.tables, sourceReleaseId: input.sourceReleaseId});
+  assert.equal(adapter.handlers.song_context({_id: 101, _musicType: 1})._musicType, 3);
+  assert.throws(() => adapter.handlers.song_context({_id: 100}), /event song/);
+  assert.throws(() => model.rewards({mode: 'challenge'}), /Trial reward/);
+});

@@ -1,3 +1,4 @@
+import {eventScoreSongs} from './scoring-rules/event-efficiency.mjs';
 import {createChallengeSongPlanners} from './event-yield-continuation.mjs';
 import {createEventEfficiency} from './scoring-rules/event-efficiency.mjs';
 import {readCardBandConstraints,cardBandFilterSummary} from './card-band-constraints.mjs';
@@ -69,7 +70,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
    liveBoost:Number(tool.q('boost').value),challengeCost:Number(tool.q('cost').value),budget:Number(q('budget').value),startingCP:Number(q('starting').value),
    rewardCards:rewards?tool.data.eventRewardCards?.[Number(tool.q('event').value)]??[]:[],rewardGrowth:q('reward-growth')?.value??'level',searchDepth:'full',goal:q('goal').value,basis:q('basis').value,includeChallenge:q('stages').value==='cycle',songs:q('songs').value,band:selectedControlValues(q('band')),attribute:selectedControlValues(q('attribute')),difficulty:selectedDifficulties(q('difficulty')),maxLevel:Number(q('level').value),challengeScope:q('challenge-scope').value,challengeBandScope:q('challenge-band-scope')?.checked?'same':'all',challengeBasis:q('challenge-basis').value,challengeDifficulty:selectedDifficulties(q('challenge-difficulty')),challengeMaxLevel:Number(q('challenge-level').value)};}
  function filters(c,challenge=false){
-   const allowed=tool.data.rules.tables.ChallengeMusic.filter(r=>r._eventId===c.eventId).map(r=>`music-${r._liveMusicId}`);
+   const allowed=eventScoreSongs(tool.data.rules.tables,c.eventId).map(r=>`music-${r._liveMusicId}`);
    if(challenge)return {allowedTrackIds:allowed,difficulty:c.challengeDifficulty,maxLevel:c.challengeMaxLevel};
    const selected=c.songs==='selected',normal=c.mode==='ordinary'&&!selected;
    return {allowedTrackIds:c.mode==='challenge'?allowed:null,difficulty:selected?'all':c.difficulty,maxLevel:selected?40:c.maxLevel,band:normal?c.band:'',attribute:normal?c.attribute:''};

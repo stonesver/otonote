@@ -72,7 +72,7 @@ const events = homeEvents(eventRecords, region, now, 3);
             </a>
             <div class="home-event-info">
               <div class="home-event-eyebrow">
-                <span class="home-event-tag home-event-tag--type ui-tag ui-tag--secondary">{event.mode === 'challenge_live' ? (en ? 'Challenge Live' : '挑战演出') : (en ? 'Event' : '活动')}</span>
+                <span class="home-event-tag home-event-tag--type ui-tag ui-tag--secondary">{event.mode === 'trial_live' ? (en ? 'Trial Live' : '试炼活动') : event.mode === 'challenge_live' ? (en ? 'Challenge Live' : '挑战演出') : (en ? 'Event' : '活动')}</span>
                 <HomeEventTiming start={event.start} end={event.end} en={en} />
                 <span class="ui-tag">{region === 'jp' ? (en ? 'JP' : '日服') : (en ? 'GLOBAL' : '国际服')}</span>
               </div>
@@ -128,7 +128,7 @@ const events = homeEvents(eventRecords, region, now, 3);
                 </div>
               )}
               <div class="home-event-actions">
-                {event.mode === 'challenge_live' && <a class="ui-btn-primary" href={href(`/tools/event-efficiency/?eventId=${event.id}`)}><ToolGlyph kind="event-efficiency" /><span>{en ? 'Event efficiency' : '活动配队'}</span></a>}
+                {['challenge_live','trial_live'].includes(event.mode) && <a class="ui-btn-primary" href={href(`/tools/event-efficiency/?eventId=${event.id}${event.mode === 'trial_live' ? '&eventTask=challenge' : ''}`)}><ToolGlyph kind="event-efficiency" /><span>{event.mode === 'trial_live' ? (en ? 'Score trial songs' : '试炼曲冲分') : (en ? 'Event efficiency' : '活动配队')}</span></a>}
                 <a class="ui-btn-outline" href={href(`/events/${event.id}/`)}>{en ? 'Event guide & rewards' : '玩法与奖励'}</a>
                 {event.story.episodes.length > 0 && <a class="ui-btn-outline" href={href(`/stories/events/${event.id}/`)}>{en ? 'Event stories' : '活动故事'}</a>}
               </div>

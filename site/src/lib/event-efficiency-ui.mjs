@@ -9,7 +9,7 @@ import {setupEventYieldOptimizer} from './event-yield-ui.mjs';
 import {setupChallengeOptimizer} from './challenge-optimizer-ui.mjs';
 import {registerToolTeamContext, notifyToolTeamChanged, assertToolTeamCompatible} from './shared-team-context.mjs';
 import {setupCalculatorSongPicker} from './calculator-song-picker.mjs';
-import {createEventEfficiency, planChallengeSpending} from './scoring-rules/event-efficiency.mjs';
+import {createEventEfficiency, eventScoreSongs, planChallengeSpending} from './scoring-rules/event-efficiency.mjs';
 import {createTeamDraft,parseTeamDraftSearch,serializeTeamDraftSearch} from './team-draft.mjs';
 import {createPersonalGrowthStore, applyPersonalGrowth} from './personal-growth-store.mjs';
 import {toolRoute} from './tool-route.mjs';
@@ -27,7 +27,7 @@ class EventEfficiencyTool extends HTMLElement {
   try{applyPersonalGrowth(this.draft,this.personalGrowthStore.read());}catch(error){this.q('team-status').textContent=`个人养成未载入：${error.message}`;}
   if(this.draft.selectedSongId)this.q('song').value=this.draft.selectedSongId;
   const linked=new URLSearchParams(location.search);
-  const eventId=defaultEventId(this.data.rules.tables.Event??[],linked.get('eventId'));
+  const eventId=defaultEventId(this.data.rules.tables.Event.filter(row=>[...this.q('event').options].some(option=>option.value===String(row._id))),linked.get('eventId'));
   if(eventId!=null)this.q('event').value=eventId;
   for(const [param,field] of [['eventMode','mode'],['eventId','event'],['scoreRank','rank'],['boost','boost'],['cost','cost']]){
    if(param==='scoreRank'&&(linked.get('apBasis')==='ap_timing'||this.draft.modifiers.performanceScenario?.profile==='ap_timing'))continue;
@@ -37,16 +37,17 @@ class EventEfficiencyTool extends HTMLElement {
 
   this.challengeOptimizer=setupChallengeOptimizer(this);
   this.yieldOptimizer=setupEventYieldOptimizer(this);
-  this.songPicker=setupCalculatorSongPicker(this,{getSelection:()=>this.draft,allowedTrackIds:()=>this.q('mode').value==='challenge'?new Set(this.data.rules.tables.ChallengeMusic.filter(r=>r._eventId===Number(this.q('event').value)).map(r=>`music-${r._liveMusicId}`)):null,onSelect:selection=>{Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId;this.render();}});
-  this.addEventListener('change',event=>{if(event.target.closest('[data-card-dialog]')||event.target.closest('[data-song-picker]'))return;if(event.target.matches('[data-mode]')&&this.dataset.task==='team'){const {mode,songScope,...selection}=this.yieldPhases.switchTo(this.q('mode').value,songState());Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId??'';this.q('yield-songs').value=songScope;}if(event.target.matches('[data-mode],[data-event]'))this.songPicker?.reset();this.render();});this.q('suggest').addEventListener('click',()=>this.suggest());
+  this.songPicker=setupCalculatorSongPicker(this,{getSelection:()=>this.draft,allowedTrackIds:()=>this.q('mode').value==='challenge'?new Set(eventScoreSongs(this.data.rules.tables,Number(this.q('event').value)).map(r=>`music-${r._liveMusicId}`)):null,onSelect:selection=>{Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId;this.render();}});
+  this.addEventListener('change',event=>{if(event.target.closest('[data-card-dialog]')||event.target.closest('[data-song-picker]'))return;if(event.target.matches('[data-mode]')&&this.dataset.task==='team'){const {mode,songScope,...selection}=this.yieldPhases.switchTo(this.q('mode').value,songState());Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId??'';this.q('yield-songs').value=songScope;}if(event.target.matches('[data-mode],[data-event]'))this.songPicker?.reset();if(event.target.matches('[data-event]'))setTask(this.dataset.task);else this.render();});this.q('suggest').addEventListener('click',()=>this.suggest());
   this.q('copy-bonus').addEventListener('click',()=>{if(this.rewardBP!=null){this.q('challenge-bonus').value=this.rewardBP/100;this.q('challenge-point-bonus').value=this.eventPointBP/100;this.render();}});
   this.q('save').addEventListener('click',()=>{if(this.current){this.saved={...this.current};this.render();}});
   const bonusPanel=this.querySelector('.event-quick-bonus');
-  const initialTask=['team','challenge','quick'].includes(linked.get('eventTask'))?linked.get('eventTask'):'team';
+  const isTrial=()=>this.data.rules.tables.Event.find(row=>row._id===Number(this.q('event').value))?._eventType===2;
+  const initialTask=isTrial()?'challenge':['team','challenge','quick'].includes(linked.get('eventTask'))?linked.get('eventTask'):'team';
   const songState=()=>({selectedSongId:this.draft.selectedSongId,selectedDifficulty:this.draft.selectedDifficulty,mode:this.q('mode').value,songScope:this.q('yield-songs').value});
   this.yieldPhases=createEventPhaseSelection(initialTask==='team'?songState():{selectedSongId:null,selectedDifficulty:null,mode:'ordinary',songScope:'all'});
   const selections=createEventTaskSelection(initialTask,songState());
-  const setTask=task=>{const {mode,songScope,...selection}=selections.switchTo(task,songState());Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId??'';this.q('mode').value=mode;this.q('yield-songs').value=songScope;this.dataset.task=task;this.q('bonus-source').value=task==='quick'?'manual':'team';bonusPanel.open=task==='quick';for(const b of this.querySelectorAll('[data-event-task]'))b.setAttribute('aria-pressed',String(b.dataset.eventTask===task));this.render();this.taskWorkbench?.refresh();};
+  const setTask=task=>{if(isTrial())task='challenge';const {mode,songScope,...selection}=selections.switchTo(task,songState());Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId??'';this.q('mode').value=mode;this.q('yield-songs').value=songScope;this.dataset.task=task;for(const b of this.querySelectorAll('[data-event-task]'))b.hidden=isTrial()&&b.dataset.eventTask!=='challenge';this.q('bonus-source').value=task==='quick'?'manual':'team';bonusPanel.open=task==='quick';for(const b of this.querySelectorAll('[data-event-task]'))b.setAttribute('aria-pressed',String(b.dataset.eventTask===task));this.render();this.taskWorkbench?.refresh();};
   for(const b of this.querySelectorAll('[data-event-task]'))b.addEventListener('click',()=>setTask(b.dataset.eventTask));
   this.shortcuts=setupQuickOptions(this);
   this.addEventListener('input',event=>{if(event.target.matches('[data-manual-bonus],[data-manual-point-bonus],[data-budget],[data-start-cp]'))this.render();});
@@ -54,7 +55,7 @@ class EventEfficiencyTool extends HTMLElement {
   this.teamWorkspaceCleanup=registerToolTeamContext(this,{
    data:this.data,rules:this.data.rules,label:'活动队伍',getDraft:()=>currentEventDraft(this),
    getRestrictions:()=>this.q('mode').value==='challenge'?{
-    allowedTrackIds:this.data.rules.tables.ChallengeMusic.filter(row=>row._eventId===Number(this.q('event').value)).map(row=>`music-${row._liveMusicId}`)
+    allowedTrackIds:eventScoreSongs(this.data.rules.tables,Number(this.q('event').value)).map(row=>`music-${row._liveMusicId}`)
    }:{},
    invalidate:()=>{this.challengeOptimizer?.invalidate();this.yieldOptimizer?.invalidate();},
    applyDraft:draft=>{if(this.dataset.task==='quick'){const state=selections.switchTo('team',songState());this.q('mode').value=state.mode;this.q('yield-songs').value=state.songScope;}this.draft=createTeamDraft(draft);this.q('song').value=this.draft.selectedSongId??'';this.q('bonus-source').value='team';this.dataset.task=this.dataset.task==='challenge'?'challenge':'team';for(const button of this.querySelectorAll('[data-event-task]'))button.setAttribute('aria-pressed',String(button.dataset.eventTask===this.dataset.task));this.render();this.taskWorkbench?.refresh();}
@@ -81,7 +82,7 @@ class EventEfficiencyTool extends HTMLElement {
   this.q('mode-hint').textContent=mode==='challenge'?'挑战演出消耗挑战 pt，不耗火。下方仅展示本活动的挑战歌曲。':'普通演出获得徽章、活动 pt 和挑战 pt；后者还能用于挑战演出。';
   this.q('rank-hint').textContent=mode==='challenge'?'填写活动内挑战的稳定评分；普通歌曲估分不包含挑战专属加成。':'填写稳定评分。可用下方分数计算辅助判断，最终以游戏内结算为准。';
   this.songPicker?.refresh();
-  const allowed=mode==='challenge'?this.data.rules.tables.ChallengeMusic.filter(r=>r._eventId===Number(this.q('event').value)).map(r=>`music-${r._liveMusicId}`):null;
+  const allowed=mode==='challenge'?eventScoreSongs(this.data.rules.tables,Number(this.q('event').value)).map(r=>`music-${r._liveMusicId}`):null;
   if(allowed&&!allowed.includes(this.q('song').value)){this.q('song').value='';this.draft.selectedSongId=null;this.draft.selectedDifficulty=null;this.songPicker?.sync();}
   this.q('selected-song').textContent=this.q('song').value?`${this.q('song').selectedOptions[0].textContent} · ${(this.draft.selectedDifficulty??'expert').toUpperCase()}`:'选择一首歌曲';
   this.q('save').disabled=true;this.q('copy-bonus').disabled=true;
@@ -90,6 +91,7 @@ class EventEfficiencyTool extends HTMLElement {
   this.q('summary-title').textContent='先准备活动队伍';this.q('summary-context').textContent='选择五组卡牌，或直接填写加成。';this.q('next-step').textContent='推荐候选后，确认卡片突破与稳定评分。';
   this.q('result-caption').textContent='完成队伍或填写加成后，即可查看收益。';
   try{
+   if(this.data.rules.tables.Event.find(row=>row._id===Number(this.q('event').value))?._eventType===2){this.q('bonus').textContent='试炼曲按本期歌曲属性和队伍能力加成估分。';return;}
    const model=this.model();
    if(!manual)assertToolTeamCompatible(this.teamWorkspaceContext);
    const slots=this.draft.slots.map(slot=>({memberId:id(slot.memberCardId),supportId:id(slot.supportCardId),memberRank:this.draft.modifiers.growth?.[slot.memberCardId]?.rank??1,supportRank:this.draft.modifiers.growth?.[slot.supportCardId]?.rank??1}));

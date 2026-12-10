@@ -123,6 +123,24 @@ class ItemPublicationTests(unittest.TestCase):
         files = {name: json.loads(data) for name,data in self.bucket.objects.items() if name.startswith(manifest['root'].lstrip('/'))}
         return ptr, files, resolver.all_records()
 
+    def test_trial_rules_repair_limits_songs_charts_and_effects_to_public_scope(self):
+        from tools.review_data_repair import repair_trial
+        current = {'tables': {'Event': [{'_id': 1, '_eventType': 1}]}}
+        incoming = {'tables': {'Event': [{'_id': 2, '_eventType': 2}],
+                    'EventEffect': [{'_id': 3, '_eventId': 2}, {'_id': 4, '_eventId': 2, '_memberCardId': 7}],
+                    'LiveMusic': [{'_id': 10}, {'_id': 20}], 'LiveMusicScore': [{'_id': 100}, {'_id': 200}]}}
+        catalog = {'musicTracks': [{'masterId': 10}], 'musicCharts': [{'masterId': 100, 'trackId': 'music-10'}],
+                   'memberCards': [], 'supportCards': []}
+        songs = [{'_id': i, '_eventId': 2, '_liveMusicId': i, '_liveMusicType': 1} for i in (10, 20)]
+        events = [{'id': 2, 'eventType': 2}]
+        for _ in range(2):
+            tables = repair_trial(current, incoming, catalog, events, 2, songs)['tables']
+            self.assertEqual([r['_id'] for r in tables['Event']], [1, 2])
+            for key, expected in [('TryMusic', 10), ('LiveMusic', 10), ('LiveMusicScore', 100), ('EventEffect', 3)]:
+                self.assertEqual([r['_id'] for r in tables[key]], [expected])
+        with self.assertRaisesRegex(ValueError, 'published trial'):
+            repair_trial(current, incoming, catalog, [], 2, songs)
+
     def test_group_hold_partial_publish_then_withdraw_and_reapprove(self):
         self.decide('hold','group-event-4')
         self.decide('publish','music-3')

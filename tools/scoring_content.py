@@ -43,7 +43,7 @@ def bind_reviewed_reference(master, release, base, profile):
     return rules
 
 
-EVENT_TABLES = ('LiveScoreRank', 'LiveChallengePoint', 'ChallengeMusic',
+EVENT_TABLES = ('LiveScoreRank', 'LiveChallengePoint', 'ChallengeMusic', 'TryMusic',
                 'LiveMusicBoostBonus', 'ChallengeMusicBoostBonus', 'LiveEventPoint',
                 'LiveEventReward', 'ChallengeLiveEventPoint', 'ChallengeLiveEventReward')
 CONTENT_TABLES = (*EVENT_TABLES, 'BandItemLevel')

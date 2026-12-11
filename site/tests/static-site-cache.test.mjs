@@ -10,6 +10,7 @@ const environment = (visibility, epochs, reads) => ({
   RENDER_PAIRS: {global: 'global-pair', jp: 'jp-pair'},
   CONTENT: {async get(key) {
     reads.push(key);
+    if (key.endsWith('/revoked.json')) return null;
     const token = visibility[key.split('/')[2]];
     return token === undefined ? null : {json: async () => ({epoch: token})};
   }},
@@ -23,20 +24,20 @@ const environment = (visibility, epochs, reads) => ({
 
 const read = (env, path) => worker.fetch(new Request('https://example.org' + path), env);
 
-test('visibility reads are cached per binding and region for five seconds', async () => {
+test('revocation and visibility reads share the per-binding and per-region policy cache', async () => {
   const reads = [];
   const env = environment({global: epoch('a'), jp: epoch('b')}, {global: epoch('a'), jp: epoch('b')}, reads);
   await read(env, '/global/en/music/');
   await read(env, '/global/en/music/');
   await read(env, '/rendered/releases/global-pair/payloads/x.json');
-  assert.deepEqual(reads, ['content/reviews/global/visibility.json']);
+  assert.deepEqual(reads, ['content/reviews/global/revoked.json', 'content/reviews/global/visibility.json']);
 
   await read(env, '/jp/en/music/');
-  assert.deepEqual(reads, ['content/reviews/global/visibility.json', 'content/reviews/jp/visibility.json']);
+  assert.deepEqual(reads, ['content/reviews/global/revoked.json', 'content/reviews/global/visibility.json', 'content/reviews/jp/revoked.json', 'content/reviews/jp/visibility.json']);
 
   const other = environment({global: epoch('a'), jp: epoch('b')}, {global: epoch('a'), jp: epoch('b')}, reads);
   await read(other, '/global/en/music/');
-  assert.equal(reads.length, 3);
+  assert.equal(reads.length, 6);
 });
 
 test('an expired entry is read again and a withdrawn edition still wins', async () => {
@@ -48,7 +49,7 @@ test('an expired entry is read again and a withdrawn edition still wins', async 
   try {
     env.CONTENT.get = async key => {
       reads.push(key);
-      return key.includes('/global/') ? {json: async () => ({epoch: epoch('c')})} : null;
+      return key === 'content/reviews/global/visibility.json' ? {json: async () => ({epoch: epoch('c')})} : null;
     };
     const response = await read(env, '/global/en/music/');
     assert.equal(await response.text(), 'shell');

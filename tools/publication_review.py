@@ -6,6 +6,7 @@ The dashboard sends decisions to Actions and observes this private state.
 import argparse
 import json
 import math
+import re
 import time
 from pathlib import Path
 import tempfile
@@ -464,12 +465,103 @@ def decide_allowlist(bucket, row, etag, action, target, stamp, early, updates, n
     return queue_allowlist(bucket, row, etag, action, keys, stamp)
 
 
+def read_revocations(bucket, region):
+    from tools.r2_content import check_public_path
+    key = f'content/reviews/{region}/revoked.json'
+    saved = bucket.get(key)
+    if not saved:
+        return {'schemaVersion': 1, 'region': region, 'blobs': [], 'paths': [], 'releases': []}, None
+    value = json.loads(saved[0])
+    if (type(value['schemaVersion']) is not int or value['schemaVersion'] != 1 or value['region'] != region
+            or type(value['updatedAt']) is not int or value['updatedAt'] <= 0
+            or not all(isinstance(value[k], list) for k in ('blobs', 'paths', 'releases'))
+            or not all(SHA256.fullmatch(h) for h in value['blobs'])
+            or not all(RELEASE.fullmatch(r) for r in value['releases'])):
+        raise ValueError('invalid revocation policy')
+    for path in value['paths']:
+        check_public_path(path)
+    return value, saved[1]
+
+
+def save_revocations(bucket, value, etag, **changes):
+    updated = {**value, **{k: sorted(v) for k, v in changes.items()}}
+    if updated != value:
+        updated['updatedAt'] = int(time.time())
+        bucket.replace(f"content/reviews/{value['region']}/revoked.json", canonical(updated), etag,
+                       content_type='application/json', cache_control='no-store')
+    return updated.get('updatedAt', 0)
+
+
+def snapshot_inventory(bucket, region, pointer):
+    from tools.materialize_r2_content import parse_manifest, required_records
+    from tools.r2_shared_media import SharedMediaResolver, _control
+    identifier = pointer['manifest'].split('/')[3]
+    control = _control(bucket)
+    raw = control(pointer['manifest'].lstrip('/'))
+    manifest = parse_manifest(raw, pointer, identifier, region)
+    resolver = SharedMediaResolver(control, identifier, raw)
+    return set(required_records(manifest)), resolver
+
+
+def revoke_snapshot(bucket, region, pointer, clean_direct, clean_media):
+    from tools.cf_purge import purge_files
+    declared, resolver = snapshot_inventory(bucket, region, pointer)
+    media = resolver.all_records()
+    permitted = {record['sha256'] for record in clean_media.values()}
+    removed = {record['sha256'] for record in media.values()} - permitted
+    identifier = pointer['manifest'].split('/')[3]
+    policy, etag = read_revocations(bucket, region)
+    details = {name for name in declared.difference(clean_direct)
+               if re.fullmatch(r'(en|zh-CN)/(music-charts|story-text|database-shards/[^/]+)/[^/]+\.json', name)}
+    save_revocations(bucket, policy, etag, blobs=set(policy['blobs']) | removed,
+                     paths=set(policy['paths']) | details,
+                     releases=set(policy['releases']) | {identifier})
+    # Recreate the same exact URLs even after a partial purge or a lost response.
+    root = f'content/releases/{identifier}/'
+    direct = {key[len(root):] for key in bucket.list_identities(root)}
+    paths = direct | {path for path, record in media.items() if record['sha256'] in removed}
+    purge_files([f'/content/releases/{identifier}/{p}' for p in sorted(paths)])
+
+
+def restore_references(bucket, region, pointer):
+    policy, etag = read_revocations(bucket, region)
+    if etag is None:
+        return
+    stamp = policy['updatedAt']
+    if policy['blobs'] or policy['paths']:
+        direct, resolver = snapshot_inventory(bucket, region, pointer)
+        if resolver.descriptor is None:
+            raise ValueError('missing authorized snapshot media descriptor')
+        media = resolver.all_records()
+        stamp = save_revocations(bucket, policy, etag, paths=set(policy['paths']) - direct,
+                                 blobs=set(policy['blobs']) - {r['sha256'] for r in media.values()})
+    # A Worker can still hold the previous deny list for five seconds. The
+    # persisted timestamp also covers retries after an unseal and before CAS.
+    remaining = stamp + 1 + 5 - time.time()
+    if remaining > 0:
+        time.sleep(min(remaining, 6))
+
+
+def withdrawal_effective(bucket, row):
+    if not row['public']:
+        return False
+    policy, _ = read_revocations(bucket, row['region'])
+    return row['public']['manifest'].split('/')[3] in policy['releases']
+
+
+def require_cancelable(bucket, row):
+    op = row['operation']
+    if op.get('pointer') and bucket.get(access_key(op['pointer']['manifest'].split('/')[3])):
+        raise ValueError('already authorized; finish the saved operation')
+    if op['action'] in ('withdraw', 'withdraw-cover') and withdrawal_effective(bucket, row):
+        raise ValueError('withdrawal already effective; finish the saved operation')
+
+
 def cancel_allowlist(bucket, row, etag, ledger, ledger_etag, now):
     op = row['operation']
     region, keys, identity = row['region'], op['keys'], op['id']
     items, entries = row['summary']['items'], ledger['entities']
-    if op.get('pointer') and bucket.get(access_key(op['pointer']['manifest'].split('/')[3])):
-        raise ValueError('already authorized; finish the saved operation')
+    require_cancelable(bucket, row)
     if ledger.get('operationId') != identity + '-cancel':
         if ledger['revision'] != op['allowRevision'] and ledger.get('operationId') != identity:
             raise ValueError('allowlist changed during cancellation')
@@ -494,9 +586,9 @@ def cancel_allowlist(bucket, row, etag, ledger, ledger_etag, now):
     return {'status': row['status']}
 
 
-def apply_allowlist_decision(bucket, ledger, etag, op, sigs, now):
+def apply_allowlist_decision(ledger, op, sigs, now):
     if ledger.get('operationId') == op['id']:
-        return ledger, etag
+        return False
     action, keys, identity = op['action'], op['keys'], op['id']
     entries = ledger['entities']
     if ledger['revision'] != op['allowRevision']:
@@ -521,8 +613,7 @@ def apply_allowlist_decision(bucket, ledger, etag, op, sigs, now):
             if action == 'schedule':
                 entry.update(publishAt=op['at'], scheduledSignature=sigs[key])
     ledger.update(revision=ledger['revision'] + 1, updatedAt=int(now), operationId=identity)
-    save_allowlist(bucket, ledger, etag)
-    return read_allowlist(bucket, ledger['region'])
+    return True
 
 
 def process_allowlist(bucket, row, etag, source_run, private_bucket):
@@ -553,27 +644,51 @@ def process_allowlist(bucket, row, etag, source_run, private_bucket):
     if op.get('canceling'):
         return cancel_allowlist(bucket, row, etag, ledger, ledger_etag, now)
     sigs = load_signatures(bucket, region, row['candidate'])
-    ledger, ledger_etag = apply_allowlist_decision(bucket, ledger, ledger_etag, op, sigs, now)
+    changed = apply_allowlist_decision(ledger, op, sigs, now)
+    revoking = action in ('withdraw', 'withdraw-cover')
+
+    def persist_decision():
+        nonlocal ledger_etag
+        if changed:
+            save_allowlist(bucket, ledger, ledger_etag)
+            _, ledger_etag = read_allowlist(bucket, region)
+
+    def before_withdrawal_upload(direct, records):
+        if row['public']:
+            revoke_snapshot(bucket, region, row['public'], direct, records)
+        persist_decision()
+
+    if not revoking:
+        persist_decision()
     entries = ledger['entities']
     if seals:
         pointer = op.get('pointer')
         if not pointer:
             with tempfile.TemporaryDirectory() as temp:
                 pointer = light_compile(private_bucket or PrivateS3Bucket.from_environment(), bucket, region,
-                                        row['publication'], ledger, Path(temp) / 'public', operation_id=identity)
+                                        row['publication'], ledger, Path(temp) / 'public', operation_id=identity,
+                                        before_upload=before_withdrawal_upload if revoking else None)
             op['pointer'] = pointer
             save(bucket, region, row, etag)
             row, etag = read(bucket, region)
             items = row['summary']['items']
+        elif revoking and active != pointer and not withdrawal_effective(bucket, row):
+            # Resume an uploaded withdrawal prepared by the epoch-only writer.
+            direct, resolver = snapshot_inventory(bucket, region, pointer)
+            if resolver.descriptor is None:
+                raise ValueError('missing compiled media descriptor')
+            before_withdrawal_upload(direct, resolver.all_records())
         if active != pointer:
             identifier = pointer['manifest'].split('/')[3]
-            revoking = action in ('withdraw', 'withdraw-cover')
             token = identifier if revoking else epoch(bucket, region)
             grant(bucket, pointer, region, token=token)
             if revoking and epoch(bucket, region) != token:
                 old = bucket.get(epoch_key(region))
-                bucket.replace(epoch_key(region), canonical({'epoch': token}), old[1] if old else None,
+                previous_epoch = json.loads(old[0])['epoch'] if old else None
+                bucket.replace(epoch_key(region), canonical({'epoch': token, 'previousEpoch': previous_epoch}), old[1] if old else None,
                                content_type='application/json', cache_control='no-store')
+            if action in ('publish', 'allow-cover'):
+                restore_references(bucket, region, pointer)
             result = _promote_verified_pointer(bucket, canonical(pointer), region,
                                                digest(current[0]) if current else 'none', source_run=source_run)
             if result['status'] not in ('published', 'unchanged'):
@@ -630,8 +745,9 @@ def decide(bucket, region, publication, revision, action, publish_at=None, *, no
     epoch = time.time() if now is None else now
     if action == 'cancel' and value['summary'].get('allowlist'):
         op = value.get('operation')
-        if not op or op.get('pointer') and bucket.get(access_key(op['pointer']['manifest'].split('/')[3])):
+        if not op:
             raise ValueError('no unpublished operation to cancel')
+        require_cancelable(bucket, value)
         op['canceling'] = True
         value.update(revision=revision + 1, updatedAt=epoch)
         return save(bucket, region, value, etag)

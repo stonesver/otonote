@@ -1,3 +1,5 @@
+import {parseRevoked} from './revoked.mjs';
+
 /** Serve only public content keys from a private R2 bucket on /content/*. */
 const release = /^\/content\/releases\/([a-f0-9]{24})\/([A-Za-z0-9_./()\-]+)$/;
 const staticAsset = /^\/content\/static\/([a-f0-9]{24})\/([A-Za-z0-9_./()\-]+)$/;
@@ -119,13 +121,14 @@ async function cachedControl(bucket, key, ttlMs, {parse, cacheMissing = false}) 
     }
   }
 
+  const expiresAt = Date.now() + ttlMs;
   const bytes = await control(bucket, key);
   if (bytes === null && !cacheMissing) return null;
   const value = bytes === null ? null : parse(JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes)));
   // Parse and validate before caching. Unavailable controls must be retried.
   cache.delete(key);
   if (cache.size >= MAX_TIMED_CONTROLS) cache.delete(cache.keys().next().value);
-  cache.set(key, {value, expiresAt: Date.now() + ttlMs});
+  cache.set(key, {value, expiresAt});
   return value;
 }
 
@@ -260,21 +263,37 @@ export default {
           },
         });
         if (access === null) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
-        const epoch = await cachedControl(env.CONTENT, `content/reviews/${access.region}/visibility.json`, POLICY_CACHE_TTL_MS, {
-          cacheMissing: true,
-          parse(value) {
-            if (typeof value?.epoch !== 'string' || !/^[a-f0-9]{24}$/.test(value.epoch))
-              throw Error('Invalid visibility epoch');
-            return value.epoch;
-          },
-        });
-        if (access.epoch !== epoch) {
+        const [revoked, visibility] = await Promise.all([
+          cachedControl(env.CONTENT, `content/reviews/${access.region}/revoked.json`, POLICY_CACHE_TTL_MS, {
+            cacheMissing: true, parse: value => parseRevoked(value, access.region),
+          }),
+          cachedControl(env.CONTENT, `content/reviews/${access.region}/visibility.json`, POLICY_CACHE_TTL_MS, {
+            cacheMissing: true,
+            parse(value) {
+              if (typeof value?.epoch !== 'string' || !/^[a-f0-9]{24}$/.test(value.epoch))
+                throw Error('Invalid visibility epoch');
+              if (value.previousEpoch != null && (typeof value.previousEpoch !== 'string'
+                  || !/^[a-f0-9]{24}$/.test(value.previousEpoch))) throw Error('Invalid previous epoch');
+              return value;
+            },
+          }),
+        ]);
+        if (sharedPath(match[2])) shared = await sharedObject(env.CONTENT, match[1], match[2]);
+        const listed = revoked?.releases.has(match[1]);
+        if (shared?.sha256 ? revoked?.blobs.has(shared.sha256) : listed || revoked?.paths.has(match[2]))
+          return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
+        const epoch = visibility?.epoch ?? null;
+        // The precise writer covered the formerly active epoch. Permissions
+        // retired by older epoch-only withdrawals still need the legacy check.
+        const coveredMedia = listed && shared?.sha256 && visibility?.previousEpoch === access.epoch;
+        if (access.epoch !== epoch && !coveredMedia) {
           // Keep old image/audio URLs only for identical bytes that the clean
           // snapshot independently permits. Old aggregate JSON stays closed.
-          if (epoch && sharedPath(match[2])) {
-            const old = await sharedObject(env.CONTENT, match[1], match[2]);
+          const old = shared;
+          shared = null;
+          if (epoch && old?.key) {
             const clean = await sharedObject(env.CONTENT, epoch, match[2]);
-            if (old?.key && old.key === clean?.key) shared = clean;
+            if (old.key === clean?.key) shared = clean;
           }
           if (epoch && /^(?:zh-CN|en)\/music-charts\/music-chart-[0-9]+\.json$/.test(match[2])
               && await env.CONTENT.head(allowed.key)) {
@@ -283,7 +302,8 @@ export default {
           if (!shared && !reviewedChartKey) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
         }
       }
-      if (!shared && match && sharedPath(match[2])) shared = await sharedObject(env.CONTENT, match[1], match[2]);
+      if (match && env.PUBLICATION_REVIEW === 'disabled' && sharedPath(match[2]))
+        shared = await sharedObject(env.CONTENT, match[1], match[2]);
     } catch {
       return new Response(null, {status: 503, headers: {'Cache-Control': 'no-store'}});
     }

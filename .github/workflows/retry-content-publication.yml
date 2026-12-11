@@ -84,6 +84,10 @@ jobs:
         run: python -m tools.r2_run_record --status running
       - name: Verify or publish the saved artifact
         id: promote
+        env:
+          CF_PURGE_API_TOKEN: ${{ secrets.CF_PURGE_API_TOKEN }}
+          CF_ZONE_ID: ${{ vars.CF_ZONE_ID || secrets.CF_ZONE_ID }}
+          CF_PUBLIC_ORIGIN: ${{ vars.CF_PUBLIC_ORIGIN }}
         run: |
           set -euo pipefail
           case "$MODE" in

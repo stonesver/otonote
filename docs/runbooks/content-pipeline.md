@@ -102,15 +102,18 @@ Global 共用一份审核白名单，JP 独立审核。候选登记时，两种�
 首次公开时间可由后续封存的快照带入分片。
 
 首次启用时，先部署支持 v2 的内容网关，并让使用共享媒体的读取端随此次代码更新。
-使用既有受保护的 R2 发布配置，分别对 Global 和 JP 预览初始化结果：
+在默认分支运行受 `content-r2-production` 环境保护的 `retry-content-publication.yml`。
+分别选择 `region=global` 和 `region=jp`、`mode=seed-first-seen-dry-run`，发布编号留空。
+工作流摘要的 `planned` 结果列出当前、两版共有、当前独有及已登记的媒体数量。对应命令为
 
 ```sh
 python -m tools.seed_media_first_seen --region global --dry-run
 python -m tools.seed_media_first_seen --region jp --dry-run
 ```
 
-核对两服的当前与上一版公开快照后，用相同参数换成 `--apply` 写入。只有在确认两版共有的媒体
-于某个时间已公开时，才传入该时间的 Unix 秒值 `--stable-timestamp`。当前快照独有的媒体以初始化时间开始计时。
+核对两服的数量及当前与上一版公开快照后，每服以相同参数选择 `seed-first-seen-apply`（对应 `--apply`），
+确认摘要为 `seeded`。只有在确认两版共有的媒体于某个时间已公开时，才在预览和写入时填写相同的
+`stable_timestamp`（对应 `--stable-timestamp`，Unix 秒）。当前快照独有的媒体以初始化时间开始计时。
 已有账本记录保留原值。初始化后，通过后续封存的快照逐步带入账本时间。账本沿用 R2 控制对象的 16 MiB 上限。
 
 ### 独立静态素材

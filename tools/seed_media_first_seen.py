@@ -64,7 +64,7 @@ def main(argv=None):
         bucket = S3Bucket.from_environment(8)
         report = (apply if args.apply else plan)(bucket, args.region, stable_timestamp=args.stable_timestamp)
         print(json.dumps({**{key: value for key, value in report.items() if key not in ("baseline", "recent")},
-                          "applied": bool(args.apply)}))
+                          "applied": args.apply, "status": "seeded" if args.apply else "planned"}))
     except Exception as error:
         # Keep transport credentials and private endpoint details out of workflow output.
         print(json.dumps({"status": "failed", "errorType": type(error).__name__}))

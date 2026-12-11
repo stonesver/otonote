@@ -1,7 +1,7 @@
 import {currentServerContext} from './game-servers.mjs';
 import {createRankingRow, validateHighScoreDeck, validatePlayerProfile} from './player-ranking-decks.mjs';
 
-import {rankingEvents, rankingEventState, filterRankingEvents, rankingEventLabel, rankingEventForBand, availableRankingBoards} from './player-ranking-events.mjs';
+import {rankingEvents, rankingEventState, filterRankingEvents, rankingEventLabel, rankingEventForBand, isUnrankedEvent, availableRankingBoards} from './player-ranking-events.mjs';
 import {rankingPicker} from './ranking-picker.mjs';
 import {rankingSongCover} from './ranking-song-cover.mjs';
 
@@ -187,18 +187,22 @@ export function installPlayerRankings(root) {
       filterToggle?.focus();
     }
   });
-  for (const link of root.querySelectorAll('[data-ranking-server]')) {
+  const serverLinks = root.querySelectorAll('[data-ranking-server]');
+  for (const link of serverLinks) {
     if (link.dataset.rankingServer === server) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
-    if (!server) {
-      const target = new URL(link.href, location.href);
-      if (target.pathname === location.pathname) {
-        const source = new URLSearchParams(location.search);
-        for (const key of ['event', 'board', 'music']) if (source.has(key)) target.searchParams.set(key, source.get(key));
-        link.href = target.href;
-      }
-    }
   }
+  const syncServerLinks = source => {
+    for (const link of serverLinks) {
+      const target = new URL(link.href, location.href);
+      if (target.pathname !== location.pathname) continue;
+      for (const key of ['event', 'board', 'music', 'band']) {
+        if (source.has(key)) target.searchParams.set(key, source.get(key));
+        else target.searchParams.delete(key);
+      }
+      link.href = target.href;
+    }
+  };
   let context = {events:[],bands:[],attributes:[],songs:[]};
   try {const value=JSON.parse(q('[data-rank-context]')?.textContent || '{}');if(value.region===location.pathname.split('/')[1]) context=value;} catch { /* Artwork is optional. */ }
   const event = q('[data-rank-event]'), board = q('[data-rank-board]'), song = q('[data-rank-song]'), band=q('[data-rank-band]');
@@ -243,8 +247,11 @@ export function installPlayerRankings(root) {
   [band,event,board,song].forEach((select,index)=>pickers.set(select,rankingPicker(select,{label:pickerLabels[index],en,
     describe:id=> select===band ? context.bands.find(item=>item.id===id) : select===song ? context.songs.find(item=>item.id===id)
       : select===event ? (()=>{const item=events.find(item=>item.id===id);return item && {name:item.name,badge:stateLabels[item.state]+(item.isFinal ? (en?' · Final':' · 最终记录'):''),state:item.state};})() : null})));
+  const selectedEvent = () => events.find(item => item.id === requestedEvent);
+  const syncUnranked = () => root.toggleAttribute('data-unranked', isUnrankedEvent(selectedEvent(), snapshots));
+  const unranked = () => root.hasAttribute('data-unranked');
   const showHeading = () => {
-    const selected=events.find(item=>item.id===requestedEvent), state=rankingEventState(selected);
+    const selected=selectedEvent(), state=rankingEventState(selected);
     q('[data-rank-event-name]').textContent=selected?.name || '';
     const badge=q('[data-rank-event-state]');badge.hidden=!selected;badge.textContent=stateLabels[state] || stateLabels.unknown;badge.dataset.state=state;
     const bonuses=q('[data-rank-bonuses]');bonuses.replaceChildren();
@@ -256,11 +263,18 @@ export function installPlayerRankings(root) {
       bonuses.append(item);
     }
     const type=lastData?.board || board.value, selectedSong=lastData?.songs.find(item=>item.id===requestedMusic);
-    q('[data-rank-song-name]').textContent=(type==='music' ? selectedSong?.name : labels[type]?.[Number(en)]) || (en?'No board data yet':'榜单暂未收录');
-    const cover=q('[data-rank-cover]');cover.hidden=type!=='music';cover.replaceChildren();
-    if(type==='music') cover.append(rankingSongCover(document,context.songs.find(item=>item.id===requestedMusic)?.image,34));
+    q('[data-rank-song-name]').textContent=unranked() ? (en ? 'Event rankings' : '活动排行榜')
+      : !server ? (en ? 'Choose a server to begin' : '选择区服查看榜单')
+      : (type==='music' ? selectedSong?.name : labels[type]?.[Number(en)]) || (en?'No board data yet':'榜单暂未收录');
+    const cover=q('[data-rank-cover]');cover.hidden=unranked() || type!=='music';cover.replaceChildren();
+    if(!cover.hidden) cover.append(rankingSongCover(document,context.songs.find(item=>item.id===requestedMusic)?.image,34));
   };
   const showStatus = () => {
+    if (unranked()) {
+      status.textContent = en ? 'This event has no rankings.' : '本期活动不设排行榜';
+      status.dataset.state = 'unranked';
+      return;
+    }
     if (!lastData) return;
     const state=rankingStatus(lastData), ended=rankingEventState(events.find(item=>item.id===requestedEvent))==='ended' || lastData.eventState==='ended';
     status.textContent=lastData.isFinal ? (en?'Ended · Final record'+(state==='empty'?' · No entries':''):'已结束 · 最终记录'+(state==='empty'?' · 无排名记录':''))
@@ -274,15 +288,38 @@ export function installPlayerRankings(root) {
   };
   const observer=supportsScroll ? new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)) maybeLoad();},{rootMargin:'280px 0px'}) : null;
   observer?.observe(sentinel);
+  const updateUrl = type => {
+    const url = new URL(location.href);
+    if (server) url.searchParams.set('server', server);
+    for (const [key, value] of [['board', type === 'auto' ? '' : type], ['event', requestedEvent],
+      ['music', type === 'music' ? requestedMusic : ''], ['band', band.value]]) {
+      value ? url.searchParams.set(key, value) : url.searchParams.delete(key);
+    }
+    history.replaceState(history.state, '', url);
+    if (!server) syncServerLinks(url.searchParams);
+  };
   const noMatchingEvents=()=>{
+    root.removeAttribute('data-unranked');
     pending?.abort();++generation;loading=false;autoPaused=true;refresh.disabled=true;retry.hidden=true;next.hidden=true;
     rows.replaceChildren();seen.clear();cursor=null;lastData=null;empty.hidden=false;status.dataset.state='unavailable';
     status.textContent=en?'No events match this band.':'该乐队暂无活动。';q('[data-rank-count]').textContent='';q('[data-rank-time]').textContent='';loadNote.textContent='';showHeading();
-    const url=new URL(location.href);url.searchParams.set('band',band.value);for(const key of ['event','music','board']) url.searchParams.delete(key);history.replaceState(history.state,'',url);
+    updateUrl('auto');
   };
   async function load(append = false) {
-    if (!server || append && (loading || !cursor)) return;
+    if (append && (loading || !cursor)) return;
     if(band.value && !filterRankingEvents(events,band.value).length){noMatchingEvents();return;}
+    syncUnranked();
+    if (!server) {
+      showHeading();
+      if (unranked()) showStatus();
+      else {
+        status.textContent = en ? 'Choose a server to view its rankings.' : '选择区服，查看对应榜单。';
+        delete status.dataset.state;
+      }
+      empty.hidden = !unranked();
+      updateUrl(unranked() ? 'auto' : board.value);
+      return;
+    }
     pending?.abort(); pending = new AbortController(); const controller = pending, request = ++generation;
     loading=true;autoPaused=false;failedAppend=false;
     let timedOut = false;
@@ -293,14 +330,25 @@ export function installPlayerRankings(root) {
     if (append && cursor) query.set('cursor', cursor);
     if (!append) { rows.replaceChildren(); seen.clear(); cursor = null; lastData = null;showHeading(); }
     next.hidden = true; retry.hidden = true; refresh.disabled = true;
-    status.textContent = en ? 'Loading…' : '正在加载…';loadNote.textContent=append ? (en?'Loading more players…':'正在加载更多玩家…'):'';
-    status.dataset.state = 'loading'; rows.setAttribute('aria-busy', 'true'); empty.hidden = true;
+    if (unranked()) {
+      showStatus();
+      updateUrl('auto');
+    } else {
+      status.textContent = en ? 'Loading…' : '正在加载…';
+      status.dataset.state = 'loading';
+    }
+    loadNote.textContent=append ? (en?'Loading more players…':'正在加载更多玩家…'):'';
+    rows.setAttribute('aria-busy', String(!unranked())); empty.hidden = !unranked();
     q('[data-rank-song-label]').hidden = type !== 'music';
     if (!append) { q('[data-rank-time]').textContent = ''; q('[data-rank-count]').textContent = ''; }
     try {
       const response = await fetch('/api/v1/player-rankings?' + query, {signal:controller.signal, cache:'no-store'});
       if (request !== generation) return;
-      if (response.status === 404) { lastData = null; status.textContent = copy.unavailable[Number(en)]; status.dataset.state = 'unavailable'; empty.hidden = seen.size > 0;autoPaused=true; return; }
+      if (response.status === 404) {
+        if (unranked()) return;
+        lastData = null; status.textContent = copy.unavailable[Number(en)]; status.dataset.state = 'unavailable';
+        empty.hidden = seen.size > 0; autoPaused = true; return;
+      }
       if (append && response.status === 400) {
         cursor = null; autoPaused=true;lastData = null;retry.hidden = false;
         status.textContent = en ? 'The snapshot changed. Reload to see the new rankings.' : '榜单快照已更新，请重新加载查看最新排名。'; return;
@@ -311,6 +359,7 @@ export function installPlayerRankings(root) {
       lastData = data;snapshots=data.events;
       requestedEvent = data.eventId || requestedEvent; requestedMusic = data.musicId || '';
       syncEvents();
+      syncUnranked();
       options(song, data.songs, data.musicId, en ? 'No song data' : '暂无歌曲数据');
       const available = availableRankingBoards(events.find(item=>item.id===requestedEvent),data.boards ?? [],data.board);
       if(data.board==='auto')available.unshift('auto');
@@ -346,16 +395,11 @@ export function installPlayerRankings(root) {
       }
       empty.hidden = seen.size > 0;
       q('[data-rank-count]').textContent = seen.size ? (en ? `${seen.size} / ${data.totalEntries ?? seen.size} players` : `${seen.size} / ${data.totalEntries ?? seen.size} 名玩家`) : '';
-      if (locateInput?.value.trim()) applyLocateHighlight({ scroll: false, cycle: false });
+      if (!unranked() && locateInput?.value.trim()) applyLocateHighlight({ scroll: false, cycle: false });
       cursor = data.nextCursor; next.hidden = supportsScroll || !cursor;
-      const url = new URL(location.href); url.searchParams.set('server', server);
-      if (data.board !== 'auto') url.searchParams.set('board', data.board);else url.searchParams.delete('board');
-      for (const [key, value] of [['event', requestedEvent], ['music', data.board === 'music' ? requestedMusic : ''],['band',band.value]]) {
-        value ? url.searchParams.set(key, value) : url.searchParams.delete(key);
-      }
-      history.replaceState(history.state, '', url);
+      updateUrl(unranked() ? 'auto' : data.board);
     } catch (error) {
-      if (request === generation && (error.name !== 'AbortError' || timedOut)) {
+      if (request === generation && !unranked() && (error.name !== 'AbortError' || timedOut)) {
         lastData = null; failedAppend = append;autoPaused=true;retry.hidden = false;
         status.dataset.state = 'error';status.textContent = en ? 'Could not load rankings. Please try again.' : '榜单加载失败，请稍后重试。';
       }
@@ -477,6 +521,7 @@ export function installPlayerRankings(root) {
     if (!teaserHost || !server) return;
     cancelPendingTeaser();
     const mySeq = ++teaserSeq;
+    if (unranked()) { teaserHost.hidden = true; return; }
     const scope = {
       serverId: server,
       eventId: requestedEvent || lastData?.eventId || null,

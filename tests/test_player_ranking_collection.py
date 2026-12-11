@@ -315,6 +315,48 @@ class RankingCollectionTests(unittest.TestCase):
             self.assertEqual(json.loads((root / 'state/status.json').read_text())['status'], 'waiting')
             profile.assert_not_called(); capture.assert_not_called()
 
+    def test_unranked_active_event_waits_without_login_or_replacing_rankings(self):
+        trial = {'id': 2, 'name': 'Trial', 'schedule': {'startAt': '2026/10/09 12:00:00',
+                                                         'endAt': '2026/10/17 20:59:59'},
+                 'ranking': {'configured': {'eventPoints': False, 'music': False, 'totalMusic': False}}}
+        files = content_fixture([trial])
+        now = datetime(2026, 10, 10, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            observations = root / 'observations'
+            previous = publish_observation({'schemaVersion': 1, 'serverId': 'global-hmt',
+                'observedAt': '2026-10-08T00:00:00Z', 'expiresAt': '2026-10-08T00:15:00Z',
+                'boards': [{'eventId': '1', 'type': 'event-points', 'entries': []}]}, observations, 'global-hmt')
+            original = previous.read_bytes()
+            with patch('tools.collect_player_rankings.read_current_content_plan',
+                       side_effect=lambda base: read_current_content_plan(base, now=now, fetch_bytes=files.__getitem__)), \
+                 patch('tools.collect_player_rankings.Profile.from_resources') as profile, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                code = main(['--root', str(observations), '--state-dir', str(root / 'state'),
+                             '--sdk-resources', str(root / 'unused.xml')])
+            self.assertEqual(code, 0)
+            status = json.loads((root / 'state/status.json').read_text())
+            self.assertEqual((status['status'], status['reason'], status['eventId'], status['paused']),
+                             ('waiting', 'event_rankings_disabled', 2, False))
+            self.assertIsNotNone(datetime.fromisoformat(status['observedAt']).utcoffset())
+            profile.assert_not_called()
+            self.assertEqual(previous.read_bytes(), original)
+            self.assertFalse((root / 'state/event-plans').exists())
+
+    def test_missing_songs_do_not_make_a_ranked_event_unranked(self):
+        event = {'id': 2, 'name': 'Ranked', 'schedule': {'startAt': '2026/10/09 12:00:00',
+                                                          'endAt': '2026/10/17 20:59:59'},
+                 'ranking': {'configured': {'eventPoints': False, 'music': True, 'totalMusic': False}},
+                 'challengeSongs': []}
+        now = datetime(2026, 10, 10, tzinfo=timezone.utc)
+        def select():
+            return read_current_content_plan('https://example.invalid', now=now,
+                                             fetch_bytes=content_fixture([event]).__getitem__)
+        with self.assertRaises(ValueError):
+            select()
+        event['ranking']['configured']['totalMusic'] = True
+        self.assertEqual(select()['boards'], [{'type': 'total-music'}])
+
     def test_invalid_current_content_does_not_permanently_pause_selection(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -540,6 +582,20 @@ class RankingCollectionTests(unittest.TestCase):
             self.assertEqual(plan['boards'], [{'type':'music', 'musicId':'100063', 'musicName':'Song', 'challengeMusicId':3}, {'type':'total-music'}])
             self.assertEqual(plan['uncollectedBoards'], [])
             with self.assertRaises(ValueError): read_plan(root, 99)
+
+            unranked = {'_id': 2, '_isRankingDisabled': True, '_isMusicRankingDisabled': True,
+                        '_isTotalMusicRankingDisabled': True}
+            (root / 'MasterEvent.json').write_text(json.dumps({'_allData': [unranked]}))
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = main(['--master-dir', str(root), '--event', '2', '--root', str(root / 'observations'),
+                             '--state-dir', str(root / 'state'), '--sdk-resources', str(root / 'unused.xml')])
+            self.assertEqual(code, 0)
+            status = json.loads((root / 'state/status.json').read_text())
+            self.assertEqual((status['reason'], status['eventId']), ('event_rankings_disabled', 2))
+            del unranked['_isRankingDisabled']
+            (root / 'MasterEvent.json').write_text(json.dumps({'_allData': [unranked]}))
+            with self.assertRaises(ValueError):
+                read_plan(root, 2)
 
     def test_invalid_snapshots_rejected_without_unhandled_exceptions(self):
         base = {'schemaVersion':1, 'serverId':'global-hmt', 'observedAt':'2026-09-30T00:00:00Z',

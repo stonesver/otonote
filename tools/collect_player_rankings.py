@@ -165,7 +165,7 @@ def _read_content_plan(base: str, *, now: datetime | None = None, fetch_bytes=No
         boards.append({'type': 'event-points'})
     if flags['totalMusic']:
         boards.append({'type': 'total-music'})
-    if not boards or len(boards) > 20:
+    if len(boards) > 20 or (not boards and (flags['eventPoints'] or flags['music'] or flags['totalMusic'])):
         raise ValueError('no_supported_boards_or_too_many_boards')
     return {'eventId': str(event['id']), 'eventName': event['name'], 'boards': boards, 'ttl': 900,
             'eventStartAt': _event_local_time(event['schedule']['startAt']).isoformat(),
@@ -213,7 +213,9 @@ def read_plan(master: Path, event_id: int, *, ttl: int = 900) -> dict:
         boards.append({'type': 'event-points'})
     if event.get('_isTotalMusicRankingDisabled') is False:
         boards.append({'type': 'total-music'})
-    if not boards or len(boards) > 20:
+    disabled = all(event.get(key) is True for key in
+                   ('_isRankingDisabled', '_isMusicRankingDisabled', '_isTotalMusicRankingDisabled'))
+    if len(boards) > 20 or (not boards and not disabled):
         raise ValueError('no_supported_boards_or_too_many_boards')
     return {'eventId': str(event_id), 'eventName': name(event, str(event_id)),
             'boards': boards, 'ttl': ttl, 'masterHashes': hashes,
@@ -418,7 +420,6 @@ def main(argv=None):
                 event_id = int(plan['eventId']) if plan else None
             elif args.event == 'auto':
                 plan = read_current_content_plan(args.content_base)
-                remember_plan(args.state_dir, plan, args.server)
                 event_id = int(plan['eventId']) if plan else None
             else:
                 try:
@@ -432,7 +433,13 @@ def main(argv=None):
                 result = {'status':'waiting', 'paused':False,
                           'reason':'no_ended_event_to_archive' if args.mode == 'finalize' else 'no_active_event'}
                 code = 0
+            elif args.mode == 'capture' and not plan['boards']:
+                result = {'status': 'waiting', 'paused': False, 'reason': 'event_rankings_disabled',
+                          'observedAt': datetime.now(timezone.utc).isoformat()}
+                code = 0
             else:
+                if args.mode == 'capture' and args.event == 'auto':
+                    remember_plan(args.state_dir, plan, args.server)
                 stage = 'configuration'
                 plan = {**plan, 'serverId': args.server}
                 profile = Profile.from_resources(args.sdk_resources)

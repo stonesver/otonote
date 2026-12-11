@@ -25,8 +25,18 @@ export function rankingEventLabel(event, en = false) {
   return `${event.name} · ${(state[event.state] || state.unknown)[Number(en)]}${event.isFinal ? (en ? ' · Final record' : ' · 最终记录') : ''}`;
 }
 
+export function isUnrankedEvent(event, snapshots = []) {
+  const flags = event?.rankingConfigured;
+  return flags?.eventPoints === false && flags.music === false && flags.totalMusic === false
+    && !snapshots.some(snapshot => snapshot.id === event.id);
+}
+
 export function rankingEventForBand(events, band, requested = '') {
-  if (!band || band === 'all') return requested;
+  if (!band || band === 'all') {
+    if (requested) return requested;
+    const active = events.find(event => event.state === 'active');
+    return isUnrankedEvent(active) ? active.id : '';
+  }
   const matching=filterRankingEvents(events,band);
   return matching.some(event=>event.id===requested) ? requested : matching[0]?.id || '';
 }

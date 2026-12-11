@@ -3,11 +3,12 @@ import hashlib
 import json
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from io import BytesIO
 from email.message import Message
 
 from tools.publish_arena_band_icons import publish, canonical, verify_public
+from tools.r2_content import S3Bucket
 
 
 class Bucket:
@@ -25,6 +26,26 @@ class Bucket:
 
 
 class ArenaBandIconTests(unittest.TestCase):
+    def test_static_inventory_accepts_public_files_only_under_versioned_prefix(self):
+        client = Mock()
+        bucket = S3Bucket(client, 'assets')
+        version = 'b' * 24
+        prefix = f'content/static/{version}/'
+        key = prefix + 'public/images/filter-bands/band-1.png'
+        item = {'Key': key, 'ETag': 'etag', 'Size': 20}
+        client.list_objects_v2.return_value = {'Contents': [item]}
+        self.assertEqual(bucket.list_identities(prefix), {key: (20, 'etag')})
+        client.list_objects_v2.assert_called_once_with(Bucket='assets', Prefix=prefix, MaxKeys=1000)
+        client.reset_mock()
+        for invalid in ('content/static/', 'content/static/bad/', f'content/access/{version}/',
+                        f'content/reviews/{version}/'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'namespace'):
+                bucket.list_identities(invalid)
+        client.list_objects_v2.assert_not_called()
+        item['Key'] = prefix + 'public/../private'
+        with self.assertRaisesRegex(ValueError, 'unsafe public content path'):
+            bucket.list_identities(prefix)
+
     def test_checked_in_release_identity_matches_published_manifest(self):
         inventory = json.loads((Path(__file__).resolve().parents[1] / 'site/src/lib/arena-band-icons.json').read_text())
         manifest = canonical({'schemaVersion': 1, 'kind': 'arena-band-icons', 'files': inventory['files']})

@@ -9,7 +9,7 @@ on:
         type: choice
         options: [global, jp]
       publication:
-        description: Original Actions run ID and attempt; omit only for bootstrap
+        description: Original Actions run ID and attempt for publication-specific modes
         required: false
         type: string
       mode:
@@ -17,7 +17,10 @@ on:
         required: true
         default: verify
         type: choice
-        options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, inventory, bootstrap, migrate-allowlist]
+        options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, inventory, bootstrap, migrate-allowlist, seed-first-seen-dry-run, seed-first-seen-apply]
+      stable_timestamp:
+        description: Verified first-publication time for media shared by both snapshots (Unix seconds, seed modes only)
+        type: string
       target:
         description: Review item, event group, batch selection, or Global rules repair (growth-rules or arena-rules)
         type: string
@@ -60,6 +63,7 @@ jobs:
       REGION: ${{ inputs.region }}
       PUBLICATION: ${{ inputs.publication }}
       MODE: ${{ inputs.mode }}
+      STABLE_TIMESTAMP: ${{ inputs.stable_timestamp }}
       REVIEW_REVISION: ${{ inputs.revision }}
       REVIEW_TARGET: ${{ inputs.target }}
       PUBLISH_AT: ${{ inputs.publish_at }}
@@ -91,6 +95,13 @@ jobs:
         run: |
           set -euo pipefail
           case "$MODE" in
+            seed-first-seen-dry-run|seed-first-seen-apply)
+              args=(--region "$REGION" "--${MODE#seed-first-seen-}")
+              if [[ -n "$STABLE_TIMESTAMP" ]]; then
+                [[ "$STABLE_TIMESTAMP" =~ ^[1-9][0-9]*$ ]] || { echo "stable_timestamp must be a positive Unix timestamp" >&2; exit 1; }
+                args+=(--stable-timestamp "$STABLE_TIMESTAMP")
+              fi
+              python -m tools.seed_media_first_seen "${args[@]}" > "$RUNNER_TEMP/review-result.json" ;;
             bootstrap)
               [[ "$REGION" == global && -z "$PUBLICATION" ]] || exit 1
               python -m tools.publication_review bootstrap > "$RUNNER_TEMP/review-result.json" ;;

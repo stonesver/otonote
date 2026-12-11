@@ -36,11 +36,14 @@ class SeedMediaFirstSeenTests(unittest.TestCase):
                 seed.main([*options, '--dry-run'])
             report = json.loads(output.getvalue())
             self.assertFalse(report['applied'])
+            self.assertEqual(report['status'], 'planned')
             self.assertEqual((report['currentMedia'], report['baselineMedia'], report['recentMedia']), (2, 1, 1))
             self.assertEqual(r2_shared_media.load_first_seen(self.bucket, 'jp'), {})
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 seed.main([*options, '--apply'])
-            self.assertTrue(json.loads(output.getvalue())['applied'])
+            report = json.loads(output.getvalue())
+            self.assertTrue(report['applied'])
+            self.assertEqual(report['status'], 'seeded')
 
         expected = {sha(b'public image'): stable, sha(b'current only'): now}
         self.assertEqual(r2_shared_media.load_first_seen(self.bucket, 'jp'), expected)

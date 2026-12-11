@@ -217,7 +217,7 @@ class S3Bucket:
         # Bounded, strongly consistent listing. ETags are only compared with a
         # catalog issued after SHA-256 readback; listing alone proves no digest.
         shared = prefix == "content/blobs/"
-        if not shared and not re.fullmatch(r"content/releases/[a-f0-9]{24}/", prefix):
+        if not shared and not re.fullmatch(r"content/(?:releases|static)/[a-f0-9]{24}/", prefix):
             raise ValueError("unexpected verified object namespace")
         result, token, seen = {}, None, set()
         for _ in range(1000):

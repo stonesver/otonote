@@ -23,6 +23,18 @@ flowchart LR
 ## 开发与交付入口
 
 - 每项任务使用独立分支；并行开发使用独立 worktree，避免把他人的未完成修改打包。
+
+### 分支与合并发布流程
+
+`main` 保持为 GitHub 默认分支与唯一生产发布分支。`.github/workflows/static-site.yml` 会在 `main` 的 `Public source checks` push CI 成功后自动部署静态站，也会在内容管线更新或定时任务时拉取默认分支最新通过验证的提交上线。
+
+- **日常开发与集成分支 `staging`**：所有常规功能、修复、重构和文档修改统一基于 `origin/staging` 开出独立分支或 worktree，并将 PR 提交到 `staging`（例如 `gh pr create --base staging`）。合入 `staging` 仍会运行完整 `Public source checks` 离线门禁与候选构建，但不会触发线上静态站部署。
+- **定期合并发布（`staging -> main`）**：积累一批验证通过的改动后，由 `staging` 向 `main` 发起 Release PR。合入 `main` 时**使用普通 Merge commit（不要 Squash）**，以保持 `staging` 与 `main` 的提交祖先一致；合入后由 `main` 的 push CI 自动触发一次统一发布。
+- **紧急修复（`hotfix/* -> main`）**：仅在明确授权的线上紧急修复时，从 `origin/main` 切出 `hotfix/<topic>` 并向 `main` 提 PR；发布完成后立即将 `origin/main` 合并回 `staging`，避免两分支长期分叉。
+- **防误合护栏**：
+  - 本地启用 `.githooks/`（`git config core.hooksPath .githooks`）后，`.githooks/pre-push` 会拦截直接推送到 `main` 的操作；确需紧急放行时显式设置 `ALLOW_MAIN_PUSH=1`。
+  - `.github/workflows/pr-target-guard.yml` 会在 PR 指向 `main` 时校验来源，非同仓库 `staging`、`release/*` 或 `hotfix/*` 的 PR 会直接失败拦截。
+
 - PR 验证不下载整套游戏资源。CI 使用已提交的合成样例及计分回放样例，执行来源检查、依赖安装、离线测试和独立网页构建。
 - 本地预览：先执行 `npm --prefix site ci`，再执行 `bash scripts/build-web-client.sh --preview output/code-preview`。输出目录必须尚不存在；再次预览使用新的目录名。预览清单明确标记 `local-preview`，正式发布入口拒绝此产物。
 - 计算边界与结果组件检查：`npm --prefix site run check:calculation`。该入口执行 `tsc` 严格检查及 `svelte-check`，独立网页构建也会执行；范围由 `site/tsconfig.calculation.json` 管理，不代表全部旧 JavaScript 已完成类型迁移。类型反例覆盖消息结构，并在内存中修改真实调用点的目标名、取消消息、报告状态和样本种子，确认错误会被拦截；Worker 回放检查实际结果一致性。控制器回归覆盖取消后的重算与旧消息隔离。

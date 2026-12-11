@@ -1,0 +1,42 @@
+name: PR target branch guard
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  check-target:
+    runs-on: ubuntu-latest
+    env:
+      BASE_REF: ${{ github.base_ref }}
+      HEAD_REF: ${{ github.head_ref }}
+      HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      BASE_REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Enforce staging-first PR target policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$BASE_REF" != "main" ]]; then
+            echo "Allowed: PR #${PR_NUMBER} targets '$BASE_REF' (not main)."
+            exit 0
+          fi
+
+          if [[ "$HEAD_REPO" == "$BASE_REPO" ]] && [[ "$HEAD_REF" == "staging" || "$HEAD_REF" == release/* || "$HEAD_REF" == hotfix/* ]]; then
+            echo "Allowed: same-repo '$HEAD_REF' -> 'main' release or hotfix PR."
+            exit 0
+          fi
+
+          msg="PR #${PR_NUMBER} targets 'main' from '${HEAD_REPO}:${HEAD_REF}'. Pushes to 'main' trigger automatic production deployment; routine PRs must target 'staging' (for example: gh pr edit ${PR_NUMBER} --base staging). Only same-repo 'staging', 'release/*', or 'hotfix/*' branches may target 'main'."
+          echo "::error::$msg"
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### PR target branch blocked"
+              echo ""
+              echo "$msg"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 1

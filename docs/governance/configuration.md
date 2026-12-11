@@ -33,7 +33,7 @@ python3 tools/repository_hygiene.py scan --scope tracked \
 python3 tools/repository_hygiene.py scan --scope working \
   --report output/governance-private/hygiene-working.json
 
-# 可选：启用提交前检查（影响当前工作副本）。
+# 可选：启用仓库 Git 钩子（pre-commit 脱敏检查 + pre-push 拦截直推 main，影响当前工作副本）。
 git config core.hooksPath .githooks
 ```
 

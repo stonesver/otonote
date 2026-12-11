@@ -8,7 +8,7 @@ from tests.test_r2_content import fixture
 from tests.test_r2_shared_media import TrackedBucket, reseal
 from tools import publication_review as review, r2_content, r2_publication
 from tools.r2_content import canonical, digest
-from tools.r2_shared_media import SharedMediaResolver, _control
+from tools.r2_shared_media import SharedMediaResolver, _control, load_first_seen
 
 
 class ItemPublicationTests(unittest.TestCase):
@@ -146,8 +146,13 @@ class ItemPublicationTests(unittest.TestCase):
             repair_trial(current, incoming, catalog, [], 2, songs)
 
     def test_group_hold_partial_publish_then_withdraw_and_reapprove(self):
+        baseline = load_first_seen(self.bucket, 'global')
+        single_sha = digest(b'single.m4a')
+        self.assertEqual(set(baseline), {digest(b'public image')})
         self.decide('hold','group-event-4')
-        self.decide('publish','music-3')
+        with patch('tools.r2_shared_media.time.time', return_value=1_800_000_000):
+            self.decide('publish','music-3')
+        self.assertEqual(load_first_seen(self.bucket, 'global'), {**baseline, single_sha: 1_800_000_000})
         first, docs, files = self.public()
         self.assertIn('public/media/single.m4a',files)
         for name in ('held.m4a','orphan.png','card.png'):
@@ -167,7 +172,9 @@ class ItemPublicationTests(unittest.TestCase):
         self.assertNotIn('Single',str(docs))
         self.assertFalse(review.has_access(self.bucket,first,'global'))
         self.assertFalse(review.authorize(self.bucket, first, 'global', write=True))
-        self.decide('publish','music-3')
+        with patch('tools.r2_shared_media.time.time', return_value=1_800_000_100):
+            self.decide('publish','music-3')
+        self.assertEqual(load_first_seen(self.bucket, 'global')[single_sha], 1_800_000_000)
         last, _, files = self.public()
         self.assertTrue(review.has_access(self.bucket,last,'global'))
         self.assertIn('public/media/single.m4a', files)
@@ -257,7 +264,9 @@ class ItemPublicationTests(unittest.TestCase):
 
         self.assertEqual(self.decide('publish', 'growth-rules')['status'], 'published')
         _, docs, media = self.public()
-        self.assertEqual(media, before_media)
+        times = load_first_seen(self.bucket, 'global')
+        self.assertEqual(media, {name: {**record, 'firstPublishedAt': times[record['sha256']]}
+                                 for name, record in before_media.items()})
         for locale in ('zh-CN', 'en'):
             rules = next(v for k, v in docs.items() if k.endswith(f'/{locale}/_supplemental/formal-scoring-rules.json'))
             self.assertEqual(rules['tables']['MemberCard'], [{'_id': 87, '_leaderSkillID': 10}])

@@ -397,7 +397,7 @@ def run(bucket, region, row, etag, source_run):
                 filter_media(bucket, media, cover_holds, view.blocked_cover_paths)
             if not entire:
                 check_view(view, media, hidden, paths, hashes)
-            upload_snapshot(bucket, view.target, manifest, files, media, 8)
+            upload_snapshot(bucket, view.target, manifest, files, media, 8, region)
             pointer = {**base, 'manifest': view.root + 'manifest.json', 'sha256': files['manifest.json']}
             pointer.pop('libraryPointers', None)
             signatures = load_signatures(bucket, region, source if entire else expected)

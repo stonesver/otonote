@@ -10,13 +10,18 @@ import json
 import mimetypes
 from pathlib import Path
 import re
+import time
 
-from tools.r2_content import (SHA256, RELEASE, canonical, digest, check_public_path,
+from tools.r2_content import (SHA256, RELEASE, SMALL_LIMIT, canonical, digest, check_public_path,
                               file_hash, same_object, _run_bounded)
 
 LAYOUT = "shared-media-v1"
+LAYOUT_V2 = "shared-media-v2"
+LAYOUTS = (LAYOUT, LAYOUT_V2)
 MAX_INDEX = 4 * 1024 * 1024
 MAX_FILES = 100_000
+MEDIA_FIELDS = {"sha256", "bytes", "etag", "contentType"}
+REGIONS = ("global", "jp")
 
 
 def is_shared(name):
@@ -41,8 +46,8 @@ def blob_key(sha):
     return "content/blobs/" + sha
 
 
-def _json(raw):
-    if not isinstance(raw, bytes) or len(raw) > MAX_INDEX:
+def _json(raw, *, limit=MAX_INDEX):
+    if not isinstance(raw, bytes) or len(raw) > limit:
         raise ValueError("invalid shared media index size")
     def pairs(values):
         result = {}
@@ -57,14 +62,19 @@ def _json(raw):
     return value
 
 
-def _record(record):
-    if (not isinstance(record, dict) or set(record) != {"sha256", "bytes", "etag", "contentType"}
+def _record(record, layout=LAYOUT):
+    if (not isinstance(record, dict) or not MEDIA_FIELDS <= set(record)
+            or set(record) - MEDIA_FIELDS - {"firstPublishedAt"}
             or not isinstance(record["sha256"], str) or not SHA256.fullmatch(record["sha256"])
             or type(record["bytes"]) is not int or record["bytes"] < 0
             or not isinstance(record["etag"], str) or not re.fullmatch(r'"[A-Za-z0-9-]{1,128}"', record["etag"])
             or not isinstance(record["contentType"], str)
             or not re.fullmatch(r"[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+", record["contentType"])):
         raise ValueError("invalid shared media record")
+    if "firstPublishedAt" in record:
+        stamp = record["firstPublishedAt"]
+        if layout != LAYOUT_V2 or type(stamp) is not int or stamp <= 0:
+            raise ValueError("invalid shared media first publication time")
     return record
 
 
@@ -79,7 +89,7 @@ class SharedMediaResolver:
         if raw is None:
             return
         value = _json(raw)
-        if (value.get("schemaVersion") != 1 or value.get("layout") != LAYOUT
+        if (value.get("schemaVersion") != 1 or value.get("layout") not in LAYOUTS
                 or value.get("releaseId") != release_id
                 or value.get("manifestSha256") != digest(manifest_raw)
                 or not isinstance(value.get("inventorySha256"), str)
@@ -112,7 +122,7 @@ class SharedMediaResolver:
             check_public_path(path)
             if not is_shared(path) or shard_name(path) != name:
                 raise ValueError("invalid shared media logical path")
-            _record(record)
+            _record(record, self.descriptor["layout"])
         self.cache[name] = files
         return files
 
@@ -141,6 +151,82 @@ def _control(bucket):
         value = bucket.get(key)
         return value[0] if value else None
     return read
+
+
+def first_seen_key(region):
+    if region not in REGIONS:
+        raise ValueError("invalid shared media region")
+    return f"content/reviews/{region}/media-first-seen.json"
+
+
+def _first_seen(raw, region):
+    value = _json(raw, limit=SMALL_LIMIT)
+    entries = value.get("bySha256")
+    if (value.get("schemaVersion") != 1 or value.get("region") != region
+            or type(value.get("updatedAt")) is not int or value["updatedAt"] <= 0
+            or not isinstance(entries, dict)):
+        raise ValueError("invalid media first seen ledger")
+    for sha, stamp in entries.items():
+        if not SHA256.fullmatch(sha) or type(stamp) is not int or stamp <= 0:
+            raise ValueError("invalid media first seen entry")
+    return entries
+
+
+def load_first_seen(bucket, region):
+    """Read the public first-publication ledger. A missing ledger is empty."""
+    item = bucket.get(first_seen_key(region))
+    return _first_seen(item[0], region) if item else {}
+
+
+def merge_first_seen(bucket, region, shas, now, *, first_published_at=None):
+    """Append newly public media without changing already recorded times."""
+    stamp = now if first_published_at is None else first_published_at
+    if type(now) is not int or type(stamp) is not int or not 0 < stamp <= now:
+        raise ValueError("invalid media first seen timestamp")
+    key = first_seen_key(region)
+    shas = set(shas)
+    if any(not isinstance(sha, str) or not SHA256.fullmatch(sha) for sha in shas):
+        raise ValueError("invalid shared media digest")
+    for _ in range(8):
+        item = bucket.get(key)
+        merged = _first_seen(item[0], region) if item else {}
+        added = shas - merged.keys()
+        if not added:
+            return merged
+        merged.update(dict.fromkeys(added, stamp))
+        raw = canonical({"schemaVersion": 1, "region": region, "updatedAt": now, "bySha256": merged})
+        if len(raw) > SMALL_LIMIT:
+            raise ValueError("media first seen ledger exceeds R2 control object size limit")
+        try:
+            bucket.replace(key, raw, item[1] if item else None,
+                           content_type="application/json", cache_control="no-store")
+        except ValueError:
+            continue  # A concurrent grant recorded its own media first.
+        return merged
+    raise ValueError("media first seen ledger changed during publication")
+
+
+def snapshot_media_shas(bucket, pointer, region):
+    """Read the verified shared inventory bound to the public pointer."""
+    key = pointer["manifest"].lstrip("/")
+    identifier = key.split("/")[2]
+    read = _control(bucket)
+    if read(descriptor_key(identifier)) is None:
+        return set()
+    raw = read(key)
+    if raw is None:
+        raise ValueError("verified public manifest is missing")
+    from tools.materialize_r2_content import parse_manifest
+    parse_manifest(raw, pointer, identifier, region)
+    resolver = SharedMediaResolver(read, identifier, raw)
+    return {record["sha256"] for record in resolver.all_records().values()}
+
+
+def record_first_published(bucket, pointer, region):
+    """Start the cache window after authorization and before the public pointer CAS."""
+    shas = snapshot_media_shas(bucket, pointer, region)
+    if shas:
+        merge_first_seen(bucket, region, shas, int(time.time()))
 
 
 def _verified_etag(bucket, key, sha, size):
@@ -189,7 +275,46 @@ def _catalogs(bucket, release_id, manifest_raw):
     return known
 
 
-def upload(bucket, release, pointer_bytes, manifest, files, workers, progress=None):
+def seal_media_index(bucket, release_id, manifest_raw, files, media, region):
+    """Seal immutable shards, carrying publication times from the region's ledger."""
+    read = _control(bucket)
+    resolver = SharedMediaResolver(read, release_id, manifest_raw)
+    layout = resolver.descriptor["layout"] if resolver.descriptor else LAYOUT_V2
+    first_seen = load_first_seen(bucket, region) if layout == LAYOUT_V2 else {}
+    descriptor = {"schemaVersion": 1, "layout": layout, "releaseId": release_id,
+                  "manifestSha256": digest(manifest_raw), "inventorySha256": digest(canonical(files)), "shards": {}}
+    shards = {}
+    for name, row in media.items():
+        record = {field: row[field] for field in MEDIA_FIELDS}
+        shards.setdefault(shard_name(name), {})[name] = _record(record, layout)
+
+    for name, records in sorted(shards.items()):
+        key = resolver.prefix + name + ".json"
+        raw = read(key)
+        if raw is None:
+            for record in records.values():
+                if record["sha256"] in first_seen:
+                    record["firstPublishedAt"] = first_seen[record["sha256"]]
+            raw = canonical({"schemaVersion": 1, "releaseId": release_id, "files": records})
+        else:
+            # A retry preserves a previously written shard even if another
+            # publication has added timestamps since this upload began.
+            value = _json(raw)
+            stored = value.get("files")
+            if (value.get("schemaVersion") != 1 or value.get("releaseId") != release_id
+                    or not isinstance(stored, dict) or stored.keys() != records.keys()):
+                raise ValueError("immutable shared media index differs")
+            for path, row in stored.items():
+                _record(row, layout)
+                if any(row[field] != records[path][field] for field in MEDIA_FIELDS):
+                    raise ValueError("immutable shared media index differs")
+        _immutable(bucket, key, raw)
+        descriptor["shards"][name] = {"sha256": digest(raw), "bytes": len(raw)}
+    _immutable(bucket, descriptor_key(release_id), canonical(descriptor))
+    return layout
+
+
+def upload(bucket, release, pointer_bytes, manifest, files, workers, *, region, progress=None):
     release_id = manifest["root"].split("/")[-2]
     base = f"content/releases/{release_id}/"
     manifest_raw = (release / "manifest.json").read_bytes()
@@ -227,11 +352,9 @@ def upload(bucket, release, pointer_bytes, manifest, files, workers, progress=No
 
     outcomes = _run_bounded(sorted(unique.items()), transfer, workers, progress=progress)
     identities = {sha: etag for sha, etag, _, _ in outcomes}
-    shards = {}
-    for name, sha in sorted(media.items()):
-        record = {"sha256": sha, "bytes": (release / name).stat().st_size,
-                  "etag": identities[sha], "contentType": mimetypes.guess_type(name)[0] or "application/octet-stream"}
-        shards.setdefault(shard_name(name), {})[name] = _record(record)
+    records = {name: {"sha256": sha, "bytes": (release / name).stat().st_size,
+                      "etag": identities[sha], "contentType": mimetypes.guess_type(name)[0] or "application/octet-stream"}
+               for name, sha in media.items()}
 
     def direct(item):
         name, sha = item
@@ -252,17 +375,10 @@ def upload(bucket, release, pointer_bytes, manifest, files, workers, progress=No
                                          if not is_shared(name) and name != "manifest.json"), direct, workers, progress=progress)
     from tools.content_publication import verify_tree
     verify_tree(release, files, exclude=(".receipt.json",))
-    descriptor = {"schemaVersion": 1, "layout": LAYOUT, "releaseId": release_id,
-                  "manifestSha256": digest(manifest_raw), "inventorySha256": digest(canonical(files)), "shards": {}}
-    prefix = descriptor_key(release_id).rsplit("/", 1)[0] + "/"
-    for name, records in sorted(shards.items()):
-        raw = canonical({"schemaVersion": 1, "releaseId": release_id, "files": records})
-        _immutable(bucket, prefix + name + ".json", raw)
-        descriptor["shards"][name] = {"sha256": digest(raw), "bytes": len(raw)}
-    _immutable(bucket, descriptor_key(release_id), canonical(descriptor))
+    layout = seal_media_index(bucket, release_id, manifest_raw, files, records, region)
     direct_outcomes.append(direct(("manifest.json", files["manifest.json"])))
-    return {"region": manifest.get("region", "global"), "releaseId": release_id,
-            "pointerSha256": digest(pointer_bytes), "files": len(files), "layout": LAYOUT,
+    return {"region": region, "releaseId": release_id,
+            "pointerSha256": digest(pointer_bytes), "files": len(files), "layout": layout,
             "uploaded": sum(direct_outcomes) + sum(row[2] for row in outcomes),
             "reused": len(direct_outcomes) - sum(direct_outcomes) + sum(not row[2] for row in outcomes),
             "mediaFiles": len(media), "uniqueMedia": len(unique), "mediaWithoutReadback": sum(row[3] for row in outcomes)}

@@ -17,7 +17,7 @@
 
 首次阅读代码可从[技术概览](docs/TECHNICAL_OVERVIEW.md)开始。较大的功能或架构调整建议先在 Issue 中说明问题、使用场景和预期范围；小的文档或拼写修正可以直接提交 PR。
 
-每项工作使用独立分支，并保留他人未完成的修改。PR 应说明具体问题、修改后的行为、验证结果及仍未验证的部分。涉及界面时附上桌面和手机宽度的截图；涉及数据规则时提供最小合成样例与可核对的来源。
+每项工作从 `origin/staging` 切出独立分支（并行开发使用独立 worktree），保留他人未完成的修改，并将常规 PR 提交到 **`staging`**（`base: staging`），不要直接提交到 `main`。只有经过批准的 `staging -> main` 合并发布（使用普通 Merge commit）或紧急 `hotfix/* -> main` 修复才会合入 `main`；完整发布流转与本地钩子见[开发与交付手册](docs/runbooks/development.md#分支与合并发布流程)。PR 应说明具体问题、修改后的行为、验证结果及仍未验证的部分。涉及界面时附上桌面和手机宽度的截图；涉及数据规则时提供最小合成样例与可核对的来源。
 
 项目自有代码与随附文档采用 [MIT License](LICENSE)。提交贡献前请确认自己有权按 MIT 许可提供相应内容，并阅读[源码与许可](docs/LICENSING.md)。如引入第三方实现，应保留来源、版权和适用许可；不要将无权提供的代码或素材放入 PR，也不要将游戏资源或第三方软件重新标记为本项目的 MIT 许可。
 
@@ -50,7 +50,7 @@ python3 -m tools.code_publication --source output/contribution-preview --verify-
 
 关于页面保留中文与英文；新增文字时同步维护两种语言。页面内站内链接使用现有区服/语言路径规则，避免切换到错误的内容版本。
 
-真实配置和发布资料继续留在仓库外。提交前按[配置与脱敏边界](docs/governance/configuration.md)检查变更；PR、构建产物或截图中也不要携带私有信息。提交 PR 不会自动部署线上站点。
+真实配置和发布资料继续留在仓库外。提交前按[配置与脱敏边界](docs/governance/configuration.md)检查变更；PR、构建产物或截图中也不要携带私有信息。向 `staging` 提交或合入 PR 不会触发线上站点部署；只有合入 `main` 并通过 `Public source checks` 才会自动触发静态站发布。
 
 ## 文档修改
 

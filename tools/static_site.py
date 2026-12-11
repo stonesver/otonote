@@ -158,7 +158,7 @@ def link_tree(source, dest):
                 os.link(file, to)
 
 
-def package(root, assets, origin, worker, worker_revision, *, epochs=None, pairs=None):
+def package(root, assets, origin, worker, worker_revision, *, epochs=None, pairs=None, render_releases=None):
     if not re.fullmatch(r"[a-z0-9-]+", worker):
         raise ValueError("Invalid Worker name")
     shell = (root / "code/current/index.html").read_bytes()
@@ -183,6 +183,11 @@ def package(root, assets, origin, worker, worker_revision, *, epochs=None, pairs
     (root / "worker.mjs").write_bytes(subprocess.check_output(
         ["git", "show", f"{worker_revision}:deploy/static-site.mjs"]
     ))
+    # A retained Worker revision may predate the shared policy parser.
+    if b"'./revoked.mjs'" in (root / "worker.mjs").read_bytes():
+        (root / "revoked.mjs").write_bytes(subprocess.check_output(
+            ["git", "show", f"{worker_revision}:deploy/revoked.mjs"]
+        ))
     config = {
         "name": worker,
         "main": "worker.mjs",
@@ -190,7 +195,8 @@ def package(root, assets, origin, worker, worker_revision, *, epochs=None, pairs
         "compatibility_flags": ["global_fetch_private_origin"],
         "workers_dev": True,
         "preview_urls": False,
-        "vars": {"SITE_ORIGIN": origin, "RENDER_EPOCHS": epochs or {}, "RENDER_PAIRS": pairs or {}},
+        "vars": {"SITE_ORIGIN": origin, "RENDER_EPOCHS": epochs or {}, "RENDER_PAIRS": pairs or {},
+                 "RENDER_RELEASES": render_releases or {}},
         "r2_buckets": [{"binding": "CONTENT", "bucket_name": os.environ.get("R2_PUBLIC_BUCKET", "otonote-public-content")}],
         "assets": {
             "directory": "assets",
@@ -371,12 +377,13 @@ def build(root, public, store, desired, live, origin, worker):
     if desired["code"] == live.get("inputs", {}).get("code"):
         # Older live records predate the Worker revision field.
         worker_revision = live.get("workerRevision", os.environ["VERIFIED_REVISION"])
-    epochs = {}
+    epochs, render_releases = {}, {}
     for region, pointer in desired['pointers'].items():
         identifier = pointer['manifest'].split('/')[3]
+        render_releases[region] = identifier
         raw = public.control(f'content/access/{identifier}.json')
         epochs[region] = json.loads(raw).get('epoch') if raw else None
-    package(root, assets, origin, worker, worker_revision, epochs=epochs, pairs=pairs)
+    package(root, assets, origin, worker, worker_revision, epochs=epochs, pairs=pairs, render_releases=render_releases)
     (root / "release.json").write_text(json.dumps({
         "inputs": desired, "pairs": pairs, "workerRevision": worker_revision,
     }))

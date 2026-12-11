@@ -1,5 +1,8 @@
+import {parseRevoked} from './revoked.mjs';
+
 /** Serve only public content keys from a private R2 bucket on /content/*. */
 const release = /^\/content\/releases\/([a-f0-9]{24})\/([A-Za-z0-9_./()\-]+)$/;
+const staticAsset = /^\/content\/static\/([a-f0-9]{24})\/([A-Za-z0-9_./()\-]+)$/;
 const pointer = new Map([
   ['/content/current.json', 'content/current.json'],
   ['/content/global/current.json', 'content/current.json'],
@@ -8,22 +11,31 @@ const pointer = new Map([
 
 export function contentKey(pathname) {
   if (pointer.has(pathname)) return {key: pointer.get(pathname), mutable: true};
-  const match = release.exec(pathname);
+  const staticMatch = staticAsset.exec(pathname);
+  const match = staticMatch ?? release.exec(pathname);
   if (!match) return null;
   const parts = match[2].split('/');
   if (parts.some(part => !part || part === '.' || part === '..' || part.startsWith('.'))
-      || !['manifest.json', 'en', 'zh-CN', 'public', 'recognition'].includes(parts[0])
-      || (parts[0] === 'manifest.json' && parts.length !== 1)
       || /\.(?:apk|secret|credentials)$/i.test(pathname)) return null;
+  if (staticMatch ? parts[0] !== 'public' || parts.length < 2
+    : !['manifest.json', 'en', 'zh-CN', 'public', 'recognition'].includes(parts[0])
+      || (parts[0] === 'manifest.json' && parts.length !== 1)) return null;
   return {key: pathname.slice(1), mutable: false};
 }
 
 const SHA256 = /^[a-f0-9]{64}$/;
+const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 const MAX_CONTROL_BYTES = 4 * 1024 * 1024;
 const MAX_CACHE_BYTES = 8 * 1024 * 1024;
 const bucketCaches = new WeakMap();
 const MAX_LOOKUP_BYTES = 1024 * 1024;
 const MAX_LOOKUPS = 4096;
+const IMMUTABLE_AGE_SECONDS = 14 * 86400;
+const ACCESS_CACHE_TTL_MS = 60_000;
+const POLICY_CACHE_TTL_MS = 5_000;
+const MAX_TIMED_CONTROLS = 256;
+const SHARED_LAYOUT_V2 = 'shared-media-v2';
+const SHARED_LAYOUTS = ['shared-media-v1', SHARED_LAYOUT_V2];
 const utf8 = new TextEncoder();
 
 async function hash(bytes) {
@@ -32,7 +44,7 @@ async function hash(bytes) {
 }
 
 function cacheFor(bucket) {
-  if (!bucketCaches.has(bucket)) bucketCaches.set(bucket, {entries: new Map(), bytes: 0, lookups: new Map(), lookupBytes: 0});
+  if (!bucketCaches.has(bucket)) bucketCaches.set(bucket, {entries: new Map(), bytes: 0, lookups: new Map(), lookupBytes: 0, timed: new Map()});
   return bucketCaches.get(bucket);
 }
 
@@ -98,8 +110,54 @@ async function control(bucket, key) {
   return bytes;
 }
 
+async function cachedControl(bucket, key, ttlMs, {parse, cacheMissing = false}) {
+  const cache = cacheFor(bucket).timed;
+  const hit = cache.get(key);
+  if (hit) {
+    cache.delete(key);
+    if (Date.now() < hit.expiresAt) {
+      cache.set(key, hit);
+      return hit.value;
+    }
+  }
+
+  const expiresAt = Date.now() + ttlMs;
+  const bytes = await control(bucket, key);
+  if (bytes === null && !cacheMissing) return null;
+  const value = bytes === null ? null : parse(JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes)));
+  // Parse and validate before caching. Unavailable controls must be retried.
+  cache.delete(key);
+  if (cache.size >= MAX_TIMED_CONTROLS) cache.delete(cache.keys().next().value);
+  cache.set(key, {value, expiresAt});
+  return value;
+}
+
 function record(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+async function staticManifest(bucket, id) {
+  const key = `content/static/${id}/manifest.json`;
+  const cache = cacheFor(bucket);
+  const stored = cache.entries.get(key);
+  if (stored) return stored.value;
+
+  const accessBytes = await control(bucket, `content/access/static/${id}.json`);
+  if (accessBytes === null) return null;
+  const decode = new TextDecoder('utf-8', {fatal: true});
+  const access = JSON.parse(decode.decode(accessBytes));
+  if (!record(access) || access.schemaVersion !== 1 || access.kind !== 'static-asset' || access.releaseId !== id
+      || typeof access.manifestSha256 !== 'string' || !SHA256.test(access.manifestSha256))
+    throw Error('Invalid static asset permission');
+
+  const bytes = await control(bucket, key);
+  if (bytes === null || await hash(bytes) !== access.manifestSha256)
+    throw Error('Missing or invalid static asset manifest');
+  const manifest = JSON.parse(decode.decode(bytes));
+  if (!record(manifest) || manifest.schemaVersion !== 1 || !record(manifest.files))
+    throw Error('Invalid static asset manifest');
+  // A published static permission and its authenticated manifest are immutable.
+  return remember(cache, key, manifest, accessBytes.byteLength + bytes.byteLength);
 }
 
 function sharedPath(path) {
@@ -125,7 +183,7 @@ async function sharedObject(bucket, id, path) {
     // Never cache absence: a release may be in the middle of publication.
     if (bytes === null) return null;
     descriptor = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
-    if (!record(descriptor) || descriptor.schemaVersion !== 1 || descriptor.layout !== 'shared-media-v1'
+    if (!record(descriptor) || descriptor.schemaVersion !== 1 || !SHARED_LAYOUTS.includes(descriptor.layout)
         || descriptor.releaseId !== id || (typeof descriptor.manifestSha256 !== 'string' || !SHA256.test(descriptor.manifestSha256))
         || (typeof descriptor.inventorySha256 !== 'string' || !SHA256.test(descriptor.inventorySha256)) || !record(descriptor.shards)
         || Object.keys(descriptor.shards).length > 16) throw Error('Invalid storage descriptor');
@@ -159,8 +217,12 @@ async function sharedObject(bucket, id, path) {
   // The bounded control body and its release identity/SHA were verified above.
   // Validate only this lookup, including cache hits: walking every unrelated
   // record in a large shard spends CPU on media this request will never read.
+  const hasPublicationTime = record(entry) && Object.hasOwn(entry, 'firstPublishedAt');
+  const entryFields = hasPublicationTime ? 'bytes,contentType,etag,firstPublishedAt,sha256' : 'bytes,contentType,etag,sha256';
   if (!sharedPath(path) || !contentKey(`/content/releases/${id}/${path}`) || !record(entry)
-      || Object.keys(entry).sort().join(',') !== 'bytes,contentType,etag,sha256'
+      || Object.keys(entry).sort().join(',') !== entryFields
+      || (hasPublicationTime && (descriptor.layout !== SHARED_LAYOUT_V2
+        || !Number.isSafeInteger(entry.firstPublishedAt) || entry.firstPublishedAt <= 0))
       || typeof entry.sha256 !== 'string' || !SHA256.test(entry.sha256) || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0
       || typeof entry.etag !== 'string' || !/^"[A-Za-z0-9-]{1,128}"$/.test(entry.etag)
       || typeof entry.contentType !== 'string' || !/^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/.test(entry.contentType))
@@ -182,24 +244,56 @@ export default {
     let shared = null;
     let reviewedChartKey;
     const match = release.exec(url.pathname);
+    const staticMatch = staticAsset.exec(url.pathname);
     try {
+      if (staticMatch) {
+        const manifest = await staticManifest(env.CONTENT, staticMatch[1]);
+        if (!manifest || !Object.hasOwn(manifest.files, staticMatch[2]))
+          return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
+      }
       if (match && env.PUBLICATION_REVIEW !== 'disabled') {
-        const bytes = await control(env.CONTENT, `content/access/${match[1]}.json`);
-        if (bytes === null) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
-        const access = JSON.parse(new TextDecoder().decode(bytes));
-        if (access.schemaVersion !== 1 || access.releaseId !== match[1]
-            || !['global', 'jp'].includes(access.region) || !SHA256.test(access.manifestSha256))
-          throw Error('Invalid publication permission');
-        const visibility = await control(env.CONTENT, `content/reviews/${access.region}/visibility.json`);
-        const epoch = visibility && JSON.parse(new TextDecoder().decode(visibility)).epoch;
-        if (visibility && !/^[a-f0-9]{24}$/.test(epoch)) throw Error('Invalid visibility epoch');
-        if ((access.epoch ?? null) !== epoch) {
+        const access = await cachedControl(env.CONTENT, `content/access/${match[1]}.json`, ACCESS_CACHE_TTL_MS, {
+          parse(value) {
+            if (!record(value) || value.schemaVersion !== 1 || value.releaseId !== match[1]
+                || !['global', 'jp'].includes(value.region)
+                || typeof value.manifestSha256 !== 'string' || !SHA256.test(value.manifestSha256)
+                || (value.epoch != null && (typeof value.epoch !== 'string' || !/^[a-f0-9]{24}$/.test(value.epoch))))
+              throw Error('Invalid publication permission');
+            return {region: value.region, epoch: value.epoch ?? null};
+          },
+        });
+        if (access === null) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
+        const [revoked, visibility] = await Promise.all([
+          cachedControl(env.CONTENT, `content/reviews/${access.region}/revoked.json`, POLICY_CACHE_TTL_MS, {
+            cacheMissing: true, parse: value => parseRevoked(value, access.region),
+          }),
+          cachedControl(env.CONTENT, `content/reviews/${access.region}/visibility.json`, POLICY_CACHE_TTL_MS, {
+            cacheMissing: true,
+            parse(value) {
+              if (typeof value?.epoch !== 'string' || !/^[a-f0-9]{24}$/.test(value.epoch))
+                throw Error('Invalid visibility epoch');
+              if (value.previousEpoch != null && (typeof value.previousEpoch !== 'string'
+                  || !/^[a-f0-9]{24}$/.test(value.previousEpoch))) throw Error('Invalid previous epoch');
+              return value;
+            },
+          }),
+        ]);
+        if (sharedPath(match[2])) shared = await sharedObject(env.CONTENT, match[1], match[2]);
+        const listed = revoked?.releases.has(match[1]);
+        if (shared?.sha256 ? revoked?.blobs.has(shared.sha256) : listed || revoked?.paths.has(match[2]))
+          return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
+        const epoch = visibility?.epoch ?? null;
+        // The precise writer covered the formerly active epoch. Permissions
+        // retired by older epoch-only withdrawals still need the legacy check.
+        const coveredMedia = listed && shared?.sha256 && visibility?.previousEpoch === access.epoch;
+        if (access.epoch !== epoch && !coveredMedia) {
           // Keep old image/audio URLs only for identical bytes that the clean
           // snapshot independently permits. Old aggregate JSON stays closed.
-          if (epoch && sharedPath(match[2])) {
-            const old = await sharedObject(env.CONTENT, match[1], match[2]);
+          const old = shared;
+          shared = null;
+          if (epoch && old?.key) {
             const clean = await sharedObject(env.CONTENT, epoch, match[2]);
-            if (old?.key && old.key === clean?.key) shared = clean;
+            if (old.key === clean?.key) shared = clean;
           }
           if (epoch && /^(?:zh-CN|en)\/music-charts\/music-chart-[0-9]+\.json$/.test(match[2])
               && await env.CONTENT.head(allowed.key)) {
@@ -208,13 +302,14 @@ export default {
           if (!shared && !reviewedChartKey) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
         }
       }
-      if (!shared && match && sharedPath(match[2])) shared = await sharedObject(env.CONTENT, match[1], match[2]);
+      if (match && env.PUBLICATION_REVIEW === 'disabled' && sharedPath(match[2]))
+        shared = await sharedObject(env.CONTENT, match[1], match[2]);
     } catch {
       return new Response(null, {status: 503, headers: {'Cache-Control': 'no-store'}});
     }
     if (shared?.missing) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
     const objectKey = shared?.key ?? reviewedChartKey ?? allowed.key;
-    // This cache is consulted only AFTER the fresh permission/withdrawal check.
+    // Consult the body cache after the applicable permission check.
     // Key by resolved immutable object, so an old chart URL cannot reuse the
     // body from a different clean snapshot. Internal keys are not public routes.
     const cache = !allowed.mutable && ctx && globalThis.caches?.default;
@@ -226,13 +321,18 @@ export default {
         cacheHeaders.set(name, request.headers.get(name));
     }
     const cacheRequest = new Request(cacheURL, {headers: cacheHeaders});
+    const reviewed = !staticMatch && env.PUBLICATION_REVIEW !== 'disabled';
+    const firstPublishedAt = shared?.firstPublishedAt;
+    const isStableMedia = reviewed && firstPublishedAt !== undefined
+      && Math.floor(Date.now() / 1000) - firstPublishedAt >= IMMUTABLE_AGE_SECONDS;
     const browserCache = allowed.mutable ? 'no-store'
-      : env.PUBLICATION_REVIEW === 'disabled' ? 'public, max-age=31536000, immutable'
+      : !reviewed || isStableMedia ? IMMUTABLE_CACHE
       : 'private, no-cache, must-revalidate';
     const deliver = async (response, cacheStatus) => {
       const headers = new Headers(response.headers);
       headers.set('Cache-Control', browserCache);
-      if (env.PUBLICATION_REVIEW !== 'disabled') headers.set('CDN-Cache-Control', 'no-store');
+      if (staticMatch || isStableMedia) headers.delete('CDN-Cache-Control');
+      else if (reviewed) headers.set('CDN-Cache-Control', 'no-store');
       if (cacheStatus) headers.set('X-Content-Cache', cacheStatus);
       if (request.method === 'HEAD') {
         await response.body?.cancel();
@@ -257,7 +357,7 @@ export default {
     object.writeHttpMetadata(headers);
     if (shared) headers.set('Content-Type', shared.contentType);
     headers.set('ETag', object.httpEtag);
-    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    headers.set('Cache-Control', IMMUTABLE_CACHE);
     headers.set('X-Content-Type-Options', 'nosniff');
     headers.set('Accept-Ranges', 'bytes');
     // R2 may report the full returned span even for an ordinary GET. Only a

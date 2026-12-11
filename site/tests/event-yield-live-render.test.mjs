@@ -69,7 +69,8 @@ test('result filters reset pagination, preserve focus and recover empty results 
  const nodes=n=>[n,...n.children.flatMap(nodes)],control=id=>q('results').querySelectorAll('.event-result-filter-control').find(n=>n.dataset.yieldResultFilter===id);
  control('toggle').listeners.click();
  const icons=badgeNodes();
- assert.deepEqual(icons.map(icon=>icon.src.split('/').pop()),['band-1.png','band-2.png']);
+ assert.deepEqual(icons.map(icon=>icon.src),[1,2].map(id=>
+  `/content/static/1221c48d0b3d88f5a17f092e/public/images/filter-bands/band-${id}.png`));
  const level=control('levels-26');level.focus();level.checked=true;let stopped=false;level.listeners.change({stopPropagation(){stopped=true;}});
  assert.equal(stopped,true);
  assert.ok(badgeNodes().every((icon,index)=>icon===icons[index]));

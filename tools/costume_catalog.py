@@ -49,7 +49,7 @@ def costume_icons(root, master):
     return result
 
 
-def project_costumes(master, catalog, *, live2d=None, icons_root=None):
+def project_costumes(master, catalog, *, live2d=None, icons_root=None, verified_icons=None, verified_posters=None):
     release = catalog['release']
     payload = {'schemaVersion': 1, 'contentReleaseId': release['id'],
                'region': release['region'], 'locale': release['locale'],
@@ -61,8 +61,8 @@ def project_costumes(master, catalog, *, live2d=None, icons_root=None):
     texts = unique(table(master, 'MasterText'), '_id', 'text')
     characters = unique(catalog['characters'], 'masterId', 'character')
     cards = unique(catalog['memberCards'], 'masterId', 'member card')
-    icons = costume_icons(icons_root, master)
-    posters = read_posters(Path(icons_root) / 'posters') if icons_root else {}
+    icons = costume_icons(icons_root, master) if verified_icons is None else verified_icons
+    posters = verified_posters if verified_posters is not None else (read_posters(Path(icons_root) / 'posters') if icons_root else {})
     if live2d is not None and live2d.get('releaseId') != release['id']:
         raise ValueError('costume models do not match content release')
     models = unique((live2d or {}).get('models', []), 'modelPath', 'published model path')

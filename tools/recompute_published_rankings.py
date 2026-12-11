@@ -20,8 +20,7 @@ import subprocess
 from tools.r2_content import (S3Bucket, SHA256, SMALL_LIMIT, canonical, digest,
     pointer_key, check_public_path, _run_bounded, same_object, TransferProgress,
     _promote_verified_pointer)
-from tools.r2_shared_media import (SharedMediaResolver, _control, _immutable,
-    descriptor_key, blob_key, shard_name, LAYOUT)
+from tools.r2_shared_media import SharedMediaResolver, _control, blob_key, seal_media_index
 from tools.materialize_r2_content import parse_pointer, parse_manifest, required_records
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -278,7 +277,7 @@ def recompute(bucket, region, expected, work, *, model, source_run, workers=8,
     if current is None or digest(current[0]) != expected:
         raise ValueError('published pointer changed during recomputation')
 
-    upload_snapshot(bucket, target, updated, new_files, media, workers)
+    upload_snapshot(bucket, target, updated, new_files, media, workers, region)
     if publication is not None:
         from tools.r2_publication import record_prepared
         saved_inventory = {name: {'sha256': sha, 'bytes': (target/name).stat().st_size}
@@ -291,7 +290,7 @@ def recompute(bucket, region, expected, work, *, model, source_run, workers=8,
     return {**report, **result}
 
 
-def upload_snapshot(bucket, target, manifest, new_files, media, workers):
+def upload_snapshot(bucket, target, manifest, new_files, media, workers, region):
     """Seal a derived snapshot, reusing the verified media bytes."""
     new_root = manifest['root']
     identifier = new_root.split('/')[3]
@@ -310,21 +309,8 @@ def upload_snapshot(bucket, target, manifest, new_files, media, workers):
                  progress=TransferProgress('upload-ranking-snapshot'))
     verified_media(bucket, media)
     inventory = {**new_files, **{name:row['sha256'] for name,row in media.items()}}
-    descriptor = {'schemaVersion':1,'layout':LAYOUT,'releaseId':identifier,
-                  'manifestSha256':digest(raw_manifest),'inventorySha256':digest(canonical(inventory)), 'shards':{}}
-    shards = {}
-    for name, row in media.items():
-        shards.setdefault(shard_name(name), {})[name] = row
-    prefix = descriptor_key(identifier).rsplit('/', 1)[0] + '/'
-    for name, records in sorted(shards.items()):
-        raw = canonical({'schemaVersion':1,'releaseId':identifier,'files':records})
-        _immutable(bucket, prefix+name+'.json', raw)
-        descriptor['shards'][name] = {'sha256':digest(raw),'bytes':len(raw)}
-    _immutable(bucket, descriptor_key(identifier), canonical(descriptor))
+    seal_media_index(bucket, identifier, raw_manifest, inventory, media, region)
     upload('manifest.json')
-    resolver = SharedMediaResolver(_control(bucket), identifier, raw_manifest)
-    if resolver.all_records() != media:
-        raise ValueError('new media references differ from verified source')
 
 
 def main():

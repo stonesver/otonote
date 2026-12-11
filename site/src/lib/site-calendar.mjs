@@ -4,7 +4,7 @@ import { validateArena } from './arena-context.mjs';
 import { validatedEvents } from './event-content.mjs';
 import { artifact, pageContext, snapshot } from '../runtime/content.mjs';
 import { currentServerContext } from './game-servers.mjs';
-import bandIcons from './arena-band-icons.json' with { type: 'json' };
+import { bandIconUrl } from './arena-band-icons.mjs';
 
 // Annual local calendar dates. Campaign rewards have separate operating periods.
 const anniversaries = [
@@ -38,13 +38,9 @@ export function siteCalendarForYear({ catalog, events, arena, serverId, year }) 
   const byPath = new Map(assets.map(asset => [asset.containerPath, asset]));
   const mediaUrl = asset => asset?.thumbnailUrl || asset?.previewUrl || null;
   const bandById = new Map((catalog.bands ?? []).map(band => [band.id, band]));
-  const bandCircleUrl = band => {
-    const key = band?.masterId ? `public/images/filter-bands/band-${band.masterId}.png` : '';
-    return key && bandIcons.files?.[key] ? `/content/releases/${bandIcons.releaseId}/${key}` : null;
-  };
   const entries = bandAnniversariesForYear(catalog.bands, year).map(entry => {
     const band = bandById.get(entry.id);
-    const icon = bandCircleUrl(band) || mediaUrl(byId.get(band?.logoAssetId));
+    const icon = bandIconUrl(band?.masterId) || mediaUrl(byId.get(band?.logoAssetId));
     return { ...entry, ...(icon ? { icon } : {}), ...(band?.mainColor ? { color: band.mainColor } : {}) };
   });
   for (const character of catalog.characters) {

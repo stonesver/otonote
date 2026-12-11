@@ -9,7 +9,7 @@ on:
         type: choice
         options: [global, jp]
       publication:
-        description: Original Actions run ID and attempt; omit only for bootstrap
+        description: Original Actions run ID and attempt for publication-specific modes
         required: false
         type: string
       mode:
@@ -17,7 +17,10 @@ on:
         required: true
         default: verify
         type: choice
-        options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, inventory, bootstrap]
+        options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, inventory, bootstrap, migrate-allowlist, seed-first-seen-dry-run, seed-first-seen-apply]
+      stable_timestamp:
+        description: Verified first-publication time for media shared by both snapshots (Unix seconds, seed modes only)
+        type: string
       target:
         description: Review item, event group, batch selection, or Global rules repair (growth-rules or arena-rules)
         type: string
@@ -29,6 +32,14 @@ on:
         description: Confirmed publication time as Unix seconds (schedule only)
         required: false
         type: string
+      confirm_early_publish:
+        description: Explicitly confirm immediate publication before the configured opening
+        type: boolean
+        default: false
+      confirm_approved_updates:
+        description: Include pending updates to previously approved entities
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -52,9 +63,12 @@ jobs:
       REGION: ${{ inputs.region }}
       PUBLICATION: ${{ inputs.publication }}
       MODE: ${{ inputs.mode }}
+      STABLE_TIMESTAMP: ${{ inputs.stable_timestamp }}
       REVIEW_REVISION: ${{ inputs.revision }}
       REVIEW_TARGET: ${{ inputs.target }}
       PUBLISH_AT: ${{ inputs.publish_at }}
+      CONFIRM_EARLY_PUBLISH: ${{ inputs.confirm_early_publish }}
+      CONFIRM_APPROVED_UPDATES: ${{ inputs.confirm_approved_updates }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,6 +76,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
       - name: Install transport dependencies
         run: |
           python -m pip install --require-hashes -r tools/python-security-requirements.txt
@@ -71,14 +88,25 @@ jobs:
         run: python -m tools.r2_run_record --status running
       - name: Verify or publish the saved artifact
         id: promote
+        env:
+          CF_PURGE_API_TOKEN: ${{ secrets.CF_PURGE_API_TOKEN }}
+          CF_ZONE_ID: ${{ vars.CF_ZONE_ID || secrets.CF_ZONE_ID }}
+          CF_PUBLIC_ORIGIN: ${{ vars.CF_PUBLIC_ORIGIN }}
         run: |
           set -euo pipefail
           case "$MODE" in
+            seed-first-seen-dry-run|seed-first-seen-apply)
+              args=(--region "$REGION" "--${MODE#seed-first-seen-}")
+              if [[ -n "$STABLE_TIMESTAMP" ]]; then
+                [[ "$STABLE_TIMESTAMP" =~ ^[1-9][0-9]*$ ]] || { echo "stable_timestamp must be a positive Unix timestamp" >&2; exit 1; }
+                args+=(--stable-timestamp "$STABLE_TIMESTAMP")
+              fi
+              python -m tools.seed_media_first_seen "${args[@]}" > "$RUNNER_TEMP/review-result.json" ;;
             bootstrap)
               [[ "$REGION" == global && -z "$PUBLICATION" ]] || exit 1
               python -m tools.publication_review bootstrap > "$RUNNER_TEMP/review-result.json" ;;
-            inventory)
-              python -m tools.publication_review inventory --region "$REGION" > "$RUNNER_TEMP/review-result.json" ;;
+            inventory|migrate-allowlist)
+              python -m tools.publication_review "$MODE" --region "$REGION" > "$RUNNER_TEMP/review-result.json" ;;
             verify|promote)
               python -m tools.r2_publication "$MODE" --region "$REGION" \
                 --publication "$PUBLICATION" --source-run "retry-${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" \
@@ -87,6 +115,8 @@ jobs:
               args=()
               if [[ -n "$REVIEW_TARGET" ]]; then args+=(--target "$REVIEW_TARGET"); fi
               if [[ "$MODE" == schedule ]]; then args+=(--publish-at "$PUBLISH_AT"); fi
+              if [[ "$CONFIRM_EARLY_PUBLISH" == true ]]; then args+=(--confirm-early-publish); fi
+              if [[ "$CONFIRM_APPROVED_UPDATES" == true ]]; then args+=(--confirm-approved-updates); fi
               python -m tools.publication_review "$MODE" --region "$REGION" \
                 --publication "$PUBLICATION" --revision "$REVIEW_REVISION" "${args[@]}" \
                 --source-run "review-${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" > "$RUNNER_TEMP/review-result.json" ;;

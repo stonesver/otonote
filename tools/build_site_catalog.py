@@ -50,7 +50,7 @@ from tools.high_score_rating import (  # noqa: E402
     HighScoreRatingError,
     build_high_score_rating,
 )
-from tools.arena_content import build_arena_content
+from tools.arena_content import build_arena_content, validate_arena_publication
 from tools.arena_rank import (  # noqa: E402
     ArenaRankError,
     build_arena_rank,
@@ -367,7 +367,7 @@ def load_json(path: Path, default: Any) -> Any:
 
 
 def texture_records(
-    manifest: dict[str, Any], extracted_root: Path
+    manifest: dict[str, Any], extracted_root: Path, sealed_textures=None
 ) -> list[dict[str, Any]]:
     records = []
     for raw in manifest.get("assets", []):
@@ -377,7 +377,10 @@ def texture_records(
         if (raw.get("type") != "Texture2D" and not is_functional_sprite) or not raw.get("exported_file"):
             continue
         source = extracted_root / str(raw["exported_file"])
-        if not source.is_file():
+        if sealed_textures is None:
+            if not source.is_file():
+                continue
+        elif stable_id("asset", raw) not in sealed_textures:
             continue
         record = dict(raw)
         record["source_file"] = source
@@ -613,6 +616,7 @@ def asset_from_record(
     media_root: Path,
     skip_media: bool,
     release_id: str,
+    sealed_textures: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     asset_id = stable_id("asset", record)
     source = Path(record["source_file"])
@@ -629,8 +633,8 @@ def asset_from_record(
         "objectType": record.get("type", "Texture2D"),
         "width": int(record.get("width") or 0),
         "height": int(record.get("height") or 0),
-        "byteSize": source.stat().st_size,
-        "sha256": file_sha256(source),
+        "byteSize": sealed_textures[asset_id]["byteSize"] if sealed_textures is not None else source.stat().st_size,
+        "sha256": sealed_textures[asset_id]["sha256"] if sealed_textures is not None else file_sha256(source),
         "sourcePath": display_source_path(source),
         "sourceBundle": str(record.get("bundle", "")),
         "sourceObjectId": str(record.get("path_id", "")),
@@ -1020,6 +1024,10 @@ def build_catalog(
     include_music: bool = True,
     bound_score_payloads: Mapping[str, bytes] | None = None,
     arena_review: Mapping[str, Any] | None = None,
+    verified_arena: Mapping[str, Any] | None = None,
+    sealed_textures: Mapping[str, Any] | None = None,
+    sealed_audio: Mapping[str, Any] | None = None,
+    generated_at: str | None = None,
 ) -> SiteProjectionBuild:
     if build_context is None:
         raise CatalogError(
@@ -1027,7 +1035,13 @@ def build_catalog(
         )
     release_id = build_context.content_release_id
     manifest = load_json(manifest_path, {})
-    all_records = texture_records(manifest, extracted_root)
+    if sealed_textures is not None and not skip_media:
+        raise CatalogError("sealed textures require skip_media")
+    if verified_arena is not None:
+        if arena_review is not None:
+            raise CatalogError("ambiguous Arena inputs")
+        validate_arena_publication(verified_arena, release_id, build_context.region)
+    all_records = texture_records(manifest, extracted_root, sealed_textures)
     for supplemental_root in supplemental_extracted_roots:
         supplemental_manifest = supplemental_root / "manifest.json"
         if not supplemental_manifest.is_file():
@@ -1057,7 +1071,7 @@ def build_catalog(
         raise CatalogError("duplicate asset id")
     from tools.media_parallel import map_images
     assets = map_images(
-        lambda record: asset_from_record(record, media_root, skip_media, release_id),
+        lambda record: asset_from_record(record, media_root, skip_media, release_id, sealed_textures),
         selected_records,
     )
     asset_ids = {
@@ -1364,6 +1378,10 @@ def build_catalog(
                     track.get("audioPlayback") for track in music_tracks
                 )
 
+        if sealed_audio is not None:
+            for track in music_tracks:
+                track.update(sealed_audio.get(track["id"], {}))
+            music_audio_playback = any(track.get("audioPlayback") for track in music_tracks)
         publication_policy = catalog_publication_policy(
             music_tracks, music_audio_playback=music_audio_playback
         )
@@ -1527,7 +1545,7 @@ def build_catalog(
     ]
     catalog = {
         "schemaVersion": 6,
-        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "generatedAt": generated_at or datetime.now(timezone.utc).isoformat(),
         "release": build_context.release,
         "projectionContext": {
             "contentReleaseId": release_id,
@@ -1797,7 +1815,7 @@ def build_catalog(
             global_systems=global_systems,
             high_score_rating=high_score_rating,
             arena_rank=arena_rank,
-            arena=build_arena_content(master_root, release_id, build_context.region, build_context.locale,
+            arena=verified_arena if verified_arena is not None else build_arena_content(master_root, release_id, build_context.region, build_context.locale,
                 None if assets_only else arena_review),
             unified_search_index=unified_search_index,
             card_detail_projections=card_projections,

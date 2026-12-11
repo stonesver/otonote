@@ -61,6 +61,32 @@ def validate_index(manifest, packed, region, release):
 
 
 
+def slice_index(source_dir, approved_card_ids, output_dir):
+    """Copy approved ORB descriptors and points without decoding their elements."""
+    source, target = Path(source_dir), Path(output_dir)
+    manifest = json.loads((source / 'card-recognition.json').read_bytes())
+    manifest, packed = read_index(source, manifest['region'], manifest['sourceReleaseId'])
+    raw = memoryview(gzip.decompress(packed))
+    cards, blob = [], bytearray()
+    for original in manifest['cards']:
+        if original['id'] not in approved_card_ids:
+            continue
+        card = original.copy()
+        for field, width in (('descriptorOffset', 32), ('pointOffset', 8)):
+            start = original[field]
+            card[field] = len(blob)
+            blob.extend(raw[start:start + card['count'] * width])
+        cards.append(card)
+    packed = gzip.compress(bytes(blob), compresslevel=6, mtime=0)
+    result = dict(manifest, cards=cards, compressedBytes=len(packed), decodedBytes=len(blob),
+                  featuresSha256=hashlib.sha256(packed).hexdigest(),
+                  missing=[r for r in manifest.get('missing', []) if r['id'] in approved_card_ids])
+    target.mkdir(parents=True, exist_ok=True)
+    (target / 'features.bin.gz').write_bytes(packed)
+    (target / 'card-recognition.json').write_text(json.dumps(result, ensure_ascii=False, separators=(',', ':')) + '\n')
+    return result
+
+
 def catalog_coverage(index, catalog):
     """Reject foreign/unaccounted artwork; report deliberate partial coverage."""
     known = {c['id']: (kind, c) for kind in ('member', 'support') for c in catalog.get(kind+'Cards', [])}

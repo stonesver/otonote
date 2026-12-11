@@ -1,16 +1,16 @@
 import { catalog, getAsset, getCardAttribute, getCardRarity } from './catalog';
 import { storyAvatar } from './story-avatars';
-import bandIcons from './arena-band-icons.json';
+import { bandIconUrl } from './arena-band-icons.mjs';
 
 export function bandCircleIcon(bandIdOrMasterId: string | number) {
   const key = String(bandIdOrMasterId);
   const band = catalog.bands.find(b => b.id === key || String(b.masterId) === key);
   if (!band) return { icon: undefined, fallbackIcon: undefined, iconOnly: false, round: false };
   const fallbackIcon = getAsset(band.logoAssetId)?.previewUrl;
-  const fileKey = `public/images/filter-bands/band-${band.masterId}.png`;
-  if (fileKey in bandIcons.files) {
+  const icon = bandIconUrl(band.masterId);
+  if (icon) {
     return {
-      icon: `/content/releases/${bandIcons.releaseId}/${fileKey}`,
+      icon,
       fallbackIcon,
       iconOnly: true,
       round: true,

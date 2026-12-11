@@ -85,11 +85,7 @@ Global 共用一份审核白名单，JP 独立审核。候选登记时，两种�
 
 精准清缓存在 Actions 的 `content-r2-production` 环境配置。将 `CF_PURGE_API_TOKEN` 存为 secret，仅授予目标 Zone 的 **Cache Purge** 权限（`Zone.Cache Purge`）。设置 `CF_ZONE_ID`，如需指定站点域名，设置 HTTPS 源站变量 `CF_PUBLIC_ORIGIN`。每次请求最多清除 30 个具体 URL。缺少 Token 或 Zone ID 时会输出跳过诊断，黑名单和审核流程继续生效。已配置凭据而清除失败时，修复配置后重试该决定。[Cloudflare Purge API](https://developers.cloudflare.com/api/cache/methods/purge/)
 
-迁移前的批次仍可使用原有逐项快照流程和“整版其他变更”操作。迁移完成后，由已封存原料包的重生产候选接续审核。工作台仅将审核版本、选项编号和显式确认字段发往 Actions，条目名称留在私有审核记录。网页交付另行核对。
-
-迁移前的 Global 规则故障可用 `retry-content-publication.yml` 定向修复。选择 `mode=publish`，填入当前审核批次和修订号，`target=growth-rules` 补齐已审核且已在当前目录公开的卡牌计算规则及相关技能，`target=arena-rules` 更新已核验的同范围赛季和三服 Master 绑定。养成修复要求等级、突破等共享表一致，舞台修复要求赛季 ID、乐队、段位和完整覆盖一致。两者沿用公开目录和媒体，只生成对应资料的派生快照，审核决定与「整版其他变更」继续按原工作流处理。一个修复完成后读取新的审核修订号再提交下一项；中断后用 `process` 继续已保存的操作。
-
-已公开试炼活动的旧审核候选可能缺少试炼曲表。核对同区服、同 Master 的 `MasterTryMusic` 后，把 `region`、`masterVersion` 和该期原始行 `songs` 组成 JSON，按 SHA-256 存入私有 `state/objects/`。同一发布入口接受 `target=trial-rules-<活动 ID>:<SHA-256>`，按已公开活动、歌曲、谱面与卡牌补齐冲分输入、试炼曲评分门槛及本期活动 pt 和徽章奖励组。
+启用发布审核后，每个区服先运行 `migrate-allowlist`，再用完整生产管线登记带私有原料包的候选。未迁移的区服会拒绝审核和新快照授权。工作台仅将审核版本、选项编号和显式确认字段发往 Actions，条目名称留在私有审核记录。网页交付另行核对。
 
 内容网关在每个 Worker 实例内短期复用控制记录。有效的快照许可缓存 60 秒，缺失的许可会在下次请求时重读。
 分服撤回记录及其缺失状态缓存 5 秒。读取或校验失败返回 503，下次请求重试。
@@ -146,8 +142,8 @@ python -m tools.seed_media_first_seen --region jp --dry-run
 2. 在无在途发布的维护窗口中，先核对当前和上一版确实可公开，以及两服当前／上一版 HTML 引用的资源闭包。从默认分支运行 `retry-content-publication.yml`，选择 `region=global`、`mode=bootstrap`，发布编号留空（内部以 Actions 写凭据执行 `python -m tools.publication_review bootstrap`），校验现有 manifest 并授权这四个指针引用的快照，然后写入审核策略。该命令不批量授权历史候选；若页面仍引用其他历史根目录，先整理已确认可公开的引用再开启网关门禁。
 3. 将 Worker `PUBLICATION_REVIEW` 设置为 `required` 并部署。候选 JSON、manifest、媒体、HEAD、Range 请求均经过许可检查，检查可使用短期缓存；未批准返回不可缓存的 404，控制状态异常返回 503。公开 bucket 保持私有，禁用其他公开 bucket 域名和源站绕行入口。按实际受影响 URL 清理 CDN 中以前提前展示的内容缓存；已经被用户保存的副本不能通过网关收回。
 4. 配置[工作台审核入口及出站权限](../../deploy/admin/R2_DELIVERY.md#开启发布审核操作)。常驻管理服务每分钟读取既有健康采样，到点才触发固定恢复工作流，不新增高频 Actions 轮询，也不访问游戏接口。恢复工作流重新核对候选与决定版本、文件清单、公开基线，全部通过后授权资源并切换指针。服务停机、采样过期或网络失败会延后发布。
-5. 部署支持撤回记录的内容网关、静态 Worker、Actions 和管理服务。静态 Worker 需要内容桶读取绑定与 Worker 优先路由；静态交付先将本次代码及资产送到独立的候选 Worker 验收，再激活现有正式 Worker，核验正式入口后关闭历史版本的公开预览 URL。对已切换到 Workers 的站点，在源站 HTTPS 配置加入[源站关闭公开副本示例](../../deploy/reviewed-content-origin.locations.conf.example)，核对旧 HTML、payload、静态媒体和 JSON 无旁路。按原缓存策略清理仍可能缓存的受影响 URL。两服分别运行恢复工作流的 `inventory` 建立既有内容的逐项审核清单。该操作只写审核资料。
-6. 先完成进行中的决定和定时发布，然后分别选定 `global`、`jp` 运行恢复工作流的 `migrate-allowlist`。它校验该服现有公开指针与投影，将当前可见实体登记为已批准，重复执行会保留已有决定。为每服准备并登记含私有原料包的新重生产候选。恢复工作流使用配置的私有桶和仓库指定的 Node 版本执行轻编译。
+5. 部署支持撤回记录的内容网关、静态 Worker、Actions 和管理服务。静态 Worker 需要内容桶读取绑定与 Worker 优先路由；静态交付先将本次代码及资产送到独立的候选 Worker 验收，再激活现有正式 Worker，核验正式入口后关闭历史版本的公开预览 URL。对已切换到 Workers 的站点，在源站 HTTPS 配置加入[源站关闭公开副本示例](../../deploy/reviewed-content-origin.locations.conf.example)，核对旧 HTML、payload、静态媒体和 JSON 无旁路。按原缓存策略清理仍可能缓存的受影响 URL。
+6. 旧版区服须在升级前处理完进行中的决定和定时发布，然后分别选定 `global`、`jp` 运行恢复工作流的 `migrate-allowlist`。它校验该服现有公开指针与投影，将当前可见实体登记为已批准，重复执行会保留已有决定。为每服准备并登记含私有原料包的新重生产候选。恢复工作流使用配置的私有桶和仓库指定的 Node 版本执行轻编译。
 7. 用候选批次验收待审直链拒绝、暂缓、定时未到、到期放行、旧决定拒绝，再核对现有内容和下载入口、两服两语言页面与 HTML 回执。迁移只有这些线上检查通过后才算完成。
 
 静态站 Worker 按区服校验预渲染。页面和 `/rendered/releases/<pair>/…` 对照部署时的 `RENDER_RELEASES` 与该服黑名单；过渡期间也核对 `RENDER_EPOCHS` 与 `visibility.json`。任一条件命中，仅受影响区服的页面退回入口壳，预渲染数据返回 404。两个控制文件按 R2 绑定和区服缓存五秒，缺失黑名单按空集合处理，读取或解析失败返回不可缓存的 503。内容网关在读取正文缓存前检查共享媒体哈希、非共享路径和快照 ID。`/content/static/` 使用独立的静态资源许可。
@@ -189,7 +185,7 @@ sudo systemctl start ournotes-update-health.service
 与源码一致的模型版本，以及 `verify` 或 `promote`。此流程不访问游戏接口，
 仅支持已经完成读回验证的 shared-media 快照；先验证完整内容清单、规则、谱面及媒体身份，
 再重算两语言的普通／激奏榜单并检查覆盖率。`verify` 不写远端；`promote`
-上传新不可变快照并读回，复用已验证媒体。区服迁移前，重算候选可进入原有审核流程。迁移后，纯榜单重算没有完整生产封存的私有原料包，登记会报 `MissingCompileBundleRunFullProduction` 并保留原审核队列与白名单。使用完整内容生产管线登记新候选后接续审核。
+上传新不可变快照并读回，复用已验证媒体。已启用审核的区服须先迁移白名单。迁移后，纯榜单重算没有完整生产封存的私有原料包，登记会报 `MissingCompileBundleRunFullProduction` 并保留原审核队列与白名单。使用完整内容生产管线登记新候选后接续审核。
 新快照保留游戏内容身份，更新自身 URL 和清单摘要；旧快照、上一版指针和晋级日志可用于恢复。
 该工作流与同服常规生产共用串行锁；指针变化、缺失输入或验证失败均停止发布。
 发布后仍须执行上文的预渲染和线上页面验收，不能仅凭重算成功判定恢复。

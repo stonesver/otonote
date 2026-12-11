@@ -22,6 +22,10 @@ class MissingCompileBundleRunFullProduction(ValueError):
     """Safe error type for Actions summaries that omit exception messages."""
 
 
+class AllowlistMigrationRequired(ValueError):
+    """Safe operator diagnostic for regions still on legacy review records."""
+
+
 def enabled(bucket):
     item = bucket.get(POLICY_KEY)
     if item is None:
@@ -49,6 +53,13 @@ def read_allowlist(bucket, region):
     if (value['schemaVersion'], value['region']) != (1, region):
         raise ValueError('allowlist edition mismatch')
     return value, item[1]
+
+
+def require_allowlist(bucket, region):
+    ledger, etag = read_allowlist(bucket, region)
+    if ledger is None:
+        raise AllowlistMigrationRequired('Run migrate-allowlist for this region before publication review.')
+    return ledger, etag
 
 
 def save_allowlist(bucket, value, etag):
@@ -312,23 +323,22 @@ def register(bucket, region, publication, release, raw, manifest, inventory_reco
         return
     pointer, identifier = parse_pointer(raw, region)
     old, etag = read(bucket, region)
-    allowlist, allow_etag = read_allowlist(bucket, region)
-    if allowlist is not None:
-        from tools.compile_bundle import bundle_key
-        from tools.r2_state import PrivateS3Bucket
-        private_bucket = private_bucket or PrivateS3Bucket.from_environment()
-        key = bundle_key(region, publication)
-        saved = private_bucket.read_small(key + '.json')
-        receipt = json.loads(saved[0]) if saved else None
-        if not receipt:
-            raise MissingCompileBundleRunFullProduction('缺少私有原料包，请通过完整生产管线重新登记候选。')
-    same_model = old and bool(old['summary'].get('allowlist')) == (allowlist is not None)
-    if same_model and old['releaseId'] == identifier and old['manifestSha256'] == pointer['sha256'] and old['status'] != 'stale':
-        if allowlist is not None and not private_bucket.verify_file(key, receipt['sha256'], receipt['bytes']):
+    allowlist, allow_etag = require_allowlist(bucket, region)
+    from tools.compile_bundle import bundle_key
+    from tools.r2_state import PrivateS3Bucket
+    from tools.review_snapshot import directory_items
+    private_bucket = private_bucket or PrivateS3Bucket.from_environment()
+    key = bundle_key(region, publication)
+    saved = private_bucket.read_small(key + '.json')
+    receipt = json.loads(saved[0]) if saved else None
+    if not receipt:
+        raise MissingCompileBundleRunFullProduction('缺少私有原料包，请通过完整生产管线重新登记候选。')
+    if (old and old['summary'].get('allowlist') and old['releaseId'] == identifier
+            and old['manifestSha256'] == pointer['sha256'] and old['status'] != 'stale'):
+        if not private_bucket.verify_file(key, receipt['sha256'], receipt['bytes']):
             raise MissingCompileBundleRunFullProduction('私有原料包缺失或校验失败，请通过完整生产管线重新登记。')
-        return old  # A repeated production run must not reset a hold or scheduled decision.
-    if old and ('operation' in old or old.get('remaining') == 'scheduled' or any(
-            v['state'] == 'withdrawing' for v in old.get('summary', {}).get('items', {}).values())):
+        return old
+    if old and 'operation' in old:
         raise ValueError('finish the outstanding item publication before replacing its candidate')
     current = bucket.get(pointer_key(region))
     previous = json.loads(current[0]) if current else None
@@ -338,58 +348,18 @@ def register(bucket, region, publication, release, raw, manifest, inventory_reco
              'status': 'published' if has_access(bucket, pointer, region) else 'pending',
              'publishAt': None, 'updatedAt': time.time(),
              'summary': summary(bucket, release, manifest, previous)}
-    from tools.review_snapshot import directory_items, item_signatures
-    from tools.item_publication import remote_items, inventory
-    items = directory_items(release)
-    if allowlist is not None:
-        value.update(candidate=pointer, public=previous)
-        register_allowlist(bucket, value, items, release, manifest, inventory_records, allowlist, allow_etag, private_bucket)
-        return save(bucket, region, value, etag)
-    if items or old and 'candidate' in old:
-        existing = remote_items(bucket, previous, region) if previous else {}
-        from tools.item_publication import save_signatures, load_signatures
-        candidate_sigs = item_signatures(release, manifest, inventory_records or {})
-        save_signatures(bucket, region, pointer, candidate_sigs)
-        previous_sigs = load_signatures(bucket, region, previous) if previous else {}
-        value.update(remaining='pending', candidate=pointer, public=previous, candidateItems=sorted(items),
-                     anchor=old.get('anchor') if old and old.get('anchor') else previous)
-        value['summary']['items'] = inventory(items, existing)
-        for key, item in value['summary']['items'].items():
-            if item['visible'] and key in candidate_sigs and previous_sigs.get(key) == candidate_sigs[key]:
-                item['state'] = 'published'
-        if old:
-            if old.get('coverHolds'):
-                value['coverHolds'] = old['coverHolds']
-            for key, prior in old.get('summary', {}).get('items', {}).items():
-                if (prior['state'] == 'held' or key in old.get('coverHolds', {})) and key not in value['summary']['items']:
-                    value['summary']['items'][key] = {**prior, 'visible': False, 'state': 'held'}
-            for key, item in value['summary']['items'].items():
-                prior = old.get('summary', {}).get('items', {}).get(key, {})
-                if 'groups' in prior and item['visible'] and item['kind'] != 'events':
-                    item['groups'] = [g for g in prior['groups'] if g in item['events']]
-                if prior.get('state') == 'held':
-                    item['state'] = 'held'
-        from tools.item_publication import timing
-        timing(value)
+    value.update(candidate=pointer, public=previous)
+    register_allowlist(bucket, value, directory_items(release), release, manifest, inventory_records,
+                       allowlist, allow_etag, private_bucket)
     return save(bucket, region, value, etag)
 
 
-def authorize(bucket, pointer, region, *, now=None, write=False):
-    """Used at the common final promotion boundary, including recovery paths."""
-    if not enabled(bucket) or has_access(bucket, pointer, region):
+def authorize(bucket, pointer, region, *, write=False):
+    """Only an existing access grant can promote a reviewed snapshot."""
+    if not enabled(bucket):
         return True
-    if read_allowlist(bucket, region)[0] is not None:
-        return False
-    value, _ = read(bucket, region)
-    if value and 'candidate' in value:
-        return False  # Item decisions authorize only separately sealed views.
-    epoch = time.time() if now is None else now
-    allowed = (value is not None and value['releaseId'] == pointer['manifest'].split('/')[3]
-               and value['manifestSha256'] == pointer['sha256'] and value['status'] == 'scheduled'
-               and type(value.get('publishAt')) in (int, float) and value['publishAt'] <= epoch)
-    if allowed and write:
-        grant(bucket, pointer, region)
-    return allowed
+    require_allowlist(bucket, region)
+    return has_access(bucket, pointer, region)
 
 
 def pending_matches(bucket, region, pointer, current_sha):
@@ -401,19 +371,10 @@ def pending_matches(bucket, region, pointer, current_sha):
             or value['releaseId'] != pointer['manifest'].split('/')[3]
             or value['manifestSha256'] != pointer['sha256']):
         return False
-    if read_allowlist(bucket, region)[0] is not None and not value['summary'].get('allowlist'):
+    if not value['summary'].get('allowlist') or read_allowlist(bucket, region)[0] is None:
         return False
-    if 'candidate' in value:
-        active = bucket.get(pointer_key(region))
-        return bool(active and digest(active[0]) == current_sha and json.loads(active[0]) == value.get('public'))
-    if value['status'] not in {'pending', 'scheduled', 'held'}:
-        return False
-    from tools.r2_publication import publication_key
-    item = bucket.get(publication_key(region, value['publication']))
-    if item is None:
-        return False
-    record = json.loads(item[0])
-    return record['expectedCurrent'] == current_sha and json.loads(record['pointer']) == pointer
+    active = bucket.get(pointer_key(region))
+    return bool(active and digest(active[0]) == current_sha and json.loads(active[0]) == value['public'])
 
 
 def queue_allowlist(bucket, row, etag, action, keys, stamp):
@@ -750,18 +711,18 @@ def decide(bucket, region, publication, revision, action, publish_at=None, *, no
            confirmEarlyPublish=False, confirmApprovedUpdates=False):
     if not enabled(bucket):
         raise ValueError('publication review is not enabled')
+    require_allowlist(bucket, region)
     value, etag = read(bucket, region)
     if value is None or value['publication'] != publication or value['revision'] != revision:
         raise ValueError('publication review changed; reload before deciding')
     if type(confirmEarlyPublish) is not bool or type(confirmApprovedUpdates) is not bool:
         raise ValueError('confirmation must be boolean')
-    if not value['summary'].get('allowlist') and read_allowlist(bucket, region)[0] is not None:
+    if not value['summary'].get('allowlist'):
         raise ValueError('register a sealed candidate after migrating the allowlist')
-    granular = 'candidate' in value
-    if value['status'] == 'stale' or (not granular and value['status'] == 'published'):
+    if value['status'] == 'stale':
         raise ValueError('publication is no longer pending')
     epoch = time.time() if now is None else now
-    if action == 'cancel' and value['summary'].get('allowlist'):
+    if action == 'cancel':
         op = value.get('operation')
         if not op:
             raise ValueError('no unpublished operation to cancel')
@@ -769,91 +730,27 @@ def decide(bucket, region, publication, revision, action, publish_at=None, *, no
         op['canceling'] = True
         value.update(revision=revision + 1, updatedAt=epoch)
         return save(bucket, region, value, etag)
-    if action == 'cancel' and granular and not value['summary'].get('allowlist'):
-        from tools.item_publication import cancel_operation
-        cancel_operation(bucket, value)
-        value.update(revision=revision + 1, updatedAt=epoch)
-        return save(bucket, region, value, etag)
     if action == 'publish':
-        # An elapsed schedule already authorizes this batch. Preserve its identity
-        # while verification runs, so the next timer tick cannot dispatch it again.
-        if not granular and value['status'] == 'scheduled' and value['publishAt'] <= epoch:
-            return value
         publish_at = epoch
     elif action == 'schedule':
         if type(publish_at) not in (int, float) or not math.isfinite(publish_at) or not epoch < publish_at <= 253402300799:
             raise ValueError('a future confirmed publication time is required')
-    elif action == 'hold' or (granular and action in ('withdraw', 'withdraw-cover', 'allow-cover')):
+    elif action in ('hold', 'withdraw', 'withdraw-cover', 'allow-cover'):
         publish_at = None
     else:
         raise ValueError('unknown publication decision')
-    if value['summary'].get('allowlist'):
-        return decide_allowlist(bucket, value, etag, action, target, publish_at if publish_at is not None else epoch,
-                                confirmEarlyPublish, confirmApprovedUpdates, epoch)
-    if granular:
-        from tools.item_publication import plan, timing
-        if not target:
-            raise ValueError('an explicit review item or event group is required')
-        if action == 'allow-cover':
-            import re
-            if (not re.fullmatch(r'item-[0-9]{1,6}', target) or 'operation' in value
-                    or value.get('remaining') == 'scheduled' or value.get('pendingCoverHolds')
-                    or any(item['state'] == 'withdrawing' for item in value['summary']['items'].values())):
-                raise ValueError('select the individual song after processing finishes')
-            key = sorted(value['summary']['items'])[int(target[5:])]
-            del value['coverHolds'][key]
-        else:
-            keys = plan(value, action, target, publish_at)
-            if keys and action == 'publish':
-                from backend.admin.publications import require_early_confirmation
-                require_early_confirmation(value['summary']['items'], keys, confirmEarlyPublish, epoch)
-            if action == 'withdraw-cover':
-                from tools.review_cover_rewards import cover_rule
-                key, = keys
-                value.setdefault('pendingCoverHolds', {})[key] = cover_rule(bucket, value['candidate'], region, key)
-        timing(value)
-        value.update(revision=revision + 1, updatedAt=epoch)
-        return save(bucket, region, value, etag)
-    if target:
-        raise ValueError('candidate needs an item review inventory')
-    value.update(status='held' if action == 'hold' else 'scheduled', publishAt=publish_at,
-                 revision=revision + 1, updatedAt=epoch)
-    return save(bucket, region, value, etag)
+    return decide_allowlist(bucket, value, etag, action, target, publish_at if publish_at is not None else epoch,
+                            confirmEarlyPublish, confirmApprovedUpdates, epoch)
 
 
 def process(bucket, region, *, source_run, private_bucket=None):
     if not enabled(bucket):
         return {'status': 'disabled'}
+    require_allowlist(bucket, region)
     value, etag = read(bucket, region)
-    epoch = time.time()
     if value and value['status'] != 'stale' and value['summary'].get('allowlist'):
         return process_allowlist(bucket, value, etag, source_run, private_bucket)
-    if read_allowlist(bucket, region)[0] is not None:
-        return {'status': 'awaiting_sealed_candidate'}
-    if value and 'candidate' in value and value['status'] != 'stale':
-        from tools.item_publication import run
-        return run(bucket, region, value, etag, source_run)
-    if not value or value['status'] != 'scheduled' or value['publishAt'] > epoch:
-        return {'status': value['status'] if value else 'empty'}
-    from tools.r2_publication import retry, publication_key
-    saved = bucket.get(publication_key(region, value['publication']))
-    if saved is None:
-        raise ValueError('saved publication missing')
-    record = json.loads(saved[0])
-    raw = record['pointer'].encode()
-    pointer, identifier = parse_pointer(raw, region)
-    if identifier != value['releaseId'] or pointer['sha256'] != value['manifestSha256']:
-        raise ValueError('review no longer matches saved publication')
-    current = bucket.get(pointer_key(region))
-    if (digest(current[0]) if current else 'none') != record['expectedCurrent'] and (current is None or current[0] != raw):
-        value.update(status='stale', revision=value['revision'] + 1, updatedAt=epoch)
-        save(bucket, region, value, etag)
-        return {'status': 'stale'}
-    result = retry(bucket, region, value['publication'], source_run=source_run, publish=True)
-    if result['status'] in {'published', 'unchanged'}:
-        value.update(status='published', revision=value['revision'] + 1, updatedAt=epoch)
-        save(bucket, region, value, etag)
-    return result
+    return {'status': 'awaiting_sealed_candidate'}
 
 
 def bootstrap(bucket):
@@ -879,62 +776,10 @@ def bootstrap(bucket):
     return {'status': 'enabled'}
 
 
-def initialize_items(bucket, region):
-    """Index the active legacy candidate without granting or changing public access."""
-    from tools.item_publication import remote_items, inventory, seed_signatures
-    from tools.r2_publication import publication_key
-    if not enabled(bucket):
-        raise ValueError('publication review must be enabled')
-    if read_allowlist(bucket, region)[0] is not None:
-        return {'status': 'unchanged'}
-    row, etag = read(bucket, region)
-    if row and 'candidate' in row:
-        # Refresh display metadata only. Keep queued decisions bound to the same revision.
-        items = row['summary']['items']
-        source = remote_items(bucket, row['candidate'], region)
-        if row.get('public') and items.keys() - source.keys():
-            source = remote_items(bucket, row['public'], region) | source
-        changed = False
-        for key, item in items.items():
-            if key in source and item.get('opening') != source[key].get('opening'):
-                item.pop('opening', None)
-                if 'opening' in source[key]:
-                    item['opening'] = source[key]['opening']
-                changed = True
-        if changed:
-            save(bucket, region, row, etag)
-        return {'status': 'indexed' if changed else 'unchanged'}
-    public = json.loads(bucket.get(pointer_key(region))[0])
-    if row and row['status'] != 'stale':
-        saved = bucket.get(publication_key(region, row['publication']))
-        source = json.loads(json.loads(saved[0])['pointer'])
-    else:
-        # Capture an immutable review identity from this workflow invocation.
-        import os
-        publication = os.environ['GITHUB_RUN_ID'] + '_' + os.environ['GITHUB_RUN_ATTEMPT']
-        source = public
-        row = {'schemaVersion': 1, 'region': region, 'serverScopes': SCOPES[region], 'publication': publication,
-               'revision': 0, 'summary': {'entities': [], 'changedProjectionCount': 0, 'changedProjections': []}}
-    existing = remote_items(bucket, public, region)
-    items = remote_items(bucket, source, region)
-    row['summary']['items'] = inventory(items, existing)
-    public_sigs = seed_signatures(bucket, region, public)
-    candidate_sigs = public_sigs if source == public else seed_signatures(bucket, region, source)
-    for key, item in row['summary']['items'].items():
-        if key in public_sigs and public_sigs[key] == candidate_sigs.get(key):
-            item['state'] = 'published'
-    row.update(remaining='published' if source == public else 'pending', candidate=source, candidateItems=sorted(items), public=public, anchor=public,
-               releaseId=source['manifest'].split('/')[3], manifestSha256=source['sha256'],
-               contentReleaseId=source['contentReleaseId'], status='published' if source == public else 'pending',
-               publishAt=None, updatedAt=time.time(), revision=row['revision']+1)
-    save(bucket, region, row, etag)
-    return {'status': 'indexed'}
-
-
 def main(argv=None):
     from backend.admin.publications import ReviewConfirmationRequired
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('bootstrap', 'process', 'publish', 'schedule', 'hold', 'withdraw', 'withdraw-cover', 'allow-cover', 'cancel', 'inventory', 'migrate-allowlist'))
+    parser.add_argument('action', choices=('bootstrap', 'process', 'publish', 'schedule', 'hold', 'withdraw', 'withdraw-cover', 'allow-cover', 'cancel', 'migrate-allowlist'))
     parser.add_argument('--region', choices=tuple(SCOPES))
     parser.add_argument('--publication')
     parser.add_argument('--revision', type=int)
@@ -954,10 +799,6 @@ def main(argv=None):
             if args.action == 'migrate-allowlist':
                 print(json.dumps(migrate_allowlist(bucket, args.region)))
                 return
-            if args.action == 'inventory':
-                result = initialize_items(bucket, args.region)
-                print(json.dumps(result))
-                return
             if args.action == 'process':
                 current, _ = read(bucket, args.region)
                 if not current or current['revision'] != args.revision or current['publication'] != args.publication:
@@ -968,7 +809,7 @@ def main(argv=None):
             result = process(bucket, args.region, source_run=args.source_run)
         # Private names and diffs must never appear in a public Actions log.
         print(json.dumps({'status': result['status']}))
-    except ReviewConfirmationRequired as error:
+    except (AllowlistMigrationRequired, ReviewConfirmationRequired) as error:
         raise SystemExit(str(error)) from None
     except Exception as error:
         raise SystemExit('Publication review failed: ' + type(error).__name__) from None

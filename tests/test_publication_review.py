@@ -11,7 +11,6 @@ from unittest.mock import Mock, patch
 from tools import publication_review as review, r2_content as content, r2_publication as publication
 from tests.test_r2_content import fixture, sha
 from tests.test_r2_shared_media import TrackedBucket
-from tools.r2_shared_media import blob_key
 
 
 class PublicationReviewTests(unittest.TestCase):
@@ -30,116 +29,50 @@ class PublicationReviewTests(unittest.TestCase):
         publication.record(self.bucket, store, region, run, sha(current[0]) if current else 'none')
         return store, json.loads(pointer.read_bytes())
 
-    def decide(self, action, stamp=None, region='global'):
-        row, _ = review.read(self.bucket, region)
-        return review.decide(self.bucket, region, row['publication'], row['revision'], action, stamp)
+    def test_unmigrated_jp_cannot_publish_a_due_legacy_candidate(self):
+        self.bucket = TrackedBucket()
+        store, pointer = self.prepare(region='jp')
+        review.bootstrap(self.bucket)
+        row = {'schemaVersion': 1, 'region': 'jp', 'releaseId': 'a' * 24,
+               'manifestSha256': pointer['sha256'], 'revision': 3, 'publication': '123_1',
+               'status': 'scheduled', 'publishAt': 1, 'summary': {}}
+        review.save(self.bucket, 'jp', row, None)
+        review.migrate_allowlist(self.bucket, 'global')
+        before = self.bucket.objects.copy()
+        for action in (
+            lambda: self.prepare(region='jp', identifier='b'*24, run='124_1'),
+            lambda: review.decide(self.bucket, 'jp', '123_1', 3, 'publish'),
+            lambda: review.process(self.bucket, 'jp', source_run='due'),
+            lambda: content.promote(self.bucket, store, 'jp', 'none', source_run='promote'),
+            lambda: publication.retry(self.bucket, 'jp', '123_1', source_run='retry', publish=True),
+        ):
+            with self.assertRaisesRegex(review.AllowlistMigrationRequired, 'migrate-allowlist'):
+                action()
+        with patch.object(review.S3Bucket, 'from_environment', return_value=self.bucket):
+            with self.assertRaisesRegex(SystemExit, 'migrate-allowlist'):
+                review.main(['process', '--region', 'jp', '--publication', '123_1', '--revision', '3'])
+        self.assertFalse(review.pending_matches(self.bucket, 'jp', pointer, 'none'))
+        with self.assertRaisesRegex(ValueError, 'outstanding'):
+            review.migrate_allowlist(self.bucket, 'jp')
+        for key in (review.review_key('jp'), review.allowlist_key('jp'), review.access_key('a'*24),
+                    content.pointer_key('jp')):
+            self.assertEqual(self.bucket.objects.get(key), before.get(key))
 
-    def test_upload_and_all_promotion_paths_wait_for_the_exact_region_decision(self):
-        store, pointer = self.prepare()
-        self.prepare('jp', 'b'*24, '124_1')
-        self.assertEqual(content.promote(self.bucket, store, 'global', 'none', source_run='run')['status'], 'awaiting_review')
-        self.assertEqual(publication.retry(self.bucket, 'global', '123_1', source_run='retry', publish=True)['status'], 'awaiting_review')
-        self.assertIsNone(self.bucket.get('content/current.json'))
-        self.assertFalse(review.has_access(self.bucket, pointer, 'global'))
-        self.decide('publish')
-        self.assertEqual(review.process(self.bucket, 'global', source_run='review')['status'], 'published')
-        self.assertTrue(review.has_access(self.bucket, pointer, 'global'))
-        self.assertEqual(review.read(self.bucket, 'global')[0]['status'], 'published')
-        self.assertEqual(review.read(self.bucket, 'jp')[0]['status'], 'pending')
-        self.assertIsNone(self.bucket.get('content/jp/current.json'))
-
-    def test_confirmed_schedule_never_publishes_early_and_hold_survives_repeat(self):
-        store, pointer = self.prepare()
-        with patch.object(review.time, 'time', return_value=100):
-            self.decide('schedule', 200)
-            publication.record(self.bucket, store, 'global', '125_1', 'none')
-            self.assertEqual(review.process(self.bucket, 'global', source_run='early')['status'], 'scheduled')
-            self.assertFalse(review.authorize(self.bucket, pointer, 'global', now=199))
-            held = self.decide('hold')
-            publication.record(self.bucket, store, 'global', '126_1', 'none')
-            self.assertEqual(review.read(self.bucket, 'global')[0], held)
-        with patch.object(review.time, 'time', return_value=250):
-            self.assertEqual(review.process(self.bucket, 'global', source_run='held')['status'], 'held')
-            self.decide('schedule', 300)
-        with patch.object(review.time, 'time', return_value=300):
-            self.assertEqual(review.process(self.bucket, 'global', source_run='due')['status'], 'published')
-
-    def test_old_decisions_and_changed_public_baseline_cannot_publish(self):
-        _, pointer = self.prepare()
-        old, _ = review.read(self.bucket, 'global')
-        self.decide('hold')
-        with self.assertRaisesRegex(ValueError, 'changed'):
-            review.decide(self.bucket, 'global', old['publication'], old['revision'], 'publish')
-        self.decide('publish')
-        self.bucket.put_new('content/current.json', b'newer-publication')
-        self.assertEqual(review.process(self.bucket, 'global', source_run='stale')['status'], 'stale')
-        self.assertFalse(review.has_access(self.bucket, pointer, 'global'))
-
-    def test_due_workflow_does_not_look_like_a_new_schedule_to_the_next_timer_tick(self):
-        from backend.admin.publications import publish_due
-        self.prepare()
-        with patch.object(review.time, 'time', return_value=100):
-            scheduled = self.decide('schedule', 200)
-        config = {'nodes': [{'id': 'content', 'publishUsers': ['owner']}], 'publicationReview': {}}
-        attempts, sent = {}, []
-
-        def state(*_):
-            row, _ = review.read(self.bucket, 'global')
-            return {'profiles': [{'productionOwner': 'github-actions-r2', 'health': {
-                'publicationReviews': {'status': 'ready', 'regions': {'global': row}}}}]}
-
-        def dispatch(_, decision):
-            sent.append(decision)
-            review.decide(self.bucket, 'global', decision['publication'], decision['revision'], 'publish')
-            # Content verification continues while another health sample/timer tick runs.
-
-        with patch.object(review.time, 'time', return_value=210):
-            publish_due(config, state, attempts, send=dispatch, now=210)
-        with patch.object(review.time, 'time', return_value=270):
-            publish_due(config, state, attempts, send=dispatch, now=270)
-            self.assertEqual(len(sent), 1)
-            self.assertEqual(review.read(self.bucket, 'global')[0], scheduled)
-            self.assertEqual(review.process(self.bucket, 'global', source_run='due')['status'], 'published')
-        self.assertEqual(review.read(self.bucket, 'global')[0]['publishAt'], 200)
-
-    def test_publish_now_still_replaces_a_future_schedule(self):
-        self.prepare()
-        with patch.object(review.time, 'time', return_value=100):
-            scheduled = self.decide('schedule', 300)
-        with patch.object(review.time, 'time', return_value=200):
-            immediate = self.decide('publish')
-        self.assertEqual(immediate['revision'], scheduled['revision'] + 1)
-        self.assertEqual(immediate['publishAt'], 200)
-
-    def test_immediate_publication_is_not_dispatched_by_the_workbench_timer(self):
-        from backend.admin.publications import publish_due
-        self.prepare()
-        with patch.object(review.time, 'time', return_value=100):
-            row = self.decide('publish')
-        config = {'nodes': [{'id': 'content', 'publishUsers': ['owner']}],
-                  'publicationReview': {}}
-        state = {'profiles': [{'productionOwner': 'github-actions-r2', 'health': {
-            'publicationReviews': {'status': 'ready', 'regions': {'global': row}}}}]}
-        with patch('backend.admin.publications.dispatch') as send:
-            publish_due(config, lambda *_: state, {}, send=send, now=170)
-            send.assert_not_called()
-        self.assertEqual(review.process(self.bucket, 'global', source_run='manual')['status'], 'published')
-
-    def test_missing_media_prevents_access_even_after_approval(self):
-        _, pointer = self.prepare()
-        self.decide('publish')
-        del self.bucket.objects[blob_key(sha(b'public image'))]
-        with self.assertRaises(ValueError):
-            review.process(self.bucket, 'global', source_run='broken')
-        self.assertFalse(review.has_access(self.bucket, pointer, 'global'))
-        self.assertIsNone(self.bucket.get('content/current.json'))
-
-    def test_new_candidate_requires_new_decision(self):
-        self.prepare()
-        self.decide('schedule', 253402300799)
-        self.prepare(identifier='b'*24, run='124_1')
-        row, _ = review.read(self.bucket, 'global')
-        self.assertEqual((row['status'], row['publishAt'], row['publication']), ('pending', None, '124_1'))
+    def test_jp_migration_preserves_cover_holds_and_requires_a_new_sealed_candidate(self):
+        row = {'schemaVersion': 1, 'region': 'jp', 'releaseId': 'a'*24,
+               'manifestSha256': 'b'*64, 'revision': 4, 'publication': '123_1', 'status': 'held',
+               'summary': {'items': {'music-99': {'state': 'held'}}}, 'coverHolds': {'music-99': {}}}
+        review.save(self.bucket, 'jp', row, None)
+        self.assertEqual(review.migrate_allowlist(self.bucket, 'jp')['status'], 'migrated')
+        ledger = review.read_allowlist(self.bucket, 'jp')
+        self.assertEqual(ledger[0]['entities'], {'music-99': {'status': 'revoked', 'holdCoverSticker': True}})
+        self.assertEqual(review.migrate_allowlist(self.bucket, 'jp')['status'], 'unchanged')
+        self.assertEqual(review.read_allowlist(self.bucket, 'jp'), ledger)
+        self.assertEqual(review.read_allowlist(self.bucket, 'global'), (None, None))
+        with self.assertRaisesRegex(ValueError, 'sealed candidate'):
+            review.decide(self.bucket, 'jp', '123_1', 4, 'publish', target='remaining')
+        self.assertEqual(review.process(self.bucket, 'jp', source_run='retry')['status'], 'awaiting_sealed_candidate')
+        self.assertIsNone(self.bucket.get(content.pointer_key('jp')))
 
     def test_activation_preserves_only_verified_current_and_previous(self):
         self.bucket = TrackedBucket()
@@ -155,13 +88,12 @@ class PublicationReviewTests(unittest.TestCase):
         self.assertIsNone(self.bucket.get(review.access_key('c'*24)))
         self.assertEqual(review.bootstrap(self.bucket)['status'], 'enabled')
         current = self.bucket.get('content/current.json')[0]
+        with self.assertRaisesRegex(review.AllowlistMigrationRequired, 'migrate-allowlist'):
+            content.rollback(self.bucket, 'global', sha(current), source_run='rollback')
+        self.assertEqual(self.bucket.get('content/current.json')[0], current)
+        review.migrate_allowlist(self.bucket, 'global')
         content.rollback(self.bucket, 'global', sha(current), source_run='rollback')
         self.assertEqual(self.bucket.get('content/current.json')[0], previous_bytes)
-
-    def test_same_prepared_batch_matches_only_its_public_baseline(self):
-        _, pointer = self.prepare()
-        self.assertTrue(review.pending_matches(self.bucket, 'global', pointer, 'none'))
-        self.assertFalse(review.pending_matches(self.bucket, 'global', pointer, 'f'*64))
 
     def test_workflow_light_gate_accepts_pending_without_claiming_publication(self):
         source = (Path(__file__).resolve().parents[1]/'.github/workflows/content-r2.yml').read_text()

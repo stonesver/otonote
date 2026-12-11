@@ -106,8 +106,9 @@ def has_access(bucket, pointer, region):
     from tools.item_publication import epoch
     record = json.loads(item[0])
     token = record.pop('epoch', None)
-    return token == epoch(bucket, region) and record == {
-        'schemaVersion': 1, 'releaseId': identifier, 'region': region, 'manifestSha256': pointer['sha256']}
+    if token != epoch(bucket, region) or identifier in read_revocations(bucket, region)[0]['releases']:
+        return False
+    return record == {'schemaVersion': 1, 'releaseId': identifier, 'region': region, 'manifestSha256': pointer['sha256']}
 
 
 def read(bucket, region):
@@ -484,7 +485,9 @@ def read_revocations(bucket, region):
 
 
 def save_revocations(bucket, value, etag, **changes):
-    updated = {**value, **{k: sorted(v) for k, v in changes.items()}}
+    updated = {**value, **changes}
+    if updated.get('pendingWithdrawal') is None:
+        updated.pop('pendingWithdrawal', None)
     if updated != value:
         updated['updatedAt'] = int(time.time())
         bucket.replace(f"content/reviews/{value['region']}/revoked.json", canonical(updated), etag,
@@ -503,24 +506,39 @@ def snapshot_inventory(bucket, region, pointer):
     return set(required_records(manifest)), resolver
 
 
-def revoke_snapshot(bucket, region, pointer, clean_direct, clean_media):
+def revoke_withdrawn_files(bucket, region, pointer, clean_direct, clean_media, operation_id):
     from tools.cf_purge import purge_files
     declared, resolver = snapshot_inventory(bucket, region, pointer)
     media = resolver.all_records()
-    permitted = {record['sha256'] for record in clean_media.values()}
-    removed = {record['sha256'] for record in media.values()} - permitted
+    policy, etag = read_revocations(bucket, region)
+    pending = policy.get('pendingWithdrawal')
+    if pending is None:
+        permitted = {record['sha256'] for record in clean_media.values()}
+        blobs = {record['sha256'] for record in media.values()} - permitted - set(policy['blobs'])
+        details = {name for name in declared.difference(clean_direct, policy['paths'])
+                   if re.fullmatch(r'(en|zh-CN)/(music-charts|story-text|database-shards/[^/]+)/[^/]+\.json', name)}
+        if not blobs and not details:
+            return
+        # Commit the purge delta with the denies so a lost response can be replayed.
+        pending = {'id': operation_id, 'blobs': sorted(blobs), 'paths': sorted(details)}
+        save_revocations(bucket, policy, etag, pendingWithdrawal=pending, blobs=sorted(set(policy['blobs']) | blobs),
+                         paths=sorted(set(policy['paths']) | details))
+    elif pending['id'] != operation_id:
+        raise ValueError('finish the outstanding withdrawal')
+    blobs = set(pending['blobs'])
+    paths = set(pending['paths']) | {name for name, record in media.items() if record['sha256'] in blobs}
+    root = pointer['manifest'].removesuffix('manifest.json')
+    purge_files([root + name for name in sorted(paths)])
+
+
+def revoke_replaced_release(bucket, region, pointer):
+    from tools.cf_purge import purge_files
     identifier = pointer['manifest'].split('/')[3]
     policy, etag = read_revocations(bucket, region)
-    details = {name for name in declared.difference(clean_direct)
-               if re.fullmatch(r'(en|zh-CN)/(music-charts|story-text|database-shards/[^/]+)/[^/]+\.json', name)}
-    save_revocations(bucket, policy, etag, blobs=set(policy['blobs']) | removed,
-                     paths=set(policy['paths']) | details,
-                     releases=set(policy['releases']) | {identifier})
-    # Recreate the same exact URLs even after a partial purge or a lost response.
+    save_revocations(bucket, policy, etag, releases=sorted(set(policy['releases']) | {identifier}), pendingWithdrawal=None)
     root = f'content/releases/{identifier}/'
-    direct = {key[len(root):] for key in bucket.list_identities(root)}
-    paths = direct | {path for path, record in media.items() if record['sha256'] in removed}
-    purge_files([f'/content/releases/{identifier}/{p}' for p in sorted(paths)])
+    # Repeat the purge even if the deny was saved on a previous attempt.
+    purge_files(['/' + key for key in sorted(bucket.list_identities(root))])
 
 
 def restore_references(bucket, region, pointer):
@@ -533,8 +551,8 @@ def restore_references(bucket, region, pointer):
         if resolver.descriptor is None:
             raise ValueError('missing authorized snapshot media descriptor')
         media = resolver.all_records()
-        stamp = save_revocations(bucket, policy, etag, paths=set(policy['paths']) - direct,
-                                 blobs=set(policy['blobs']) - {r['sha256'] for r in media.values()})
+        stamp = save_revocations(bucket, policy, etag, paths=sorted(set(policy['paths']) - direct),
+                                 blobs=sorted(set(policy['blobs']) - {r['sha256'] for r in media.values()}))
     # A Worker can still hold the previous deny list for five seconds. The
     # persisted timestamp also covers retries after an unseal and before CAS.
     remaining = stamp + 1 + 5 - time.time()
@@ -543,10 +561,13 @@ def restore_references(bucket, region, pointer):
 
 
 def withdrawal_effective(bucket, row):
-    if not row['public']:
-        return False
+    identity = row['operation']['id']
+    ledger, _ = read_allowlist(bucket, row['region'])
+    if ledger.get('operationId') == identity:
+        return True
     policy, _ = read_revocations(bucket, row['region'])
-    return row['public']['manifest'].split('/')[3] in policy['releases']
+    return (policy.get('pendingWithdrawal', {}).get('id') == identity
+            or (row['public'] is not None and row['public']['manifest'].split('/')[3] in policy['releases']))
 
 
 def require_cancelable(bucket, row):
@@ -617,7 +638,7 @@ def apply_allowlist_decision(ledger, op, sigs, now):
 
 
 def process_allowlist(bucket, row, etag, source_run, private_bucket):
-    from tools.item_publication import epoch, epoch_key, load_signatures, save_signatures
+    from tools.item_publication import epoch, load_signatures, save_signatures
     from tools.light_compile import light_compile
     from tools.r2_content import _promote_verified_pointer
     from tools.r2_state import PrivateS3Bucket
@@ -655,7 +676,7 @@ def process_allowlist(bucket, row, etag, source_run, private_bucket):
 
     def before_withdrawal_upload(direct, records):
         if row['public']:
-            revoke_snapshot(bucket, region, row['public'], direct, records)
+            revoke_withdrawn_files(bucket, region, row['public'], direct, records, identity)
         persist_decision()
 
     if not revoking:
@@ -669,30 +690,27 @@ def process_allowlist(bucket, row, etag, source_run, private_bucket):
                                         row['publication'], ledger, Path(temp) / 'public', operation_id=identity,
                                         before_upload=before_withdrawal_upload if revoking else None)
             op['pointer'] = pointer
+            if revoking:
+                op['withdrawalPrepared'] = True
             save(bucket, region, row, etag)
             row, etag = read(bucket, region)
             items = row['summary']['items']
-        elif revoking and active != pointer and not withdrawal_effective(bucket, row):
+        elif revoking and active != pointer and 'withdrawalPrepared' not in op:
             # Resume an uploaded withdrawal prepared by the epoch-only writer.
             direct, resolver = snapshot_inventory(bucket, region, pointer)
             if resolver.descriptor is None:
                 raise ValueError('missing compiled media descriptor')
             before_withdrawal_upload(direct, resolver.all_records())
         if active != pointer:
-            identifier = pointer['manifest'].split('/')[3]
-            token = identifier if revoking else epoch(bucket, region)
-            grant(bucket, pointer, region, token=token)
-            if revoking and epoch(bucket, region) != token:
-                old = bucket.get(epoch_key(region))
-                previous_epoch = json.loads(old[0])['epoch'] if old else None
-                bucket.replace(epoch_key(region), canonical({'epoch': token, 'previousEpoch': previous_epoch}), old[1] if old else None,
-                               content_type='application/json', cache_control='no-store')
+            grant(bucket, pointer, region, token=epoch(bucket, region))
             if action in ('publish', 'allow-cover'):
                 restore_references(bucket, region, pointer)
             result = _promote_verified_pointer(bucket, canonical(pointer), region,
                                                digest(current[0]) if current else 'none', source_run=source_run)
             if result['status'] not in ('published', 'unchanged'):
                 raise ValueError('allowlisted snapshot failed promotion')
+        if revoking and row['public'] and row['public'] != pointer:
+            revoke_replaced_release(bucket, region, row['public'])
         confirmed = {k: sigs[k] for k, v in entries.items() if v['status'] == 'approved' and k in sigs}
         save_signatures(bucket, region, pointer, confirmed)
         ledger_changed = False

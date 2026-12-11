@@ -179,6 +179,7 @@ class PublicationReviewTests(unittest.TestCase):
 
 class AllowlistFixture(unittest.TestCase):
     baseline_cards = (1,)
+    candidate_events = ()
 
     def revise_bundle(self, bundle):
         from tools.compile_bundle import read
@@ -209,6 +210,8 @@ class AllowlistFixture(unittest.TestCase):
             path = root / name
             allow = {'schemaVersion': 1, 'region': 'global', 'entities': {
                 f'member-card-{i}': {'status': 'approved'} for i in ids}}
+            if name != 'baseline':
+                allow['entities'].update({key: {'status': 'approved'} for key in self.candidate_events})
             ptr = light_compile(seed, self.public, 'global', '1_1', allow, path, operation_id=name)
             return path, ptr, read(path / 'manifest.json')
 
@@ -293,10 +296,11 @@ class AllowlistPublicationTests(AllowlistFixture):
         self.assertTrue(load_first_seen(self.public, 'global'))
         self.assertEqual(review.migrate_allowlist(self.public, 'global')['status'], 'unchanged')
         self.assertEqual(allow, review.read_allowlist(self.public, 'global')[0])
+        previous_epoch = epoch(self.public, 'global')
         self.decide('withdraw', 'item-1')
         self.process()
         self.assertFalse(review.has_access(self.public, first, 'global'))
-        self.assertTrue(epoch(self.public, 'global'))
+        self.assertEqual(epoch(self.public, 'global'), previous_epoch)
         self.decide('publish', 'item-1')
         self.process()
         current = json.loads(self.public.get('content/current.json')[0])
@@ -448,35 +452,45 @@ class AllowlistWithdrawalTests(AllowlistFixture):
         clean = {name: record for name, record in media.items() if record['sha256'] != sha}
         clean['public/media/other-owner.png'] = media[aliases[0]]
         with patch('tools.cf_purge.purge_files') as purge:
-            review.revoke_snapshot(self.public, 'global', old, direct, clean)
+            review.revoke_withdrawn_files(self.public, 'global', old, direct, clean, 'withdraw')
         policy, _ = review.read_revocations(self.public, 'global')
         self.assertNotIn(sha, policy['blobs'])
-        prefix = old['manifest'].removesuffix('manifest.json')
-        self.assertTrue(set(purge.call_args.args[0]).isdisjoint(prefix + a for a in aliases))
+        purge.assert_not_called()
 
     def test_revocation_precedes_purge_allowlist_and_upload_and_reapproval_retries_after_grant(self):
         from tools.r2_content import digest
         card_hash = digest(bytes([87]))
         detail = 'en/database-shards/member-cards/member-card-87.json'
         original = self.public.get('content/current.json')
-        old_id = json.loads(original[0])['manifest'].split('/')[3]
+        old = json.loads(original[0])
+        old_id = old['manifest'].split('/')[3]
+        root = old['manifest'].removesuffix('manifest.json')
+        _, resolver = review.snapshot_inventory(self.public, 'global', old)
+        media_urls = {root + path for path, record in resolver.all_records().items() if record['sha256'] == card_hash}
+        self.assertTrue(media_urls)
+        already_blocked = detail.replace('en/', 'zh-CN/')
+        policy, etag = review.read_revocations(self.public, 'global')
+        review.save_revocations(self.public, policy, etag, paths=[already_blocked])
         self.decide('withdraw', 'item-1', confirmApprovedUpdates=True)
         purge_calls = []
         def failed_purge(paths):
             purge_calls.append(paths)
             policy, _ = review.read_revocations(self.public, 'global')
-            self.assertIn(old_id, policy['releases'])
+            self.assertNotIn(old_id, policy['releases'])
+            self.assertTrue(review.has_access(self.public, json.loads(original[0]), 'global'))
             self.assertIn(card_hash, policy['blobs'])
             self.assertNotIn(digest(bytes([1])), policy['blobs'])
             self.assertIn(detail, policy['paths'])
-            self.assertIn(f'/content/releases/{old_id}/' + detail, paths)
-            self.assertIn(f'/content/releases/{old_id}/en/catalog.json', paths)
+            self.assertIn(root + detail, paths)
+            self.assertNotIn(root + already_blocked, paths)
+            self.assertTrue(media_urls.issubset(paths))
+            self.assertNotIn(f'/content/releases/{old_id}/en/catalog.json', paths)
+            self.assertNotIn(f'/content/releases/{old_id}/manifest.json', paths)
             self.assertNotIn(f'/content/releases/{old_id}/public/media/bgm/home.m4a', paths)
             self.assertEqual(review.read_allowlist(self.public, 'global')[0]['entities']['member-card-87']['status'], 'approved')
             raise OSError('purge interrupted')
         with patch('tools.cf_purge.purge_files', side_effect=failed_purge), self.assertRaises(OSError):
             self.process()
-        sealed = review.read_revocations(self.public, 'global')
         with self.assertRaisesRegex(ValueError, 'withdrawal already effective'):
             self.decide('cancel', None)
         with patch('tools.cf_purge.purge_files', side_effect=purge_calls.append), patch(
@@ -488,7 +502,8 @@ class AllowlistWithdrawalTests(AllowlistFixture):
         with self.assertRaisesRegex(ValueError, 'withdrawal already effective'):
             self.decide('cancel', None)
         self.process()
-        self.assertEqual(review.read_revocations(self.public, 'global'), sealed)
+        sealed = review.read_revocations(self.public, 'global')
+        self.assertIn(old_id, sealed[0]['releases'])
         clean = self.public.get('content/current.json')
         self.decide('publish', 'item-1')
         with patch.object(review, 'grant', side_effect=OSError('access unavailable')), self.assertRaises(OSError):
@@ -504,6 +519,74 @@ class AllowlistWithdrawalTests(AllowlistFixture):
         self.assertEqual(self.public.get('content/current.json'), clean)
         self.process()
         self.assertNotEqual(self.public.get('content/current.json'), clean)
+
+    def test_current_is_accessible_at_every_write_and_post_cas_retry_finishes_purge(self):
+        from tools.item_publication import epoch_key
+        region = 'global'
+        visibility = epoch_key(region)
+        prior_epoch = self.row['public']['manifest'].split('/')[3]
+        # Start with a public snapshot issued under a pre-existing visibility epoch.
+        self.public.put_new(visibility, content.canonical({'epoch': prior_epoch}))
+        self.decide('publish', 'item-0')
+        self.process()
+        old = json.loads(self.public.get('content/current.json')[0])
+        old_id = old['manifest'].split('/')[3]
+        old_root = old['manifest'].removeprefix('/').removesuffix('manifest.json')
+        expected_purge = {'/' + name for name in self.public.list_identities(old_root)}
+        self.assertIn(old['manifest'], expected_purge)
+        self.assertIn('/' + old_root + 'en/catalog.json', expected_purge)
+        self.decide('withdraw', 'item-1')
+        checkpoints = []
+
+        def assert_accessible():
+            pointer = json.loads(self.public.get('content/current.json')[0])
+            identifier = pointer['manifest'].split('/')[3]
+            self.assertNotIn(identifier, review.read_revocations(self.public, region)[0]['releases'])
+            access = json.loads(self.public.get(review.access_key(identifier))[0])
+            self.assertEqual(access['epoch'], prior_epoch)
+            self.assertEqual(json.loads(self.public.get(visibility)[0])['epoch'], prior_epoch)
+            self.assertEqual(content.digest(self.public.get(pointer['manifest'].lstrip('/'))[0]), pointer['sha256'])
+            return identifier
+
+        def observe(write):
+            def wrapped(key, *args, **kwargs):
+                before = assert_accessible()
+                result = write(key, *args, **kwargs)
+                after = assert_accessible()
+                if key == 'content/current.json':
+                    self.assertEqual(before, old_id)
+                    self.assertNotEqual(after, old_id)
+                checkpoints.append((key, after))
+                return result
+            return wrapped
+
+        promote = content._promote_verified_pointer
+        def stop_after_cas(*args, **kwargs):
+            self.assertEqual(promote(*args, **kwargs)['status'], 'published')
+            raise OSError('stopped after CAS')
+
+        with patch.object(self.public, 'put_new', side_effect=observe(self.public.put_new)), patch.object(
+                self.public, 'replace', side_effect=observe(self.public.replace)), patch.object(
+                content, '_promote_verified_pointer', side_effect=stop_after_cas), patch('tools.cf_purge.purge_files'), self.assertRaisesRegex(OSError, 'after CAS'):
+            self.process()
+        new_id = assert_accessible()
+        self.assertNotIn(old_id, review.read_revocations(self.public, region)[0]['releases'])
+        self.assertIn(('content/reviews/global/revoked.json', old_id), checkpoints)
+        self.assertIn((f'content/releases/{new_id}/manifest.json', old_id), checkpoints)
+        self.assertIn((review.access_key(new_id), old_id), checkpoints)
+        self.assertIn(('content/current.json', new_id), checkpoints)
+
+        with patch('tools.light_compile.light_compile', side_effect=AssertionError('recompiled')), patch.object(
+                content, '_promote_verified_pointer', side_effect=AssertionError('repeated CAS')), patch(
+                'tools.cf_purge.purge_files', side_effect=[OSError('purge interrupted'), None]) as purge:
+            with self.assertRaisesRegex(OSError, 'purge interrupted'):
+                self.process()
+            self.assertIn(old_id, review.read_revocations(self.public, region)[0]['releases'])
+            self.assertEqual(assert_accessible(), new_id)
+            self.assertEqual(self.process()['status'], 'published')
+        self.assertEqual([set(call.args[0]) for call in purge.call_args_list], [expected_purge, expected_purge])
+        self.assertEqual(assert_accessible(), new_id)
+        self.assertFalse(review.authorize(self.public, old, region, write=True))
 
     def test_withdraw_confirms_and_clears_only_the_synchronized_update(self):
         from tools.item_publication import load_signatures
@@ -531,6 +614,41 @@ class AllowlistWithdrawalTests(AllowlistFixture):
         self.assertFalse(items['member-card-87']['visible'])
         self.assertEqual(row['remaining'], 'published')
         self.assertIsNone(row['publishAt'])
+
+
+class MetadataWithdrawalTests(AllowlistFixture):
+    candidate_events = ('event-200',)
+
+    def revise_bundle(self, bundle):
+        from tools.content_publication import write
+        from tools.game_modes import REQUIRED_TABLES
+        for name in (*REQUIRED_TABLES, 'MasterLiveFreeReward'):
+            path = bundle / 'master' / (name + '.json')
+            if not path.exists():
+                write(path, {'_allData': []})
+        write(bundle / 'master/MasterText.json', {'_allData': [{'_id': 'Mission_Description_ArenaPlay'}]})
+
+    def test_event_without_exclusive_files_purges_only_after_the_switch(self):
+        self.decide('publish', 'item-0', confirmApprovedUpdates=True)
+        self.process()
+        old = json.loads(self.public.get('content/current.json')[0])
+        row, _ = review.read(self.public, 'global')
+        self.assertTrue(row['summary']['items']['event-200']['visible'])
+        self.decide('withdraw', 'item-0')
+        with patch('tools.cf_purge.purge_files') as purge, patch(
+                'tools.light_compile.upload_auxiliary', side_effect=OSError('upload interrupted')), self.assertRaises(OSError):
+            self.process()
+        purge.assert_not_called()
+        policy, _ = review.read_revocations(self.public, 'global')
+        self.assertEqual([policy[k] for k in ('blobs', 'paths', 'releases')], [[], [], []])
+        with self.assertRaisesRegex(ValueError, 'withdrawal already effective'):
+            self.decide('cancel', None)
+        with patch('tools.cf_purge.purge_files') as purge:
+            self.process()
+        purge.assert_called_once()
+        self.assertIn(old['manifest'], purge.call_args.args[0])
+        self.assertNotEqual(old, json.loads(self.public.get('content/current.json')[0]))
+        self.assertIn(old['manifest'].split('/')[3], review.read_revocations(self.public, 'global')[0]['releases'])
 
 
 class AllowlistCoverRevocationTests(AllowlistFixture):

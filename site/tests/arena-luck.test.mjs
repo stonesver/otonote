@@ -30,6 +30,23 @@ function input() {
     performance: normalizePerformanceScenario({ profile: 'steady', samples: 3 }) };
 }
 
+test('fixed stage evaluation preserves all five pairs without exploring replacements',async()=>{
+  for(const mission of [2,3]){
+    const data=input();
+    data.stage.missions=[mission,mission,mission];
+    const slots=[2,4,1,3,5].map(i=>({memberCardId:'member-card-'+i,supportCardId:'support-card-'+(6-i)}));
+    const args={...data,performanceScenario:data.performance,fixedTeam:true};
+    await assert.rejects(searchArenaTeams(args),/选择/);
+    const comparisonTeam={id:'original',name:'原队',draft:{slots}};
+    const report=await searchArenaTeams({...args,comparisonTeam});
+    assert.equal(report.fixedTeam,true);
+    assert.equal(report.candidates.length,1);
+    assert.deepEqual(report.candidates[0].draft.slots,slots);
+    comparisonTeam.draft.slots=slots.map(s=>({...s,memberCardId:'member-card-99'}));
+    await assert.rejects(searchArenaTeams({...args,comparisonTeam}),/自配队/);
+  }
+});
+
 test('opponent-threshold DP matches exhaustive dense ranking, ties and narrow integer gaps', () => {
   let state = 13579;
   const random = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; };

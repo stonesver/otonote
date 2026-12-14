@@ -16,6 +16,18 @@ const client = JSON.stringify({ ...data,
 ---
 {available ? <arena-team-workbench>
   <script is:inline type="application/json" data-arena-data set:html={client} />
+  <section class="tc-stage-purpose ui-sheet">
+    <nav class="tc-modes" aria-label="舞台目标">
+      <button type="button" data-stage-target="competition" aria-pressed="true">舞台竞争</button>
+      <button type="button" data-stage-target="count" aria-pressed="false">单段目标</button>
+    </nav>
+    <div data-arena-threshold hidden>
+      <label><span data-arena-target-label>单段计数</span>
+        <input type="number" min="1" step="1" data-arena-target placeholder="输入目标数值" />
+      </label>
+      <p class="arena-hint">按任一段达到目标的样本占比，比较本次舞台候选。手动目标不记录活动任务进度。</p>
+    </div>
+  </section>
   <details class="arena-settings ui-sheet" data-arena-settings open>
     <summary class="arena-settings-bar">
       <span class="arena-settings-title">配队条件</span>
@@ -35,8 +47,9 @@ const client = JSON.stringify({ ...data,
           <div data-arena-manual hidden><label class="arena-attribute-field">舞台属性<select name="musicType" data-quick><option value="" selected hidden>选择属性</option><option value="0">原曲</option>{catalog.cardTaxonomy.attributes.map(a=><option value={a.code} data-icon={data.filterVisualOptions.attribute.find(v=>v.value===String(a.code))?.icon} data-icon-only>{a.names[catalog.release.locale]}</option>)}</select></label><label>三段任务<select name="missionType" data-quick data-quick-segmented><option value="3">JUST ×3</option><option value="2">LUCK ×3</option></select></label></div>
           <label class="arena-player-field">对局人数<select name="participantCount" data-quick data-quick-segmented="pill">{[5,4,3,2].map(n=><option value={n}>{n} 人</option>)}</select></label>
           <label class="arena-scope-field">使用卡片<select name="cardScope" data-quick data-quick-segmented><option value="owned">我的卡库</option><option value="reference" data-short-label="全卡库满养成">全卡库参考 · 满养成</option></select></label>
+          <label class="arena-lock"><input type="checkbox" name="lockFormation" role="switch" class="ui-switch" /> 固定已保存队伍与队长</label>
           <div data-arena-comparison hidden>
-            <label>自配队对照（可选）<select name="comparisonTeam" class="ui-select" data-quick-native><option value="">不加入对照</option></select></label>
+            <label><span data-arena-comparison-label>自配队对照（可选）</span><select name="comparisonTeam" class="ui-select" data-quick-native><option value="">不加入对照</option></select></label>
           </div>
         </section>
         <section class="arena-skill-settings" data-arena-skills>

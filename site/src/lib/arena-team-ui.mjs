@@ -1,4 +1,5 @@
 import { bandIconUrl } from './arena-band-icons.mjs';
+import {singleSectionResults} from './arena-section-target.mjs';
 import { createPersonalGrowthStore } from './personal-growth-store.mjs';
 import { createTeamWorkspaceStore } from './team-workspace-store.mjs';
 import { buildArenaTeamSkills, arenaMissionNames } from './arena-team-skills.mjs';
@@ -108,6 +109,18 @@ class ArenaTeamWorkbench extends HTMLElement {
     if (perfFields) enhanceNumericInputs(perfFields);
     this.stageMode = 'schedule'; this.stageReady = false; this.q('run').disabled = true;
     const params = new URLSearchParams(location.search);
+    this.targets={};
+    for(const button of this.querySelectorAll('[data-stage-target]'))listen(button,'click',()=>{
+      this.countMode=button.dataset.stageTarget==='count';
+      this.q('threshold').hidden=!this.countMode;
+      for(const item of this.querySelectorAll('[data-stage-target]'))item.setAttribute('aria-pressed',String(item===button));
+      this.updateSetupSummary();
+      if(this.report)this.renderResults();
+    });
+    listen(this.q('target'),'input',()=>{
+      this.targets[this.missionType]=this.q('target').value;
+      if(this.report)this.renderResults();
+    });
     this.stageSeason = params.get('season'); this.stagePeriod = params.get('regulation') ?? '';
     if (params.has('band')) this.q('form').elements.bandId.value = params.get('band');
     listen(this.q('form').elements.bandId, 'change', () => { this.stageTouched = true; this.stagePeriod = ''; this.syncStage(); });
@@ -117,7 +130,8 @@ class ArenaTeamWorkbench extends HTMLElement {
     for (const button of this.querySelectorAll('[data-stage-source]')) listen(button, 'click', () => {
       this.stageTouched = true; this.stageMode = button.dataset.stageSource; this.invalidate(); this.syncStage();
     });
-    this.loadStage(params.has('band'));
+    const restored=params.get('restoreStage')==='1' && this.restoreStageSetup();
+    this.loadStage(params.has('band')||Boolean(restored));
     listen(document, 'visibilitychange', () => { if (!document.hidden) this.syncStage(); });
     this.stageTimer = setInterval(() => { if (!document.hidden) this.syncStage(); }, 60000);
     listen(this.querySelector('[data-add-song]'), 'click', () => {
@@ -134,12 +148,41 @@ class ArenaTeamWorkbench extends HTMLElement {
     listen(window, 'team-workspace:changed', () => this.refreshComparisonTeams());
     listen(window, 'storage', event => { if (event.key === this.teams.key) this.refreshComparisonTeams(); });
     this.refreshComparisonTeams();
+    if (restored) {
+      this.q('form').elements.comparisonTeam.value=restored.comparisonTeam??'';
+      this.stageOptions.sync();this.skillOptions.sync();this.perfOptions?.sync();
+      if(restored.countMode)this.querySelector('[data-stage-target="count"]').click();
+      this.syncStage();
+    }
     this.refreshProfile();
     this.updateSetupSummary();
   }
   disconnectedCallback() { this.generation++; this.distribution?.destroy(); this.replayView?.destroy(); this.worker?.terminate(); this.resumeWorker?.terminate(); this.loading?.abort(); this.events?.abort(); this.stageOptions?.destroy(); this.skillOptions?.destroy(); this.perfOptions?.destroy(); this.songPicker?.element.remove(); this.songOptions?.destroy(); clearInterval(this.stageTimer); destroySkillPopover(this); }
   get missionType() { return this.report ? (['expected_rank_envelope', 'reference_opponent_regret'].includes(this.report.method) ? 2 : 3)
     : this.stageMode === 'manual' ? Number(this.q('form').elements.missionType.value) : this.resolvedStage?.stage.missions.find(Boolean) ?? 3; }
+  saveStageSetup() {
+    const values={};
+    for(const field of this.q('form').elements) {
+      if(field.name)values[field.name]=field.type==='checkbox'?field.checked:field.value;
+    }
+    sessionStorage.setItem(this.teams.key+':stage',JSON.stringify({
+      release:this.rules.sourceReleaseId,values,songs:this.songs,source:this.stageMode,targets:this.targets,countMode:this.countMode
+    }));
+  }
+  restoreStageSetup() {
+    let entry;
+    try {entry=JSON.parse(sessionStorage.getItem(this.teams.key+':stage'));} catch {return;}
+    if (!entry || entry.release!==this.rules.sourceReleaseId || entry.values.bandId!==this.q('form').elements.bandId.value) return;
+    for(const field of this.q('form').elements) {
+      if(!field.name||!Object.hasOwn(entry.values,field.name))continue;
+      if(field.type==='checkbox')field.checked=entry.values[field.name];
+      else field.value=entry.values[field.name];
+    }
+    this.songs=entry.songs;
+    this.stageMode=entry.source;
+    this.targets=entry.targets;
+    return {comparisonTeam:entry.values.comparisonTeam,countMode:entry.countMode};
+  }
   stageRequest() {
     return { ...currentServerContext(), sourceReleaseId: this.rules.sourceReleaseId,
       bandId: this.q('form').elements.bandId.value, seasonId: this.stageSeason, regulationId: this.stagePeriod };
@@ -244,8 +287,16 @@ class ArenaTeamWorkbench extends HTMLElement {
   }
   updateSetupSummary() {
     const form = this.q('form').elements;
-    this.q('skills').hidden = this.missionType !== 3;
-    this.q('comparison').hidden = this.missionType !== 2;
+    this.q('target-label').textContent='单段 '+(this.missionType===2?'LUCK':'JUST')+' 目标';
+    this.q('target').value=this.targets?.[this.missionType]??'';
+    const fixed = form.lockFormation.checked;
+    if(form.comparisonTeam.options.length)form.comparisonTeam.options[0].textContent=fixed?'选择已保存队伍':'不加入对照';
+    if(this.countMode && !this.worker)this.q('run').title='用舞台候选的模拟样本比较单段目标';
+    else this.q('run').removeAttribute('title');
+    this.q('skills').hidden = fixed || this.missionType !== 3;
+    this.q('comparison').hidden = !fixed && this.missionType !== 2;
+    this.q('comparison-label').textContent = fixed ? '固定队伍' : '自配队对照（可选）';
+    this.q('run').textContent = fixed ? '评估队伍' : '推荐队伍';
     if (!this.report && !this.worker && !this.loading) {
       const bandOpt = form.bandId.selectedOptions[0];
       const bandIcon = bandOpt?.dataset.icon || this.data.filterVisualOptions?.band?.find(b => String(b.value) === String(form.bandId.value))?.icon;
@@ -407,6 +458,9 @@ class ArenaTeamWorkbench extends HTMLElement {
     if (sub && detail) sub.textContent = detail;
   }
   async run() {
+    if(this.countMode&&(!this.q('target').value||!this.q('target').checkValidity())){
+      this.status('请输入正整数单段目标。',true);this.q('target').focus();return;
+    }
     this.invalidate(); const requestId = this.generation, started = performance.now();
     try {
       this.refreshProfile();
@@ -415,7 +469,8 @@ class ArenaTeamWorkbench extends HTMLElement {
       const cardScope = form.get('cardScope');
       if (cardScope === 'owned' && !this.profile) throw Error('请从「卡库与队伍」导入养成，或选择全卡库参考。');
       if (!this.songs.length) throw Error('请选歌，或全选当前乐队。');
-      const skillPreferences = this.skillPreferences();
+      const fixedTeam=form.has('lockFormation');
+      const skillPreferences = fixedTeam ? undefined : this.skillPreferences();
       let stage;
       if (this.stageMode === 'schedule') {
         const resolved = resolveArenaStage(this.stageData, this.stageRequest());
@@ -429,7 +484,8 @@ class ArenaTeamWorkbench extends HTMLElement {
       const profile = structuredClone(this.profile), songs = structuredClone(this.songs);
       const music = this.rules.tables.LiveMusic.find(m => `music-${m._id}` === songs[0].trackId);
       this.luckRunning = stage.missions.every((m, i) => (m || music?.[`_gekisouMission${i + 1}`]) === 2);
-      const comparisonTeam = this.luckRunning ? this.comparisonTeams.find(team => team.id === form.get('comparisonTeam')) ?? null : null;
+      const comparisonTeam = fixedTeam || this.luckRunning ? this.comparisonTeams.find(team => team.id === form.get('comparisonTeam')) ?? null : null;
+      if (fixedTeam && !comparisonTeam) throw Error('请选择已保存队伍，保留原配对和队长。');
       this.q('cancel').textContent = this.luckRunning ? '停止' : '取消';
       this.q('run').disabled = true; this.q('cancel').hidden = false; this.loading = new AbortController();
       this.q('settings').open = false;
@@ -477,7 +533,7 @@ class ArenaTeamWorkbench extends HTMLElement {
             this.q('continue').hidden = !this.resumeWorker;
             this.q('results').scrollIntoView({ block: 'start' });
             const seconds = (data.result.search?.elapsedMs ?? performance.now() - started) / 1000;
-            const completion = { stable: '已完成 · 多批抽样推荐一致', close: '已完成 · 前列方案接近', unresolved: '已完成 · 抽样尚无法分清前列方案' }[data.result.search?.completion?.status];
+            const completion = data.result.fixedTeam?'固定队伍评估完成':{ stable: '已完成 · 多批抽样推荐一致', close: '已完成 · 前列方案接近', unresolved: '已完成 · 抽样尚无法分清前列方案' }[data.result.search?.completion?.status];
             this.status(`${data.result.search?.stopped ? '已停止 · ' : completion ? `${completion} · ` : ''}${data.result.evaluated ?? data.result.candidates.length} 队 · ${seconds.toFixed(1)} 秒${this.resumeWorker ? ' · 可继续计算' : ''}`);
           }
         } else { this.finish(); this.report = null; this.q('results').replaceChildren(); this.status(data.error, true); }
@@ -493,7 +549,7 @@ class ArenaTeamWorkbench extends HTMLElement {
         { text: `${cardScope === 'reference' ? '全卡库满养成' : '我的养成'} · ${stage.participantCount} 人` },
         { text: `${songs.length} 首歌` },
       ]);
-      this.worker.postMessage({ requestId, workers: calculationParallelism(), payload: { rules: this.rules, profile, stage, songs, performanceScenario, cardScope, skillPreferences, comparisonTeam } });
+      this.worker.postMessage({ requestId, workers: calculationParallelism(), payload: { rules: this.rules, profile, stage, songs, performanceScenario, cardScope, skillPreferences, comparisonTeam, fixedTeam } });
     } catch (error) { if (requestId === this.generation) { this.loading?.abort(); this.finish(); this.status(error.message, true); } }
   }
   skillBadges(skill) {
@@ -596,13 +652,18 @@ class ArenaTeamWorkbench extends HTMLElement {
       cache: this.replayCache ?? (this.replayCache = new Map()),
       available: !this.worker,
     });
-    const panels = [this.lineup(candidate, skills), preview.detail, detail, this.replayView.element], buttons = [];
+    const analysis=el('section','','arena-analysis');
+    analysis.append(preview.detail,this.replayView.element);
+    const lineup=this.lineup(candidate,skills);
+    if(this.report.songs.length===1)analysis.prepend(detail);
+    const panels = this.report.songs.length===1?[lineup,analysis]:[lineup,detail,analysis], buttons = [];
     const select = index => {
       this.resultTab = index;
       panels.forEach((panel, i) => { panel.hidden = i !== index; buttons[i].setAttribute('aria-selected', String(i === index)); buttons[i].tabIndex = i === index ? 0 : -1; });
-      if (index === 3) this.replayView?.activate();
+      if (panels[index]===analysis) this.replayView?.activate();
     };
-    ['队伍搭配', '得分比较', '逐曲数据', '单卡贡献与回放'].forEach((label, index) => {
+    const labels=[this.report.fixedTeam?'固定队伍':this.countMode?'目标队伍':'推荐方案',...(panels.length===3?['逐曲结果']:[]),'详细分析'];
+    labels.forEach((label, index) => {
       const tab = el('button', label); tab.type = 'button'; tab.setAttribute('role', 'tab');
       tab.id = `arena-insight-tab-${index}`; tab.setAttribute('aria-controls', `arena-insight-panel-${index}`);
       const panel = panels[index]; panel.id = `arena-insight-panel-${index}`; panel.setAttribute('role', 'tabpanel'); panel.setAttribute('aria-labelledby', tab.id); panel.tabIndex = 0;
@@ -630,16 +691,51 @@ class ArenaTeamWorkbench extends HTMLElement {
       this.replayView?.destroy();
       selected = candidate;
       const preferred = candidate.id === report.preferredCandidateId;
-      const title = candidate.id === main.id ? `综合推荐${preferred ? ' · 同时符合偏好' : ''}` : candidate.id === report.comparisonTeam?.id ? `自配队对照 · ${report.comparisonTeam.name}` : preferred ? `${arenaSkillRoles[report.skillPreferences.preference]}偏好方案` : candidate.id === this.bestScore.id ? '同名次高分队' : `方案 ${report.candidates.indexOf(candidate) + 1} · ${candidate.name}`;
+      const title = report.fixedTeam ? '固定队伍 · '+candidate.name : this.countMode ? '单段目标 · '+candidate.name : candidate.id === main.id ? `综合推荐${preferred ? ' · 同时符合偏好' : ''}` : candidate.id === report.comparisonTeam?.id ? `自配队对照 · ${report.comparisonTeam.name}` : preferred ? `${arenaSkillRoles[report.skillPreferences.preference]}偏好方案` : candidate.id === this.bestScore.id ? '同名次高分队' : `方案 ${report.candidates.indexOf(candidate) + 1} · ${candidate.name}`;
       content.replaceChildren(this.resultCard(candidate, title, candidate.id === main.id));
     };
-    const layout = el('div', '', 'arena-results-layout'); layout.append(picker.element, content);
+    const layout = el('div', '', 'arena-results-layout');
+    if(report.fixedTeam||this.countMode)layout.classList.add('tc-stage-single');
+    else layout.append(picker.element);
+    layout.append(content);
+    if(this.countMode){
+      const target=this.q('target').valueAsNumber;
+      if(!Number.isSafeInteger(target)||target<1){
+        root.append(el('p','请输入正整数目标，查看已有样本的单段表现。','arena-hint'));
+        return;
+      }
+      const ranked=report.candidates.map(candidate=>({candidate,...singleSectionResults(candidate,report.songs,this.missionType,target)}))
+        .sort((a,b)=>b.ratio-a.ratio);
+      const box=el('section','','tc-target-report ui-sheet');
+      const select=el('select','','ui-select');
+      select.setAttribute('aria-label','按达标样本占比查看队伍');
+      const percent=value=>(value*100).toFixed(1)+'%';
+      for(const [i,row] of ranked.entries())select.add(new Option(`${percent(row.ratio)} · ${row.candidate.name}`,String(i)));
+      const list=el('div');
+      const paint=row=>{
+        list.replaceChildren();
+        for(const song of row.rows){
+          const entry=el('p');
+          entry.append(el('strong',song.title+' · '+song.difficulty.toUpperCase()),
+            el('span',`${song.met} / ${song.count} 次达标 · 最佳段均值 ${number(song.bestMean)}`));
+          list.append(entry);
+        }
+      };
+      select.addEventListener('change',()=>{
+        const row=ranked[Number(select.value)];
+        paint(row);render(row.candidate);
+      });
+      box.append(el('h2',`任一段 ${arenaMissionNames[this.missionType]} ≥ ${target}`),select,
+        el('p',`按曲目权重汇总 · 已有 ${ranked.length} 支队伍的模拟样本${this.worker||report.search?.stopped?' · 比较未完成':''}`,'arena-hint'),list);
+      root.append(box,layout);paint(ranked[0]);render(ranked[0].candidate);
+      return;
+    }
     const summaryBanner = el('section', '', 'arena-report-summary ui-sheet');
     summaryBanner.setAttribute('aria-label', '推荐结论摘要');
     const summaryMain = el('div', '', 'arena-report-main');
     const summaryLead = el('div', '', 'arena-report-lead');
     const leadBadges = el('div', '', 'arena-report-badges');
-    leadBadges.append(el('span', '推荐首选', 'ui-tag ui-tag--accent'));
+    leadBadges.append(el('span', report.fixedTeam ? '固定评估' : '推荐首选', 'ui-tag ui-tag--accent'));
     const luck = this.missionType === 2;
     let reasonText = luck
       ? '在三档参考对局中选错队的最大平均损失最小，兼顾 LUCK 点数与 RUSH 得分。'
@@ -680,13 +776,20 @@ class ArenaTeamWorkbench extends HTMLElement {
       chips.push(`排除 ${report.omitted.length} 队`);
       detailNotes.push(`${report.omitted.length} 队含暂未支持的技能，未参与比较。`);
     }
-    summaryLead.append(leadBadges, el('strong', `综合推荐 · ${main.name}`, 'arena-report-team'), el('p', reasonText, 'arena-report-reason'));
+    if (report.fixedTeam) {
+      reasonText='每首歌沿用同一组配对和队长，按本次舞台条件评估。';
+      leadBadges.replaceChildren(el('span','固定评估','ui-tag ui-tag--accent'));
+      chips.splice(0,chips.length,`${report.songs.length} 首歌曲`,report.sampling?`每曲抽样 ${report.sampling.min}–${report.sampling.max} 次`:'120 种技能顺序');
+      detailNotes.length=0;
+    }
+    summaryLead.append(leadBadges, el('strong', report.fixedTeam ? main.name : `综合推荐 · ${main.name}`, 'arena-report-team'), el('p', reasonText, 'arena-report-reason'));
     const summaryKpis = el('dl', '', 'arena-report-kpis');
     const scoreKpi = el('div');
     scoreKpi.append(el('dt', luck ? '末位–第一均分' : '整场得分范围'), el('dd', `${(main.sameRankScore / 10000).toFixed(1)}–${(main.firstRankScore / 10000).toFixed(1)} 万`));
     const lossKpi = el('div');
     lossKpi.append(el('dt', main.referenceScenarios ? '参考对局最大损失' : '选错队最大损失'), el('dd', `${(main.worstLoss / 10000).toFixed(1)} 万`));
-    summaryKpis.append(scoreKpi, lossKpi);
+    summaryKpis.append(scoreKpi);
+    if (!report.fixedTeam) summaryKpis.append(lossKpi);
     summaryMain.append(summaryLead, summaryKpis);
     summaryBanner.append(summaryMain);
     if (chips.length || detailNotes.length) {
@@ -717,12 +820,14 @@ class ArenaTeamWorkbench extends HTMLElement {
     const lossInline = el('div', '', 'arena-metric-loss');
     lossInline.append(el('dt', candidate.referenceScenarios ? '参考对局最大损失' : '选错队最大损失'), el('dd', `${(candidate.worstLoss / 10000).toFixed(1)} 万`));
     lossInline.title = candidate.referenceScenarios ? '三个参考对局中，相对各场景最佳候选的最大平均分差。' : '对手未知时，本次候选之间的最大得分损失估计。';
-    metrics.append(scoreRow, lossInline);
+    metrics.append(scoreRow);
+    if(!this.report.fixedTeam)metrics.append(lossInline);
     const loss = lossInline.cloneNode(true);
     const ranks = el('div', '', 'arena-ranks'), delta = el('p', '', 'arena-score-difference');
     const reasonLine = el('p', '', 'arena-score-reason');
     const detail = el('section', '', 'arena-score-details'), comparisonMetrics = el('dl', '', 'arena-metrics');
-    comparisonMetrics.append(loss); detail.append(comparisonMetrics, delta);
+    if(!this.report.fixedTeam)comparisonMetrics.append(loss);
+    detail.append(comparisonMetrics, delta);
     const editor = el('details', '', 'arena-opponent-editor'), inputs = el('div', '', 'arena-opponents');
     editor.append(el('summary', '调整对手计数'), el('p', '初始计数取两队之间；同计数按我方胜出。', 'arena-hint'), inputs);
     const update = () => {

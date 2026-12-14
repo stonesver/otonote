@@ -101,6 +101,9 @@ class TeamCenterNav extends HTMLElement {
       const form=document.querySelector('.arena-studio form');
       if (form?.elements.bandId) params.band=form.elements.bandId.value;
       const arena=document.querySelector('arena-team-workbench');
+      try {
+        if(arena?.saveStageSetup){arena.saveStageSetup();params.restoreStage='1';}
+      } catch { /* keep public stage identifiers when session storage is disabled */ }
       params.season=arena?.stageSeason;
       params.regulation=arena?.stagePeriod || null;
     }

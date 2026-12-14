@@ -8,6 +8,7 @@ import { compilePairingModels, draftFromPairing } from './inventory-optimizer.mj
 import { createTeamDraft } from './team-draft.mjs';
 import { stableSnapshotHash } from './scoring-engine.mjs';
 import { UnsupportedSkillMechanismError } from '../../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
+import { arenaSavedCandidate } from './arena-luck-candidates.mjs';
 import { createArenaLuckSearch } from './arena-luck-search.mjs';
 import { normalizeArenaSkillPreferences, createArenaSkillPolicy, matchArenaSkills, arenaPreferredCandidate } from './arena-skill-policy.mjs';
 
@@ -119,7 +120,7 @@ export async function evaluateArenaCandidates({ rules, context, songs, performan
     omitted: candidates.filter(candidate => omitted.has(candidate.id)).map(candidate => omitted.get(candidate.id)) };
 }
 
-export async function searchArenaTeams({ rules: sourceRules, profile, stage, songs, performanceScenario, cardScope = 'owned', skillPreferences, comparisonTeam = null }, { onProgress, onSnapshot, onLuckSession, luckOptions = {}, yieldControl = async () => {}, evaluateCandidates = evaluateArenaCandidates } = {}) {
+export async function searchArenaTeams({ rules: sourceRules, profile, stage, songs, performanceScenario, cardScope = 'owned', skillPreferences, comparisonTeam = null, fixedTeam = false }, { onProgress, onSnapshot, onLuckSession, luckOptions = {}, yieldControl = async () => {}, evaluateCandidates = evaluateArenaCandidates } = {}) {
   const { context, rules } = applyArenaContext(sourceRules, stage);
   if (!songs?.length) throw Error('请至少选择一首歌曲作为评估范围');
   if (songs.some(s => !Number.isFinite(s.weight) || s.weight <= 0)) throw Error('曲目权重须为正数');
@@ -134,22 +135,31 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
     if (![2, 3].includes(current) || [1, 2, 3].some(i => music?.[`_gekisouMission${i}`] !== current) || (mission && mission !== current)) throw Error('所选场次含 COMBO 或混段，请选择三段 JUST 或三段 LUCK 场次');
     mission = current;
   }
+  let fixedCandidate;
+  if (fixedTeam) {
+    if (!comparisonTeam) throw Error('请先选择要评估的已保存队伍。');
+    const base = createTeamDraft({selectedSongId:songs[0].trackId, selectedDifficulty:songs[0].difficulty,
+      modifiers:{...structuredClone(profile?.account??{}),growth:structuredClone(profile?.inventory?.growth??{})}});
+    const input = resolveSearchInput(rules,base,{scope:cardScope,inventory:profile?.inventory,constraints:{bandId:context.bandId}});
+    fixedCandidate = arenaSavedCandidate(rules,input,comparisonTeam);
+    fixedCandidate.name = comparisonTeam.name;
+  }
   if (mission === 2) {
-    const session = createArenaLuckSearch({ sourceRules, rules, profile, context, songs, performance, cardScope, comparisonTeam }, { ...luckOptions, onProgress, onSnapshot, yieldControl });
+    const session = createArenaLuckSearch({ sourceRules, rules, profile, context, songs, performance, cardScope, comparisonTeam, fixedCandidate }, { ...luckOptions, onProgress, onSnapshot, yieldControl });
     onLuckSession?.(session);
     try { return await session.run(); } finally { if (!onLuckSession) session.close(); }
   }
-  const settings = normalizeArenaSkillPreferences(skillPreferences);
-  const candidates = await generateJustCandidates(rules, profile, context, songs, { onProgress, yieldControl, cardScope, skillPreferences: settings });
+  const settings = normalizeArenaSkillPreferences(fixedTeam ? undefined : skillPreferences);
+  const candidates = fixedTeam ? [fixedCandidate] : await generateJustCandidates(rules, profile, context, songs, { onProgress, yieldControl, cardScope, skillPreferences: settings });
   if (!candidates.length) throw Error('当前卡库无法组成符合技能数量限制的队伍，请调整限制或切换卡库范围。');
   const { evaluated, omitted } = await evaluateCandidates({ rules, context, songs, performance, candidates }, { onProgress, yieldControl });
   if (!evaluated.length) throw Error('候选队伍的技能暂不能完整计算，未生成推荐。');
   const summaries = songs.map(({ chart, ...song }) => ({ ...song, chartHash: stableSnapshotHash(chart) }));
   const ranked = rankArenaCandidates(evaluated, summaries);
   return { version: 3, sourceReleaseId: rules.sourceReleaseId, stage: context, songs: summaries, performance,
-    cardScope, skillPreferences: settings, preferredCandidateId: arenaPreferredCandidate(ranked, settings.preference),
+    cardScope, fixedTeam, skillPreferences: settings, preferredCandidateId: arenaPreferredCandidate(ranked, settings.preference),
     poolMode: 'one_difficulty_per_song', weightMeaning: 'evaluation_importance',
-    inputHash: stableSnapshotHash({ rules: stableSnapshotHash(sourceRules), profile, cardScope, skillPreferences: settings, stage: context, songs: summaries, performance, searchVersion: 3 }),
+    inputHash: stableSnapshotHash({ rules: stableSnapshotHash(sourceRules), profile, cardScope, ...(fixedCandidate?{fixedSlots:fixedCandidate.draft.slots}:{}), skillPreferences: settings, stage: context, songs: summaries, performance, searchVersion: 3 }),
     method: 'pairwise_rank_envelope', generated: candidates.length, omitted, candidates: ranked,
     orderCount: 120, opponentModel: 'independent_rank_envelope', optimality: 'candidate_set_only' };
 }

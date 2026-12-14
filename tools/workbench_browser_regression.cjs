@@ -183,8 +183,10 @@ async function checkTeamCenter(browser,base) {
   assert.equal(await page.locator('[data-planning-kind]').inputValue(),'selected');
   assert.equal(await page.locator('[data-search-scope]').inputValue(),'selected');
   await page.locator('team-draft-workbench:not([data-tool-pending])').waitFor();
+  await page.locator('.tc-training-entry').click();
   await page.locator('[data-planning-missing] summary').click();
   await page.getByRole('button',{name:/按满养成参考/}).first().click();
+  await page.locator('.tc-growth-dialog > button').click();
   await page.locator('[data-performance-profile]').selectOption('ideal');
   await page.locator('[data-optimize-pairing]').click();
   const first=page.locator('.recommendation:visible').first();
@@ -236,31 +238,43 @@ async function main() {
       page.on('pageerror', error => errors.push(error.message));
       await page.goto(new URL('/global/zh-CN/tools/deck-builder/?server=global-en',base).href);
       await page.locator('.team-builder-view:not([data-tool-pending])').waitFor();
+      const settings=page.locator('.tc-free-sheet');
+      const sections=await settings.locator('.tc-section-title').allTextContents();
+      assert.deepEqual(sections,['演出目标','歌曲','队伍']);
+      assert.equal(await page.locator('.task-current-team').isVisible(),false,'omit empty card slots before selection');
+      const summary=await settings.boundingBox();
+      assert.ok(summary.y+summary.height<(await page.locator('.team-action-dock').boundingBox()).y,'essential controls fit before the action bar');
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       // Seed one selected member to cover the current-team filter.
       await page.evaluate(() => {
         const host=document.querySelector('team-draft-workbench');
         host.draft.slots[0].memberCardId=host.data.memberCards[0].id;host.commit();
       });
-      for (const selector of ['.team-primary-goals','.team-primary-growth','.task-account-entry'])
+      for (const selector of ['.team-primary-goals','.tc-training-entry','.task-account-entry'])
         assert.ok(await page.locator('.ds-condition-rail '+selector).isVisible(), selector+' remains in the condition rail');
-      await page.locator('.team-primary-goals').getByRole('button',{name:/^最低分/}).click();
+      await page.locator('[data-pairing-objective]').selectOption('minimum_song_score');
       assert.equal(await page.locator('[data-pairing-objective]').inputValue(),'minimum_song_score');
-      if(width===1512)assert.ok(await page.locator('.team-primary-goals .tool-options button').evaluateAll(nodes=>nodes.every(n=>n.getBoundingClientRect().height<=30&&n.getBoundingClientRect().width<120)),'desktop goal buttons stay compact');
+      assert.equal(await page.locator('.team-primary-goals select:visible').count(),2);
       await checkAccount(page);
       await page.locator('[data-performance-profile]').selectOption('steady');
-      await page.getByRole('button',{name:'高级设置',exact:true}).click();
+      await page.getByRole('button',{name:'其他设置',exact:true}).click();
       const dialog=page.locator('.task-conditions-dialog');
       assert.ok(await dialog.locator('details').evaluateAll(nodes => nodes.every(n=>n.open&&n.querySelector(':scope > summary').hidden)), 'advanced settings have no second disclosure');
       await dialog.locator('[data-performance-bias]').fill('12');
       await dialog.locator('[data-performance-bias]').press('Tab');
       await dialog.locator(':scope > header button').click();
-      await page.getByRole('button',{name:'高级设置',exact:true}).click();
+      await page.getByRole('button',{name:'其他设置',exact:true}).click();
       assert.equal(await dialog.locator('[data-performance-bias]').inputValue(),'12');
       await dialog.locator(':scope > header button').click();
       await page.locator('[data-planning-kind]').selectOption('training');
-      await page.getByRole('button',{name:'培养设置',exact:true}).click();
+      await page.locator('.tc-growth-dialog[open]').waitFor();
       assert.equal(await dialog.evaluate(n=>n.open),false,'left-panel growth settings do not open an empty advanced dialog');
       assert.ok(await page.locator('[data-planning-training-scope]').locator('..').isVisible());
+      await page.locator('.tc-growth-dialog > button').click();
+      await page.locator('.tc-coverage').click();
+      assert.ok(await page.locator('[data-preset-use-list]').isChecked());
+      await page.locator('[data-method=auto]').click();
+      assert.ok(await page.locator('.tc-training-entry').isVisible());
       assert.deepEqual(errors,[]);
       console.log(`PASS workbench ${width}px: visible numbers, bounds, apply/cancel, persistent controls, expanded advanced settings`);
       await page.close();

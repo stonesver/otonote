@@ -55,7 +55,7 @@ const events=available?((formalRules.tables.Event??[]) as Array<{_id:number;_eve
               <h2>歌曲</h2>
               <div data-tc-scope></div>
               <div class="tc-difficulties" role="group" aria-label="谱面难度">
-                {['expert','hard','normal','easy'].map(d=><label><input type="checkbox" value={d} checked={d==='expert'} data-tc-difficulty />{d.toUpperCase()}</label>)}
+                {['easy','normal','hard','expert'].map(d=><label><input type="checkbox" value={d} checked={d==='expert'} data-tc-difficulty />{d.toUpperCase()}</label>)}
               </div>
               <label>等级上限<input data-tc-level type="number" min="1" max="40" value="40" /></label>
             </section>

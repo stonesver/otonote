@@ -1,3 +1,4 @@
+import {openCoverage} from './team-settings.mjs';
 import {readToolJson} from '../runtime/tool-startup.mjs';
 import {setupTaskWorkbench} from './task-workbench.mjs';
 import {createPersonalGrowthStore,applyPersonalGrowth} from './personal-growth-store.mjs';
@@ -59,7 +60,10 @@ import {setupQuickOptions} from './tool-quick-options.mjs';
       if(params.get('scoreMode')==='gekisou'){
         this.querySelector('[data-pairing-mode]').dispatchEvent(new Event('change',{bubbles:true}));
       }
-      if(params.get('compare')==='1') this.querySelector('[data-team-task="saved"]').click();
+      if(params.get('compare')==='1') {
+        this.querySelector('[data-team-task="saved"]').click();
+        if(params.get('coverage')==='1')openCoverage(this);
+      }
     }
 
     bindEvents() {

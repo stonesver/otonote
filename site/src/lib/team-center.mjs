@@ -1,3 +1,4 @@
+import {mountFixedSettings} from './team-settings.mjs';
 import {planningUiText,translatePlanningSubtree} from './team-planning-translations.mjs';
 import {readToolJson} from '../runtime/tool-startup.mjs';
 import {createTeamDraft, parseTeamDraftSearch} from './team-draft.mjs';
@@ -158,6 +159,14 @@ class TeamCenter extends HTMLElement {
       if (this.rows.length && !this.worker && event.target.closest('a[href]')) this.saveReturn();
     });
     translatePlanningSubtree(this.querySelector('.tc-settings'),data.locale);
+    if(this.mode!=='challenge'){
+      const sheet=this.querySelector('.tc-settings');
+      const [goal,music,team]=sheet.querySelectorAll(':scope > section');
+      for(const section of [goal,music,team])section.querySelector('h2').remove();
+      const footer=node('div');
+      footer.append(this.q('repair'));
+      this.showSettings=mountFixedSettings(this,{sheet,goal,music,team,tabs:this.q('range'),account:this.q('account'),footer,batch:!exact});
+    }
     this.settings(true);
     this.resume();
   }
@@ -231,6 +240,7 @@ class TeamCenter extends HTMLElement {
     this.q('failures').querySelector('ul').append(node('li',`${f.title} ${f.difficulty} · ${f.message}`));
   }
   settings(open) {
+    this.showSettings?.(open);
     this.dataset.panel = open?'settings':'results';
     this.q('close').hidden = !this.rows.length || !!this.worker;
     this.q('actions').hidden = !this.rows.length || !!this.worker;

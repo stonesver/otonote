@@ -1,7 +1,7 @@
+import {mountFixedSettings} from './team-settings.mjs';
 import {teamHref,repairTeamHref} from './team-center-navigation.mjs';
 import {readGekisouControls} from './gekisou-opponent-inputs.mjs';
 import {hasApTimingInstructions} from './ap-timing-presentation.mjs';
-import {enhanceTaskSwitcher} from './tool-task-switcher.mjs';
 import {createCalculationScopeControl} from './calculation-scope-ui.mjs';
 import {withAPScoreThresholds,scoreThresholds} from './ap-grade.mjs';
 import {activationRows,playbackDuration} from './skill-activation-model.mjs';
@@ -12,9 +12,10 @@ const fmt=n=>Number.isFinite(n)?Math.round(n).toLocaleString('zh-CN'):'—';
 const grade=n=>['D','C','B','A','S','SS'][n-2]??'—';
 /** Single chart estimates use the current roster. The center owns batch calculations. */
 export function setupScoreWorkbenchView(host,{main,aside,conditionBody,current,context,accountButton,tags,adjust}){
+ const en=document.documentElement.lang==='en';
  const q=s=>host.querySelector(s),single=q('.score-output'),tabs=el('div',null,'task-subtabs');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','估分任务');current.before(tabs);
- const singleTab=el('button','单曲估分'),songsTab=el('button','队伍选曲');singleTab.type=songsTab.type='button';tabs.append(singleTab,songsTab);
- enhanceTaskSwitcher(tabs,[{button:singleTab,icon:'score'},{button:songsTab,icon:'songs'}]);
+ const singleTab=el('button',en?'Single chart':'单曲估分'),songsTab=el('button',en?'Compare songs':'队伍选曲');singleTab.type=songsTab.type='button';tabs.append(singleTab,songsTab);
+ tabs.className='tc-range-tabs';
  const bonus=accountButton.closest('.task-condition-group');
  const team=el('section',null,'task-condition-group');team.append(el('h3','用于计算的队伍'),el('p','使用上方编成与此次养成。','task-input-note'));const edit=el('button','编辑当前配对');edit.type='button';edit.dataset.openTeamWorkspace='editor';team.append(edit,accountButton);conditionBody.prepend(team);bonus.remove();
  const range=el('section');range.hidden=true;
@@ -27,16 +28,18 @@ export function setupScoreWorkbenchView(host,{main,aside,conditionBody,current,c
  const actions=el('div',null,'task-score-actions'),toSongs=el('button','这支队伍选曲');toSongs.type='button';toSongs.addEventListener('click',openBatch);actions.append(toSongs,q('[data-event-efficiency-link]'));const detailActions=el('div',null,'task-score-detail-actions');detailActions.append(q('[data-skill-activation]'),detailButton);single.append(actions,detailActions);
  // Redundant legacy shortcuts no longer occupy the roster heading.
  for(const links of current.querySelectorAll('.calculator-links'))if(links.querySelector('a[href="#song-result"]'))links.hidden=true;
- const rail=el('aside',null,'ds-condition-rail'),setup=el('details',null,'ds-score-setup'),setupTitle=el('summary','计算条件'),fields=el('div',null,'ds-score-fields');
- aside.hidden=true;tags.hidden=true;main.before(rail);rail.append(setup);setup.append(setupTitle,fields);
- context.querySelector('header small')?.remove();context.querySelector('header > span').textContent='歌曲与难度';
+ const rail=el('aside',null,'ds-condition-rail'),setup=el('section',null,'ui-sheet'),fields=el('section');
+ aside.hidden=true;tags.hidden=true;main.before(rail);rail.append(setup);
+ context.querySelector('header')?.remove();context.classList.remove('task-context-bar');
  const profile=q('[data-score-performance-profile]');profile.hidden=false;profile.closest('label').querySelector('.tool-options')?.setAttribute('hidden','');
- fields.append(context,q('[data-scoring-mode]').closest('label'),profile.closest('label'),range);
- const setupActions=el('div',null,'ds-score-setup-actions');adjust.textContent='高级设置';setupActions.append(edit);setup.append(setupActions);
- const repair=el('button','重新配对这十张');
+ fields.append(q('[data-scoring-mode]').closest('label'),profile.closest('label'),range);
+ const setupActions=el('div');adjust.textContent='高级设置';
+ const repair=el('button',en?'Re-pair cards':'重新配对这十张');
  repair.type='button';
  repair.addEventListener('click',()=>location.assign(repairTeamHref(host.draft,q('[data-scoring-mode]').value)));
  setupActions.append(repair);
+ const lineup=el('section');
+ const showSettings=mountFixedSettings(host,{sheet:setup,goal:fields,music:context,team:lineup,tabs,footer:setupActions,account:accountButton});
  main.prepend(summary,current);single.prepend(preview);
  host.classList.add('score-builder-view');
  const dock=el('footer',null,'event-action-dock score-action-dock'),dockCopy=el('div',null,'event-action-copy'),dockActions=el('div',null,'event-dock-actions'),calculation=el('section',null,'event-calculation');
@@ -48,10 +51,22 @@ export function setupScoreWorkbenchView(host,{main,aside,conditionBody,current,c
  let expanded=false;
  function updateDock(){
   const running=state.state==='running';
-  rail.hidden=state.collapsed&&!expanded;conditionSummary.hidden=!state.collapsed;
+  const needsSong=!host.draft.selectedSongId||!host.draft.selectedDifficulty;
+  const incomplete=needsSong||repair.disabled;
+  rail.hidden=state.collapsed&&!expanded&&!incomplete;conditionSummary.hidden=!state.collapsed||incomplete;
+  showSettings(!rail.hidden);
+  if(rail.hidden && current.parentElement!==main)summary.after(current);
+  if(!rail.hidden && current.parentElement!==lineup)lineup.append(current);
+  main.hidden=incomplete;
+  host.toggleAttribute('data-needs-input',incomplete);
   modify.textContent=expanded?'收起条件':'修改条件';modify.setAttribute('aria-expanded',String(!rail.hidden));
   conditionText.textContent=`${host.data.tracks.find(t=>t.id===host.draft.selectedSongId)?.title??'单曲估分'} · ${host.draft.selectedDifficulty?.toUpperCase()??'未选谱面'}`;
-  calculation.hidden=state.state==='setup';if(!calculation.hidden)feedback.update(state);else feedback.reset();
+  if(incomplete){
+    title.textContent=en?(needsSong?'Select a chart':'Select five pairs'):(needsSong?'先选择歌曲和难度':'请选择五组成员和留影');
+    caption.textContent=en?'Auto score when ready':'条件齐全后自动估分';
+  }
+  run.textContent=en?(incomplete?(needsSong?'Song':'Team'):'Recalculate'):(incomplete?(needsSong?'选择歌曲':'选择队伍'):'重新估分');
+  calculation.hidden=state.state==='setup'||incomplete;if(!calculation.hidden)feedback.update(state);else feedback.reset();
   run.hidden=false;run.disabled=running;cancel.hidden=!running;
   single.setAttribute('aria-busy',String(running));
  }
@@ -59,9 +74,8 @@ export function setupScoreWorkbenchView(host,{main,aside,conditionBody,current,c
   if(update.state==='running'&&state.state!=='running')expanded=false;
   state={...update,collapsed:update.state==='running'||state.collapsed};updateDock();
  }
- modify.addEventListener('click',()=>{expanded=!expanded;if(expanded)setup.open=true;updateDock();});
+ modify.addEventListener('click',()=>{expanded=!expanded;updateDock();});
  const dockObserver=new ResizeObserver(()=>host.style.setProperty('--event-dock-height',`${dock.getBoundingClientRect().height}px`));dockObserver.observe(dock);
- const desktop=window.matchMedia('(min-width:901px)'),resize=()=>{setup.open=desktop.matches||!host.draft.selectedSongId;};desktop.addEventListener('change',resize);resize();
  singleTab.setAttribute('aria-pressed','true');songsTab.setAttribute('aria-pressed','false');
  songsTab.addEventListener('click',openBatch);
  function openBatch() {
@@ -88,7 +102,11 @@ export function setupScoreWorkbenchView(host,{main,aside,conditionBody,current,c
  const calculationScope=createCalculationScopeControl({host,mount:range,data:host.data,toolKey:'score',getFilters:()=>({}),onChange:()=>refresh()});
  host.calculationScope=calculationScope;
  const carry=event=>{const link=event.target.closest?.('a[href]');if(link?.href.includes('/tools/event-efficiency/'))calculationScope.carry(link);};host.addEventListener('click',carry);
- run.addEventListener('click',()=>host.refreshInput());
+ run.addEventListener('click',()=>{
+  if(!host.draft.selectedSongId||!host.draft.selectedDifficulty)context.querySelector('.task-song-entry').click();
+  else if(repair.disabled)current.querySelector('[data-open-team-workspace=teams]').click();
+  else host.refreshInput();
+ });
  cancel.addEventListener('click',()=>host.stopScoreCalculation());
  function renderResult(result){
   limits.replaceChildren();preview.replaceChildren();if(!result){return;}
@@ -98,5 +116,5 @@ export function setupScoreWorkbenchView(host,{main,aside,conditionBody,current,c
   const playback=result.skillPlayback,variant=playback?.variants?.[0];if(variant){const duration=playbackDuration(playback,variant),track=el('div',null,'task-skill-mini-track');for(const r of activationRows(playback,variant)){const bar=el('i');bar.style.left=`${r.startMs/duration*100}%`;bar.style.width=`${Math.max(1,(r.endMs-r.startMs)/duration*100)}%`;bar.title=`位置 ${r.slotIndex+1} · ${(r.startMs/1000).toFixed(1)}–${(r.endMs/1000).toFixed(1)} s`;track.append(bar);}preview.append(el('span','0:00'),track,el('span',`${Math.floor(duration/60000)}:${String(Math.floor(duration/1000)%60).padStart(2,'0')}`),el('small',result.apTimingPlan?'本方案的技能顺序与发动时间。':'一次实际技能顺序的发动窗口；平均分来自多种顺序。'));}
   refresh();
  }
- refresh();return {refresh,renderResult,updateSingle:updateCalculation,destroy(){feedback.destroy();host.removeEventListener('click',carry);calculationScope.destroy();delete host.calculationScope;dockObserver.disconnect();dock.remove();conditionSummary.remove();host.style.removeProperty('--event-dock-height');desktop.removeEventListener('change',resize);detailPanel.close();detailPanel.dialog.remove();}};
+ refresh();return {refresh,renderResult,updateSingle:updateCalculation,destroy(){feedback.destroy();host.removeEventListener('click',carry);calculationScope.destroy();delete host.calculationScope;dockObserver.disconnect();dock.remove();conditionSummary.remove();host.style.removeProperty('--event-dock-height');detailPanel.close();detailPanel.dialog.remove();}};
 }

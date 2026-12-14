@@ -38,7 +38,7 @@ class TeamCenterNav extends HTMLElement {
           link.href=this.href(this.screen,mode,params.get('compare')==='1');
         }
       }
-      for (const link of this.querySelectorAll('[data-method]')) {
+      for (const link of this.closest('.content-shell').querySelectorAll('[data-method]')) {
         const method=link.dataset.method;
         const screen=method==='compare'?'auto':method;
         link.href=this.href(screen,this.mode,method==='compare');
@@ -52,7 +52,7 @@ class TeamCenterNav extends HTMLElement {
             button.click();
             const url=new URL(location.href);
             if (method==='compare') url.searchParams.set('compare','1');
-            else url.searchParams.delete('compare');
+            else {url.searchParams.delete('compare');url.searchParams.delete('coverage');}
             for (const modeLink of this.querySelectorAll('[data-performance][href]')) {
               modeLink.href=this.href('auto',modeLink.dataset.performance,method==='compare');
             }
@@ -69,7 +69,7 @@ class TeamCenterNav extends HTMLElement {
   }
   disconnectedCallback() {this.events?.abort();}
   activate(method) {
-    for (const link of this.querySelectorAll('[data-method]')) {
+    for (const link of this.closest('.content-shell').querySelectorAll('[data-method]')) {
       if (link.dataset.method===(method==='batch'?'single':method)) link.setAttribute('aria-current','page');
       else link.removeAttribute('aria-current');
     }
@@ -117,12 +117,13 @@ class TeamCenterNav extends HTMLElement {
     }
     if (screen==='auto') {
       params.songTask=host?.querySelector('[data-playlist-task] select')?.value;
+      if(params.songTask!=='single')params.poolDifficulty=host?.querySelector('[data-shortlist-difficulty] select')?.value;
       if (host?.querySelector('[data-planning-kind]')?.value==='selected') params.formation='selected';
     }
     try {
       const team=host?.draft?serializeTeamDraftSearch(host.draft):null;
       sessionStorage.setItem(this.key+screen+':'+mode,JSON.stringify({params,team}));
-      sessionStorage.setItem(this.key+this.section,JSON.stringify({screen,mode,compare:this.querySelector('[data-method="compare"]')?.hasAttribute('aria-current')}));
+      sessionStorage.setItem(this.key+this.section,JSON.stringify({screen,mode,compare:this.closest('.content-shell').querySelector('[data-method="compare"]')?.hasAttribute('aria-current')}));
     } catch { /* navigation also works with browser storage disabled */ }
   }
 }

@@ -63,7 +63,7 @@ const clientData = JSON.stringify({
   labels: runtimeUi.teamDraft,
   tracks: catalog.musicTracks.map((track) => ({
     id: track.id,
-    title: track.title,
+    title: track.title, jacketUrl:getAsset(track.jacketAssetId)?.previewUrl,
     maxLevel: track.maxLevel, attributeCode:track.musicType
   }))
 }).replaceAll("<", "\\u003c");
@@ -117,7 +117,7 @@ const attributes = [...new Set([...memberCards, ...supportCards].map((card) => c
 
       <details class="workbench-advanced"><summary>限定乐队、属性或调整目标（可选）</summary>
 <label hidden class="selection-filter-row"><span>推荐方式</span><select data-search-effort disabled><option value="practical" selected>实用推荐</option></select></label>      <p class="calculator-scope-note" data-search-effort-note></p><p class="calculator-scope-note" data-search-space></p>
-<label class="selection-filter-row"><span>优化目标</span><select data-pairing-objective>
+<label class="selection-filter-row"><span>优化目标</span><select data-pairing-objective data-quick-native>
       <option value="expected_song_score">歌曲平均分（默认，估算）</option>
       <option value="minimum_song_score">最低分（激奏为样本最低）</option>
       <option value="maximum_song_score">最高分（激奏为样本最高）</option>

@@ -1,19 +1,32 @@
 <section class="preset-portfolio" aria-labelledby="preset-portfolio-title">
-  <h3 id="preset-portfolio-title">哪支队伍更适合这首歌？</h3>
-  <p>比较已保存的队伍，或看看换一张卡能多拿多少分。</p>
+  <h3 id="preset-portfolio-title">队伍比较与曲池覆盖</h3>
+  <label>打开已保存的队伍组合<input type="file" accept=".json,application/json" data-preset-open /></label>
+  <section data-preset-snapshot hidden></section>
   <div class="preset-controls">
     <label>比较歌曲 <select data-preset-song data-quick-native><option value="">请选择歌曲</option></select></label>
     <label>比较难度 <select data-preset-difficulty><option value="">请选择难度</option>{['easy','normal','hard','expert'].map(d => <option value={d}>{d.toUpperCase()}</option>)}</select></label>
     <label hidden>模式 <select data-preset-mode><option value="gekisou">激奏</option><option value="ordinary">普通</option></select></label>
   </div>
   <p data-preset-selection aria-live="polite" class="preset-selection"></p>
-  <details class="preset-condition-details"><summary>想准备几套队伍应对多首歌？</summary>
+  <details class="preset-condition-details"><summary>多队伍覆盖曲池</summary>
+    <label><input type="checkbox" data-preset-use-list /> 按歌单逐曲分配，保留每首歌的难度</label>
+    <div data-preset-collection>
+      <label hidden data-preset-chart-limit>筛选歌单难度
+        <select data-preset-list-difficulty data-quick-native>
+          <option value="all">全部保留</option>
+          {['expert','hard','normal','easy'].map(d=><option value={d}>{d.toUpperCase()}</option>)}
+        </select>
+      </label>
+    </div>
+    <div data-preset-manual>
     <label><input type="checkbox" data-preset-use-pool /> 比较下面选择的歌曲</label>
     <div class="preset-controls">
       <label>曲池（最多 12 首）<select data-preset-pool multiple size="6" aria-label="选择曲池歌曲"></select></label>
-      <label>最多保留几套 <select data-preset-limit>{[1,2,3,4,5].map(n=><option value={n} selected={n===3}>{n} 套</option>)}</select></label>
     </div>
-    <p>各曲使用上方所选难度，并在比较时同等对待；这不是游戏选歌概率。</p>
+    <p>手选曲池使用上方统一难度。</p>
+    </div>
+    <label>最多保留几套 <select data-preset-limit>{[1,2,3,4,5].map(n=><option value={n} selected={n===3}>{n} 套</option>)}</select></label>
+    <p>最多比较 12 张谱面，等权分配。保存的组合文件包含所用队伍和分配结果，歌单可单独保存。</p>
   </details>
   <details class="preset-condition-details"><summary>判定、名次与养成设置</summary>
   <div class="preset-controls">
@@ -39,7 +52,7 @@
 
   <h4>开始比较</h4>
   <div class="preset-controls">
-    <button type="button" data-preset-run>比较这首歌的队伍</button>
+    <button type="button" data-preset-run>开始比较</button>
     <button type="button" data-preset-cancel disabled>停止计算</button>
     <button type="button" data-preset-report disabled>导出结果</button>
   </div>

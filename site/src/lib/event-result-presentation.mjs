@@ -35,7 +35,7 @@ export function eventPerformanceFacts(row){
  const basis=row.scoreBasis==='minimumScore'?'最低分':row.scoreBasis==='maximumScore'?'最高分':'平均分';
  return eventMetricList([[`${row.performanceScenario?'预计':'AP'} ${basis}`,fmt(row.estimatedScore)],['档位范围',range],['综合力',fmt(row.power)],['道具加成',`+${fmt(row.bonuses.rewardBP/100)}%`],['活动 pt 加成',`+${fmt(row.bonuses.eventPointBP/100)}%`]],'event-performance-facts');
 }
-function gradeFacts(row,rules){
+export function gradeFacts(row,rules){
  const target=row.reward.scoreRank,music=rules.tables.LiveMusic.find(m=>`music-${m._id}`===row.song.trackId);
  const threshold=rules.tables.LiveScoreRank.find(r=>r._group===music._liveScoreRankGroup&&r._liveScoreRank===target)._requiredScore;
  const minimum=Math.floor(row.minimumScore),margin=minimum-threshold;

@@ -10,6 +10,13 @@ team-center-nav { display:grid; gap:8px; margin:0 auto 12px; color:var(--theme-t
 }
 .tc-methods { padding-inline:8px; }
 .tc-methods > a { font-size:13px; }
+.event-simple-view [data-yield-challenge-settings] .tc-challenge-range { display:flex; align-items:center; flex-direction:row; gap:8px; }
+.event-simple-view [data-yield-independent] { min-width:0; padding:8px; }
+.event-simple-view [data-yield-independent] select { max-width:100%; }
+.event-simple-view [data-yield-team-preview] .task-pairing { max-height:240px; overflow:auto; }
+.event-simple-view .event-result-actions a { display:inline-flex; align-items:center; text-decoration:none; }
+.tc-risk-fields { display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(112px,1fr)); }
+.tc-risk-fields input { min-width:0; width:100%; }
 team-center-nav:defined ~ .team-builder-view .team-task-switch,
 team-center-nav:defined ~ .team-builder-view label:has([data-pairing-mode]),
 team-center-nav:defined ~ .score-builder-view label:has([data-scoring-mode]) { display:none !important; }

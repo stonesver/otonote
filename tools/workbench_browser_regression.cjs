@@ -122,6 +122,30 @@ async function checkTeamCenter(browser,base) {
     host.draft.selectedSongId,host.draft.selectedDifficulty,host.q('pool').value,host.q('yield-songs').value,
     host.draft.slots.map(s=>s.memberCardId)
   ]),['music-100004','expert','selected','selected',[1,2,3,4,5].map(id=>'member-card-'+id)]);
+  await page.locator('[data-event-task=quick]').click();
+  await page.getByRole('button',{name:'返回收益配队'}).click();
+  assert.equal(await page.locator('[data-yield-songs]').inputValue(),'selected');
+  await page.locator('[data-yield-run]').click();
+  await page.locator('.event-alternatives').waitFor();
+  if (!await page.locator('.event-alternatives').evaluate(n=>n.open)) await page.locator('.event-alternatives > summary').click();
+  await page.getByRole('button',{name:'pt 优先',exact:true}).click();
+  await page.getByRole('button',{name:'筛选方案',exact:true}).click();
+  const margin=page.locator('[data-yield-result-filter=minMargin]');
+  await margin.fill('99999999');
+  await margin.press('Tab');
+  await page.locator('.event-results-empty').waitFor();
+  await page.locator('.event-results-empty button').click();
+  await page.getByRole('tab',{name:'后续挑战',exact:true}).click();
+  const ordinaryInput=()=>page.locator('event-efficiency-tool').evaluate(h=>[
+    h.draft.slots,h.draft.selectedSongId,h.draft.selectedDifficulty,h.q('mode').value,h.q('pool').value
+  ]);
+  const original=await ordinaryInput();
+  await page.getByRole('button',{name:'用这十张重配挑战'}).first().click();
+  assert.deepEqual(await ordinaryInput(),original);
+  assert.equal(await page.locator('[data-yield-challenge-scope]').inputValue(),'saved');
+  await page.locator('[data-yield-run]').click();
+  await page.getByRole('tab',{name:'后续挑战',exact:true}).click();
+  assert.deepEqual(await ordinaryInput(),original);
   await page.goBack();
   await field('query').waitFor();
   assert.equal(await field('query').inputValue(),'影色舞');

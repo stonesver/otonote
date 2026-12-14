@@ -38,7 +38,7 @@ export function createWorkbenchTeamView(tool,draft,{showGrowthNote=true}={}) {
   }
   const leader=cards('member',draft.slots[2]?.memberCardId);
   if(leader&&rules){const state=resolveTeamCardGrowth({card:leader,draft,rules,inventory:tool.inventory??tool.teamWorkspaceContext?.inventory});const row=cardSkillRows(leader,rules,state.growth).find(r=>r.kind==='leader');if(row)root.append(el('p',`队长 · ${row.summary}`,'task-leader-skill'));}
-  if(tool.closest?.('.tool-design-system') && document.querySelector('team-center-nav')){
+  if(tool.closest?.('.tool-design-system') && tool.localName!=='event-efficiency-tool' && document.querySelector('team-center-nav')){
     root.dataset.compact='';
     if(views.length){
       const en=data.locale==='en';

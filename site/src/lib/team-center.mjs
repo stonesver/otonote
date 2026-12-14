@@ -4,7 +4,7 @@ import {createPersonalGrowthStore, applyPersonalGrowth} from './personal-growth-
 import {registerToolTeamContext, assertToolTeamCompatible, requestTeamSave} from './shared-team-context.mjs';
 import {preparePresetDraft} from './preset-portfolio.mjs';
 import {createCalculationScopeControl} from './calculation-scope-ui.mjs';
-import {chartKey} from './calculation-scope.mjs';
+import {chartKey,selectedChartScope} from './calculation-scope.mjs';
 import {AP_BASES, withAPTimingBasis} from './ap-grade.mjs';
 import {fixedTeamBasis, fixedTeamDraft} from './fixed-team-score.mjs';
 import {readScoringScenarioSearch} from './scoring-rules/scenario-search.mjs';
@@ -88,8 +88,16 @@ class TeamCenter extends HTMLElement {
     if ([...difficulties].some(d=>d.value===this.draft.selectedDifficulty)) {
       for (const d of difficulties) d.checked = d.value===this.draft.selectedDifficulty;
     }
+    const exact=params.get('onlyChart')==='1';
+    if(exact) {
+      this.q('scope').textContent=[this.tracks.get(this.draft.selectedSongId)?.title??'本曲不可用',this.draft.selectedDifficulty?.toUpperCase()].join(' · ');
+      this.querySelector('.tc-difficulties').hidden=true;
+      this.q('level').closest('label').hidden=true;
+      this.q('run').textContent='计算本曲档位';
+    }
     this.calculationScope = createCalculationScopeControl({
       host:this,mount:this.q('scope'),data,toolKey:'ap-grade',getMode:()=>this.mode,
+      getEnabled:()=>!exact,getFixedTitle:()=>'当前谱面',
       getFilters:()=>this.filters(),onChange:()=>this.invalidate()
     });
     this.cleanup = registerToolTeamContext(this,{
@@ -279,7 +287,8 @@ class TeamCenter extends HTMLElement {
       if (!filters.difficulty.length) throw Error('至少选择一个难度。');
       if (!this.q('level').validity.valid || !filters.maxLevel) throw Error('等级上限需为 1–40 的整数。');
       if (this.mode==='challenge' && !this.q('event').value) throw Error('请选择可用的挑战活动。');
-      const {candidates}=this.calculationScope.require(filters);
+      const scope=this.calculationScope.require(filters);
+      const {candidates}=this.params.get('onlyChart')==='1'?selectedChartScope(scope,this.draft):scope;
       this.clearResults();
       this.batch=crypto.randomUUID();
       this.total=candidates.length;

@@ -12,10 +12,12 @@ import {setupEventScopeControls} from './tool-calculation-scopes.mjs';
 import {scopeSummary,selectedChartScope} from './calculation-scope.mjs';
 import {currentEventDraft,applyEventPlan,eventTeamDetails,eventTeamSaveButton,eventElement as el} from './event-team-view.mjs';
 import {EVENT_YIELD_GOAL_LABELS,orderEventYieldRows,eventYieldGaps} from './event-yield-goals.mjs';
-import {emptyEventResultFilters,activeEventResultFilters,filterEventYieldRows,eventResultFilterControls,mountEventBandIcons} from './event-yield-result-filters.mjs';
+import {emptyEventResultFilters,activeEventResultFilters,eventPlanMeetsRisk,filterEventYieldRows,eventResultFilterControls,mountEventBandIcons} from './event-yield-result-filters.mjs';
 import {createCalculationProgress} from './calculation-progress.mjs';
 import {createCalculationLiveUpdates,reconcileCalculationView} from './calculation-live-updates.mjs';
 import {selectedControlValues} from './filter-controls.mjs';
+import {createWorkbenchTeamView} from './workbench-team-view.mjs';
+import {teamHref} from './team-center-navigation.mjs';
 let phasePanelId=0;
 const fmt=n=>Number(n).toLocaleString('zh-CN',{maximumFractionDigits:1});
 const gapText=n=>n===0?'相同':`${n>0?'少':'多'} ${fmt(Math.abs(n))}`;
@@ -58,6 +60,34 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
  let displayFilters=emptyEventResultFilters(),filtersOpen=false;
  const bandIcons=new Map(),planChoices=new Map();
  let mainScope,challengeScope,runScopes=null;
+ let challengeDraft=null,challengeEvent=null;
+ function challengeTeams(){
+   const field=q('team'),store=tool.teamWorkspaceContext?.store;
+   if(!field||!store)return;
+   const previous=field.value;
+   try{
+     const teams=store.read().teams;
+     field.replaceChildren(new Option('选择已保存队伍',''));
+     if(challengeDraft)field.add(new Option('本次挑战队伍','current'));
+     for(const team of teams)field.add(new Option(team.name,team.id));
+     field.value=previous && teams.some(t=>t.id===previous)?previous:challengeDraft?'current':'';
+   }catch(error){tool.q('team-status').textContent=error.message;}
+ }
+ function chooseChallenge(draft){
+   challengeEvent=tool.q('event').value;
+   challengeDraft=draft?structuredClone(draft):null;
+   const preview=q('team-preview');
+   preview.replaceChildren();
+   if(challengeDraft)preview.append(createWorkbenchTeamView(tool,challengeDraft));
+   challengeTeams();
+ }
+ function stageLink(row){
+   const link=el('a','本曲判档','ui-btn-outline');
+   const draft={...row.draft,selectedSongId:row.song.trackId,selectedDifficulty:row.song.difficulty};
+   link.href=teamHref('batch',{draft,params:{onlyChart:1,eventMode:row.reward.mode,eventId:tool.q('event').value,
+     apBasis:row.scoreBasis,boost:tool.q('boost').value,cost:row.reward.challengeCost??tool.q('cost').value}});
+   return link;
+ }
  let mountedPlan=null,viewCache=new Map(),challengePlannerKey='',challengePlanners=[];
  const referenceCache=new Map(),syncReferences=()=>syncEventMistakeReferences(q('results'),!worker||Boolean(selectedPlan));
  const updates=createCalculationLiveUpdates({hasResults:()=>Boolean(result?.rows.length),
@@ -68,7 +98,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
  const stop=(publish=false)=>{worker?.terminate();worker=null;updates.stop({flushResult:publish});if(publish&&result)render();q('cancel').hidden=true;tool.q('suggest').disabled=false;q('run').disabled=false;root.setAttribute('aria-busy','false');};
  function context(){const rewards=q('rewards')?.checked&&tool.q('pool').value!=='reference';return {eventId:Number(tool.q('event').value),mode:tool.q('mode').value,scope:tool.q('pool').value,constraints:readCardBandConstraints(q('member-band'),q('support-band')),draft:currentEventDraft(tool),
    liveBoost:Number(tool.q('boost').value),challengeCost:Number(tool.q('cost').value),budget:Number(q('budget').value),startingCP:tool.isTrial?.()?0:Number(q('starting').value),
-   rewardCards:rewards?tool.data.eventRewardCards?.[Number(tool.q('event').value)]??[]:[],rewardGrowth:q('reward-growth')?.value??'level',searchDepth:'full',goal:q('goal').value,basis:q('basis').value,includeChallenge:!tool.isTrial?.()&&q('stages').value==='cycle',songs:q('songs').value,band:selectedControlValues(q('band')),attribute:selectedControlValues(q('attribute')),difficulty:selectedDifficulties(q('difficulty')),maxLevel:Number(q('level').value),challengeScope:q('challenge-scope').value,challengeBandScope:q('challenge-band-scope')?.checked?'same':'all',challengeBasis:q('challenge-basis').value,challengeDifficulty:selectedDifficulties(q('challenge-difficulty')),challengeMaxLevel:Number(q('challenge-level').value)};}
+   rewardCards:rewards?tool.data.eventRewardCards?.[Number(tool.q('event').value)]??[]:[],rewardGrowth:q('reward-growth')?.value??'level',searchDepth:'full',goal:q('goal').value,basis:q('basis').value,includeChallenge:!tool.isTrial?.()&&q('stages').value==='cycle',songs:q('songs').value,band:selectedControlValues(q('band')),attribute:selectedControlValues(q('attribute')),difficulty:selectedDifficulties(q('difficulty')),maxLevel:Number(q('level').value),challengeScope:q('challenge-scope').value,challengeDraft:q('challenge-scope').value==='saved'?challengeDraft:null,challengeBandScope:q('challenge-band-scope')?.checked?'same':'all',challengeBasis:q('challenge-basis').value,challengeDifficulty:selectedDifficulties(q('challenge-difficulty')),challengeMaxLevel:Number(q('challenge-level').value)};}
  function filters(c,challenge=false){
    const allowed=eventScoreSongs(tool.data.rules.tables,c.eventId).map(r=>`music-${r._liveMusicId}`);
    if(challenge)return {allowedTrackIds:allowed,difficulty:c.challengeDifficulty,maxLevel:c.challengeMaxLevel};
@@ -76,6 +106,8 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
    return {allowedTrackIds:c.mode!=='ordinary'?allowed:null,difficulty:selected?'all':c.difficulty,maxLevel:selected?40:c.maxLevel,band:normal?c.band:'',attribute:normal?c.attribute:''};
  }
  function sync(){
+   if(challengeEvent!==null && challengeEvent!==tool.q('event').value)chooseChallenge(null);
+   if(q('independent'))q('independent').hidden=q('challenge-scope').value!=='saved';
    if(tool.q('mode').value==='challenge'&&q('goal').value==='grade')q('goal').value='badges';
    const c=context();mainScope?.refresh();challengeScope?.refresh();const next=JSON.stringify([c,mainScope?.snapshot?.fingerprint,challengeScope?.snapshot?.fingerprint]);
    if(next!==key){stop();feedback.reset();key=next;result=null;mountedPlan=null;planChoices.clear();viewCache.clear();referenceCache.clear();challengePlannerKey='';challengePlanners=[];selectedPlan=null;q('continue').hidden=true;q('results').replaceChildren();q('status').textContent='条件改变后需重新计算；原有卡组不会自动被替换。';}
@@ -113,9 +145,9 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
      }
      challengePlannerKey=challengeSignature;
    }
-   const ordered=orderEventYieldRows(filterEventYieldRows(eligible,displayFilters,{tracks:tool.data.tracks,goal:target}),target),{reference,gap}=eventYieldGaps(eligible,target);
-   const changeFilters=filters=>{displayFilters=filters;selectedPlan=null;render();};
-   const alternatives=el('details',null,'event-alternatives'),comparisonHeading=el('summary');comparisonHeading.append(el('span',`比较方案 · ${ordered.length} 套`),boundary);alternatives.append(comparisonHeading);alternatives.open=ordered.length>1||Boolean(filtering);
+   const ordered=orderEventYieldRows(filterEventYieldRows(eligible,displayFilters,{tracks:tool.data.tracks,goal:target,rules:tool.data.rules}),target),{reference,gap}=eventYieldGaps(eligible,target);
+   const changeFilters=filters=>{displayFilters=filters;selectedPlan=null;mountedPlan=null;render();};
+   const alternatives=el('details',null,'event-alternatives'),comparisonHeading=el('summary');comparisonHeading.append(el('span',`比较方案 · ${ordered.length} 套`),boundary);alternatives.append(comparisonHeading);alternatives.open=q('results').querySelector('.event-alternatives')?.open??(ordered.length>1||Boolean(filtering));
    view.push(alternatives);
    const toolbar=el('div',null,'task-event-plan-sort');
    if(q('goal').value==='both'){const goals=el('div',null,'task-event-result-tabs task-event-goal-tabs');goals.setAttribute('role','group');goals.setAttribute('aria-label','收益优先候选');for(const [goal,name] of [['badges','道具优先'],['eventPoints','pt 优先']]){const button=el('button',name);button.type='button';button.setAttribute('aria-pressed',String(target===goal));button.addEventListener('click',()=>{displayGoal=goal;selectedPlan=null;render();});goals.append(button);}toolbar.append(goals);}
@@ -196,7 +228,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
      metrics.append(factsBar);
      const ordinaryPanel=el('section',null,'event-stage-panel');
      ordinaryPanel.append(eventPlanHeading(tool.data,row,{label:trialSong?'试炼演出':ordinary?'普通演出':'挑战演出',referenceCache}),eventTeamDetails(tool,row));
-     const apply=el('button',row.reward.mode==='challenge'?'使用挑战方案':trialSong?'使用试炼方案':'使用普通方案','ui-btn-soft');apply.type='button';apply.addEventListener('click',()=>applyEventPlan(tool,row,row.reward.mode));const actions=el('div',null,'event-result-actions');actions.append(apply,eventTeamSaveButton(row.draft,`${row.song.title} · 收益队伍`));ordinaryPanel.append(actions);
+     const apply=el('button',row.reward.mode==='challenge'?'使用挑战方案':trialSong?'使用试炼方案':'使用普通方案','ui-btn-soft');apply.type='button';apply.addEventListener('click',()=>applyEventPlan(tool,row,row.reward.mode));const actions=el('div',null,'event-result-actions');actions.append(apply,eventTeamSaveButton(row.draft,`${row.song.title} · 收益队伍`));if(!trialSong)actions.append(stageLink(row));ordinaryPanel.append(actions);
      if(row.continuation){
        const section=el('section',null,'event-recommendations event-stage-panel');
        const switcherBar=el('div',null,'event-challenge-song-switcher');
@@ -205,9 +237,15 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
        const defaultSongs=[...new Set((row.continuation.stages??[]).map(s=>`${s.row.song.title} · ${s.row.song.difficulty.toUpperCase()}`))];
        const options=[
          {id:'default',title:'默认推荐',difficulty:null,subtitle:defaultSongs.join(' / '),label:'默认推荐',plan:()=>row.continuation},
-         ...challengePlanners.map(({song,plan})=>({id:song.id,title:song.title,difficulty:song.difficulty,subtitle:`${song.title} · ${song.difficulty.toUpperCase()}`,label:`${song.title} · ${song.difficulty.toUpperCase()}`,plan:()=>plan(row.startingCP+row.earnedCP)}))
+         ...challengePlanners.flatMap(({song,plan})=>{
+           const filteringRisk=displayFilters.minScore!=null||displayFilters.minMargin!=null||displayFilters.maxDropProbability!=null;
+           const continuation=filteringRisk?plan(row.startingCP+row.earnedCP):null;
+           if(!eventPlanMeetsRisk({...row,continuation},displayFilters,tool.data.rules))return [];
+           const label=`${song.title} · ${song.difficulty.toUpperCase()}`;
+           return [{id:song.id,title:song.title,difficulty:song.difficulty,subtitle:label,label,plan:()=>continuation??plan(row.startingCP+row.earnedCP)}];
+         })
        ];
-       if(challengePlanners.length){
+       if(options.length>1){
          switcherBar.append(el('span','切换挑战曲','event-challenge-switcher-label'),songTabs);
          section.append(switcherBar);
        }
@@ -239,7 +277,18 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
            const stageTab=el('button',`${stage.cost} pt × ${stage.plays} 次`);stageTab.type='button';stageTab.dataset.yieldStageCost=String(stage.cost);stageTab.setAttribute('aria-pressed',String(String(stage.cost)===activeCost));stageTab.addEventListener('click',()=>{for(const n of stagePanels)n.hidden=n!==panel;for(const b of stageTabs.children)b.setAttribute('aria-pressed',String(b===stageTab));rememberChoice('cost',String(stage.cost));});stageTabs.append(stageTab);
            const r=stage.row;
            panel.append(eventPlanHeading(tool.data,r,{label:'挑战演出',plays:stage.plays,referenceCache}),eventChallengeBreakdown(stage),eventTeamDetails(tool,r));
-           const use=el('button','使用挑战方案','ui-btn-soft');use.type='button';use.addEventListener('click',()=>{tool.q('cost').value=String(stage.cost);applyEventPlan(tool,r,'challenge');});const stageActions=el('div',null,'event-result-actions');stageActions.append(use,eventTeamSaveButton(r.draft,`${r.song.title} · 后续挑战`));panel.append(stageActions);stageArea.append(panel);
+           const use=el('button','用这十张重配挑战','ui-btn-soft');use.type='button';
+           use.addEventListener('click',()=>{
+             q('challenge-scope').value='saved';
+             q('team').value='';
+             chooseChallenge(r.draft);
+             q('challenge-scope').dispatchEvent(new Event('change',{bubbles:true}));
+             q('challenge-settings').closest('details').open=true;
+             requestAnimationFrame(()=>q('independent').scrollIntoView({block:'center',behavior:'instant'}));
+           });
+           const stageActions=el('div',null,'event-result-actions');
+           stageActions.append(use,eventTeamSaveButton(r.draft,`${r.song.title} · 后续挑战`),stageLink(r));
+           panel.append(stageActions);stageArea.append(panel);
          }
        };
        for(const option of options){
@@ -319,6 +368,20 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
  }
  const scopeControls=createScopeControls(tool,{getFilters:challenge=>filters(context(),challenge),onChange:()=>{sync();tool.challengeOptimizer?.sync();},getResultCharts:()=>result?.rows.map(r=>r.song).filter(Boolean)??[]});
  mainScope=scopeControls.main;challengeScope=scopeControls.challenge;
+ if(q('team') && typeof window!=='undefined'){
+   q('team').addEventListener('focus',challengeTeams);
+   q('team').addEventListener('change',()=>{
+     const value=q('team').value;
+     if(value==='current')return;
+     try {
+       const team=tool.teamWorkspaceContext.store.read().teams.find(t=>t.id===value);
+       chooseChallenge(team?.draft);
+     }catch(error){chooseChallenge(null);tool.q('team-status').textContent=error.message;}
+     sync();
+   });
+   q('challenge-scope').addEventListener('change',()=>{challengeTeams();sync();});
+   q('custom-range').addEventListener('change',()=>sync());
+ }
  q('run').addEventListener('click',()=>run());q('continue').addEventListener('click',()=>run());q('cancel').addEventListener('click',()=>{stop(true);const summary=eventYieldStopText(Boolean(result));feedback.finish(summary.label,summary.detail,'stopped');q('continue').hidden=!result;q('status').textContent=scopeSummary(runScopes.main)+'。'+summary.status;});
  root.addEventListener('change',event=>{event.stopPropagation();sync();});
  for(const field of [q('member-band'),q('support-band'),q('challenge-band-scope')])field?.addEventListener('change',()=>sync());

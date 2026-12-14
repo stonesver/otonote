@@ -85,11 +85,17 @@ const attributeFilters = catalog.cardTaxonomy.attributes.filter(a => a.code >= 1
      </div>
      <div class="event-controls" data-yield-normal-settings><label>总耗火<input data-yield-budget data-quick="50,100,300" type="number" min="1" max="10000" value="100" /></label><label>已有挑战 pt<input data-yield-starting data-quick="0,400,800,1600" type="number" min="0" max="1000000" value="0" /></label></div>
      <details class="tool-help"><summary>后续挑战与搜索范围设置</summary><section class="event-recommendations" data-yield-challenge-settings>
+      <section data-yield-independent hidden>
+        <label>挑战队伍<select data-yield-team data-quick-native><option value="">选择已保存队伍</option></select></label>
+        <div data-yield-team-preview></div>
+        <p>只用该队十张卡重新比较配对和队长。普通阶段队伍不变，账号加成共用。</p>
+      </section>
+      <label class="tc-challenge-range"><input type="checkbox" class="ui-switch" role="switch" data-yield-custom-range /> 自选后续挑战曲池</label>
       <h4>后续挑战 · 独立配队与判档</h4>
       <p class="event-hint">普通与挑战分别配队、估算档位。</p>
       <div class="event-controls event-option-row"><div class="event-challenge-card-scope" data-yield-challenge-card-scope>
        <div class="event-challenge-scope-heading"><span>挑战卡片范围</span><label class="event-challenge-band-switch" title="后续挑战沿用普通阶段的成员和留影乐队筛选"><input type="checkbox" role="switch" class="ui-switch" data-yield-challenge-band-scope aria-describedby="event-challenge-band-note" /><span>沿用乐队筛选</span></label></div>
-       <label class="event-challenge-source"><select class="ui-select" data-quick-native data-yield-challenge-scope aria-label="挑战卡片范围"><option value="same">沿用卡库来源</option><option value="owned">我的卡库</option><option value="reference">全卡库参考</option><option value="selected">当前队伍</option></select></label>
+       <label class="event-challenge-source"><select class="ui-select" data-quick-native data-yield-challenge-scope aria-label="挑战卡片范围"><option value="same">沿用普通阶段来源</option><option value="saved">指定挑战队伍</option><option value="owned">我的卡库</option><option value="reference">全卡库参考</option><option value="selected">当前队伍</option></select></label>
        <p class="event-hint" id="event-challenge-band-note" data-yield-challenge-band-note>后续挑战默认不限乐队，不受普通阶段的成员和留影乐队筛选限制。</p>
       </div><label>挑战档位估算<select class="ui-select" data-quick-native data-yield-challenge-basis><option value="minimumScore">稳定最低分</option><option value="expectedScore">平均分</option><option value="maximumScore">最高分</option></select></label><label>挑战可打难度<select data-yield-challenge-difficulty multiple data-quick data-quick-all="all" data-quick-required><option data-difficulty="expert" value="expert" selected>EXPERT</option><option data-difficulty="hard" value="hard">HARD</option><option data-difficulty="normal" value="normal">NORMAL</option><option data-difficulty="easy" value="easy">EASY</option><option value="all">全部</option></select></label><label>挑战最高谱面等级<select class="ui-select" data-yield-challenge-level>{Array.from({length:33},(_,i)=>i+8).map(n=><option value={n} selected={n===40}>{n===40?'不限':n}</option>)}</select></label></div>
      </section>

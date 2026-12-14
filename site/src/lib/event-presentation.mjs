@@ -153,12 +153,18 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  const resultTitle=el('h2','推荐方案','event-result-title');q('[data-yield-results]').before(resultTitle);
  const pending=createTeamSearchPlaceholder();resultTitle.before(pending.element);
 
- const tabs=q('.task-subtabs');tabs.append(q('[data-event-task="challenge"]'),q('[data-event-task="quick"]'));
+ const tabs=q('.task-subtabs'),quickAction=q('[data-event-task="quick"]');
+ tabs.append(q('[data-event-task="challenge"]'));
  enhanceTaskSwitcher(tabs,[
-  {button:q('[data-event-task="team"]'),icon:'team',label:'收益配队'},
-  {button:q('[data-event-task="challenge"]'),icon:'trophy',label:'活动曲冲榜'},
-  {button:q('[data-event-task="quick"]'),icon:'bolt',label:'加成速算'},
+  {button:q('[data-event-task="team"]'),icon:'team',label:'活动收益'},
+  {button:q('[data-event-task="challenge"]'),icon:'trophy',label:'活动曲冲分'},
  ]);
+ quickAction.textContent='按已知加成速算';
+ quickAction.className='ui-btn-outline';
+ teamExtra.append(quickAction);
+ const resume=button('返回收益配队','ui-btn-soft');
+ resume.addEventListener('click',()=>q('[data-event-task="team"]').click());
+ quick.append(resume);
  enhanceNumericInputs(setup);enhanceNumericInputs(continuationFold);
 
  const multiCount=selector=>{const s=q(selector);return s?[...s.selectedOptions].filter(o=>o.value!=='').length:0;};
@@ -245,6 +251,8 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   updateSummaryStrip(isRush,ordinary);
 
   team.hidden=isQuick||isRush;quick.hidden=!isQuick;rush.hidden=!isRush;
+  q('[data-event-task="team"]').setAttribute('aria-pressed',String(!isRush));
+  quickAction.hidden=trial||isQuick||isRush;
   field('[data-yield-budget]').hidden=!ordinary;
   field('[data-yield-stages]').hidden=trial||isQuick||isRush||!ordinary;
   field('[data-yield-starting]').hidden=trial||isQuick||isRush||!ordinary;

@@ -81,11 +81,11 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
    if(challengeDraft)preview.append(createWorkbenchTeamView(tool,challengeDraft));
    challengeTeams();
  }
- function stageLink(row){
+ function stageLink(row,cost=row.reward.challengeCost??tool.q('cost').value){
    const link=el('a','本曲判档','ui-btn-outline');
    const draft={...row.draft,selectedSongId:row.song.trackId,selectedDifficulty:row.song.difficulty};
    link.href=teamHref('batch',{draft,params:{onlyChart:1,eventMode:row.reward.mode,eventId:tool.q('event').value,
-     apBasis:row.scoreBasis,boost:tool.q('boost').value,cost:row.reward.challengeCost??tool.q('cost').value}});
+     apBasis:row.scoreBasis,boost:tool.q('boost').value,cost}});
    return link;
  }
  let mountedPlan=null,viewCache=new Map(),challengePlannerKey='',challengePlanners=[];
@@ -287,7 +287,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
              requestAnimationFrame(()=>q('independent').scrollIntoView({block:'center',behavior:'instant'}));
            });
            const stageActions=el('div',null,'event-result-actions');
-           stageActions.append(use,eventTeamSaveButton(r.draft,`${r.song.title} · 后续挑战`),stageLink(r));
+           stageActions.append(use,eventTeamSaveButton(r.draft,`${r.song.title} · 后续挑战`),stageLink(r,stage.cost));
            panel.append(stageActions);stageArea.append(panel);
          }
        };
@@ -368,7 +368,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
  }
  const scopeControls=createScopeControls(tool,{getFilters:challenge=>filters(context(),challenge),onChange:()=>{sync();tool.challengeOptimizer?.sync();},getResultCharts:()=>result?.rows.map(r=>r.song).filter(Boolean)??[]});
  mainScope=scopeControls.main;challengeScope=scopeControls.challenge;
- if(q('team') && typeof window!=='undefined'){
+ if(q('team')){
    q('team').addEventListener('focus',challengeTeams);
    q('team').addEventListener('change',()=>{
      const value=q('team').value;

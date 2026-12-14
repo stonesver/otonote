@@ -68,6 +68,7 @@ export function renderOptimizerResults(workbench,results,{mode,objective,live=fa
 
 /** Mount only the selected chart's candidate list and activation views. */
 export function renderPlaylistRecommendations(workbench,root,batch,options,status) {
+  if (!batch.rows.length) return;
   const list=el('section',null,'tc-recommendations');
   const search=el('input');
   search.type='search';

@@ -34,6 +34,20 @@ class ScoringContentTests(unittest.TestCase):
         self.assertEqual(len(rules['tables']['LiveMusic']),2)
         self.assertEqual(self.base['verificationStatus'],'code_audited')
 
+    def test_trial_mission_is_optional_and_never_relabels_missing_tasks(self):
+        path = self.root / 'MasterTryMission.json'
+        path.write_text('{}')
+        result = bind_scoring_rules(self.root, 'new-release', self.base)
+        self.assertNotIn('TryMission', result['tables'])
+        row = dict(_id=101, _eventId=2, _missionType=160, _level=1, _tryType=6,
+                   _achievementCount=10, _value=0, _isEx=False, _isTryMusicOnly=False,
+                   _isAssistDisallowed=False, _liveMusicType=0, _useMusicDifficulty=False,
+                   _musicDifficulty=0, _musicLevel=0, _notesJudgement=0, _bandId=0)
+        path.write_text(json.dumps({'_allData': [dict(row, _extra='unused')]}))
+        result = bind_scoring_rules(self.root, 'new-release', self.base)
+        self.assertEqual(result['tables']['TryMission'], [row])
+        self.assertEqual(result['masterSha256']['MasterTryMission'], hashlib.sha256(path.read_bytes()).hexdigest())
+
     def test_reachable_band_item_levels_travel_with_current_scoring_inputs(self):
         rows = [{'_bandItemId':101, '_level':30, '_playerRank':1}]
         raw = json.dumps({'_allData':rows}).encode()

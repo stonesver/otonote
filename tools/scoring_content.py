@@ -80,6 +80,22 @@ def bind_scoring_rules(master: Path, release: str, baseline=None):
                 return {**unavailable, 'reason':'invalid_event_inputs'}
             tables[name] = rows
             hashes[f'Master{name}'] = hashlib.sha256(raw).hexdigest()
+    # Mission availability is independent of score and event reward coverage.
+    mission_path = master / 'MasterTryMission.json'
+    if mission_path.is_file():
+        raw = mission_path.read_bytes()
+        try:
+            missions = json.loads(raw)['_allData']
+        except (ValueError, KeyError, TypeError):
+            missions = None
+        if isinstance(missions, list) and all(isinstance(row, dict) for row in missions):
+            fields = ('_id', '_eventId', '_missionType', '_level', '_tryType',
+                      '_achievementCount', '_value', '_isEx', '_isTryMusicOnly',
+                      '_isAssistDisallowed', '_liveMusicType', '_useMusicDifficulty',
+                      '_musicDifficulty', '_musicLevel', '_notesJudgement', '_bandId')
+            tables['TryMission'] = [{key: row[key] for key in fields} for row in missions
+                                    if all(key in row for key in fields)]
+            hashes['MasterTryMission'] = hashlib.sha256(raw).hexdigest()
     # The event threshold calculator needs the current song rank group too.
     music = {r['_id']: r for r in json.loads((master/'MasterLiveMusic.json').read_text())['_allData']}
     for song in tables['LiveMusic']:

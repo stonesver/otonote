@@ -159,6 +159,13 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   {button:q('[data-event-task="team"]'),icon:'team',label:'活动收益'},
   {button:q('[data-event-task="challenge"]'),icon:'trophy',label:'活动曲冲分'},
  ]);
+ const missionAction=button('试炼任务','tc-trial-entry');
+ missionAction.setAttribute('aria-haspopup','dialog');
+ on(missionAction,'click',async()=>{
+   const {openTrialTasks}=await import('./trial-tasks-ui.mjs');
+   if(host.isConnected&&host.isTrial())openTrialTasks(host);
+ });
+ tabs.prepend(missionAction);
  quickAction.textContent='按已知加成速算';
  quickAction.className='ui-btn-outline';
  teamExtra.append(quickAction);
@@ -253,6 +260,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   team.hidden=isQuick||isRush;quick.hidden=!isQuick;rush.hidden=!isRush;
   q('[data-event-task="team"]').setAttribute('aria-pressed',String(!isRush));
   quickAction.hidden=trial||isQuick||isRush;
+  missionAction.hidden=!trial;
   field('[data-yield-budget]').hidden=!ordinary;
   field('[data-yield-stages]').hidden=trial||isQuick||isRush||!ordinary;
   field('[data-yield-starting]').hidden=trial||isQuick||isRush||!ordinary;

@@ -10,6 +10,10 @@ team-center-nav { display:grid; gap:8px; margin:0 auto 12px; color:var(--theme-t
 }
 .tc-methods { padding-inline:8px; }
 .tc-methods > a { font-size:13px; }
+.tc-trial,.tc-trial-results { display:grid; gap:10px; }
+.tc-trial label { display:flex; align-items:center; justify-content:space-between; }
+.tc-trial-results article { padding:10px; }
+.tc-trial-results a { display:block; padding-block:8px; color:var(--theme-accent); }
 .tc-assignments > details { border-bottom:1px solid var(--theme-border-soft); padding-block:10px; }
 .tc-assignments summary { font-size:14px; cursor:pointer; overflow-wrap:anywhere; }
 .tc-assignments summary strong { display:block; color:var(--theme-accent); }

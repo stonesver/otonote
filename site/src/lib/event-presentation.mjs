@@ -1,4 +1,4 @@
-import {enhanceTaskSwitcher} from './tool-task-switcher.mjs';
+import {heading,mountRange} from './team-settings.mjs';
 import {createTeamSearchPlaceholder} from './team-search-placeholder.mjs';
 import {selectedOptionText} from './tool-quick-options.mjs';
 import {enhanceNumericInputs} from './workbench-dialog.mjs';
@@ -26,8 +26,10 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  const rail=el('aside',null,'event-setup-rail');rail.setAttribute('aria-label','计算条件');main.before(rail);
  const setup=el('section',null,'event-default-setup ui-sheet');setup.id='event-default-conditions';rail.append(setup);
 
- // Event header ribbon: active event selector + status filter + bonus game visuals + compact pool/account actions + collapse control
- const banner=el('header',null,'event-setup-banner'),bannerLead=el('div',null,'event-banner-lead'),bonusRibbon=el('div',null,'event-bonus-ribbon'),bannerRight=el('div',null,'event-banner-actions');
+ const banner=el('header',null,'tc-play-header ui-sheet'),bannerLead=el('div',null,'tc-play-banner'),bonusRibbon=el('div',null,'event-bonus-ribbon');
+ const cover=el('img'),eventName=el('h2'),eventType=el('span');
+ cover.alt='';cover.hidden=true;
+ on(cover,'error',()=>{cover.hidden=true;});
  const field=s=>q(s).closest('label');
  const eventSelect=q('[data-event]');
  const eventField=field('[data-event]');
@@ -60,7 +62,11 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   eventFilterRow.append(btn);
   return [key,btn];
  });
- bannerLead.append(eventField,eventFilterRow,bonusRibbon);
+ eventField.className='tc-switch';
+ eventField.replaceChildren(eventType,document.createTextNode(' ⇄ 切换活动'),eventSelect);
+ bannerLead.append(cover,eventField,eventName);
+ const eventInfo=el('details',null,'tc-event-info'),infoLabel=el('summary','活动筛选与加成');
+ eventInfo.append(infoLabel,eventFilterRow,bonusRibbon);
 
  const poolRow=el('div',null,'event-pool-readiness'),poolIcon=svgIcon('M2.5 4.5A1.5 1.5 0 0 1 4 3h8a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-7ZM5 6.5h6M5 9.5h4');
  const poolValue=el('strong'),poolWarn=el('span',null,'event-pool-warn');
@@ -74,16 +80,14 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  }
  const collapseBtn=button(null,'event-collapse-btn ui-btn-ghost');collapseBtn.setAttribute('aria-controls',setup.id);
  collapseBtn.append(svgIcon('m4 10 4-4 4 4'),el('span','收起'));
- bannerRight.append(poolRow,...(accountButton?[accountButton]:[]),collapseBtn);
- banner.append(bannerLead,bannerRight);
 
  // Two-column setup body inside paper card
  const columns=el('div',null,'event-setup-columns'),colLeft=el('div',null,'event-col-left'),colRight=el('div',null,'event-col-right');
  const fields=el('div',null,'event-default-fields'),common=el('div',null,'event-common-fields'),team=el('div',null,'event-team-fields'),quick=el('div',null,'event-quick-fields'),rush=el('div',null,'event-rush-fields');
  common.append(field('[data-mode]'),field('[data-boost]'),field('[data-cost]'));
- team.append(field('[data-pool]'),field('[data-yield-goal]'),field('[data-yield-budget]'),field('[data-yield-starting]'),field('[data-yield-stages]'),field('[data-yield-basis]'));
+ team.append(field('[data-yield-goal]'),field('[data-yield-budget]'));
  quick.append(field('[data-manual-bonus]'),field('[data-manual-point-bonus]'),field('[data-rank]'));
- rush.append(field('[data-challenge-opt-scope]'),field('[data-challenge-opt-objective]'));
+ rush.append(field('[data-challenge-opt-objective]'));
  fields.append(common,team,quick,rush);
 
  // Extra team settings: collapsible card bands, reward options, account button
@@ -105,22 +109,37 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  rushExtras.append(rushExtrasRow);
 
  const quickError=el('p',null,'event-input-error');quickError.setAttribute('role','status');
- colLeft.append(fields,teamExtra,rushExtras,quickError);
+ const planHeader=el('header',null,'tc-plan-heading'),goalTitle=heading('goal','刷取计划');
+ planHeader.append(goalTitle);
+ colLeft.append(planHeader,fields,quickError);
 
  // Column 2: Song card & filters + collapsible follow-up challenge fold (and challenge conditions in rush mode)
- const filters=el('section',null,'task-condition-group event-song-filters-group'),filtersHeading=el('h3','选曲与筛选');
+ const filters=el('details',null,'task-condition-group event-song-filters-group'),filtersHeading=el('summary','等级、乐队与属性筛选');
  filters.append(filtersHeading,field('[data-yield-level]'),q('[data-yield-song-filters]'));
  context.querySelector('.task-event-song-footer').hidden=true;
  const sharedScope=q('[data-event-calculation-scope]');
  const continuationFold=el('details',null,'event-subfold ui-subfold'),continuationSummary=el('summary',null,'event-subfold-summary');
- continuationSummary.append(el('span','后续挑战 · 独立配队与判档'),el('small','默认沿用设定'));
- continuationFold.append(continuationSummary,continuation);
+ const phaseFields=el('div',null,'event-default-fields');
+ phaseFields.append(field('[data-yield-stages]'),field('[data-yield-starting]'),field('[data-yield-basis]'));
+ continuationSummary.append(el('span','判档与后续挑战'),el('small'));
+ continuationFold.append(continuationSummary,phaseFields,continuation);
+ colLeft.append(continuationFold);
  challengeConditions.classList.add('event-rush-options');
- colRight.append(context,...(sharedScope?[sharedScope]:[]),filters,continuationFold,challengeConditions);
-
- columns.append(colLeft,colRight);
- setup.append(banner,columns);
- main.prepend(rushSongs);
+ context.querySelector('header h2').replaceWith(heading('song','歌曲'));
+ rushSongs.querySelector('h2').replaceWith(heading('song','本期活动曲'));
+ colRight.append(context,...(sharedScope?[sharedScope]:[]),filters,rushSongs);
+ const poolField=field('[data-pool]'),rushPoolField=field('[data-challenge-opt-scope]');
+ const updateRange=sharedScope && mountRange(host,sharedScope,filters);
+ if(sharedScope)context.querySelector('header').after(sharedScope.parentElement);
+ const lineup=el('section',null,'tc-event-team'),lineupHeader=el('header',null,'tc-plan-heading');
+ const growth=el('details',null,'tc-event-growth'),growthLabel=el('summary','编成与培养'),growthNote=el('span');
+ growthLabel.append(growthNote);growth.append(growthLabel,teamExtra,rushExtras,challengeConditions);
+ lineupHeader.append(heading('team','队伍'),poolRow);
+ lineup.append(lineupHeader,poolField,rushPoolField,growth);
+ columns.append(colLeft,colRight,lineup);
+ const footer=el('footer',null,'tc-event-footer');
+ footer.append(eventInfo,collapseBtn);
+ setup.append(columns,footer);
  adjust.remove();
 
  // Frosted bottom floating calculation dock
@@ -140,7 +159,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
 
  let collapsed=false,previous='setup',lastTask=host.dataset.task;
  const toggleSetup=()=>{collapsed=!collapsed;refresh();(collapsed?modify:q('[data-event]')).focus({preventScroll:true});};
- on(modify,'click',toggleSetup);
+ on(modify,'click',()=>{toggleSetup();if(!collapsed)setup.scrollIntoView({block:'start'});});
  on(collapseBtn,'click',toggleSetup);
 
  const calculation=el('section',null,'event-calculation'),message=el('p',null,'event-state-message');message.setAttribute('role','status');calculation.append(message);
@@ -150,15 +169,50 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  const feedbackSlots=feedbacks.map(n=>{const slot=el('div');slot.dataset.progressTask=n.dataset.calculationProgress;slot.append(n);calculation.append(slot);return slot;});actions.append(cancelWrap,rushCancelWrap);dock.prepend(calculation);
  const continueActions=el('div',null,'event-continue-actions');continueActions.append(q('[data-yield-continue]'));actions.append(continueActions);
  const details=el('details',null,'event-search-details');details.append(el('summary','计算详情'),q('[data-yield-status]'),q('[data-challenge-opt-status]'));main.append(details);
- const resultTitle=el('h2','推荐方案','event-result-title');q('[data-yield-results]').before(resultTitle);
+ const resultTitle=el('nav',null,'tc-result-nav');
+ resultTitle.setAttribute('aria-label','收益结果');
+ q('[data-yield-results]').before(resultTitle);
+ const overview=button('推荐方案'),bySong=button('逐曲结果'),analysis=button('详细分析');
+ resultTitle.append(overview,bySong,analysis);
+ const yieldResults=q('[data-yield-results]');
+ function resultPage(next){
+   yieldResults.dataset.page=next;
+   set(save,next==='songs'?'查看队伍':saveLabel);
+   for(const [page,tab] of [['overview',overview],['songs',bySong],['analysis',analysis]])tab.setAttribute('aria-pressed',String(page===next));
+   const alternatives=q('.event-alternatives');
+   if(alternatives)alternatives.open=true;
+   const breakdown=q('.task-event-plan-result .event-plan-details');
+   if(breakdown)breakdown.open=next==='analysis';
+ }
+ on(overview,'click',()=>resultPage('overview'));
+ on(bySong,'click',()=>resultPage('songs'));
+ on(analysis,'click',()=>resultPage('analysis'));
+ on(yieldResults,'click',event=>{
+   if(event.target.closest('.task-event-plan-choice')){
+     resultPage('overview');
+     resultTitle.scrollIntoView({block:'start'});
+     overview.focus({preventScroll:true});
+   }
+ });
+ const saveLabel=host.data.locale==='en'?'Save team':'保存队伍';
+ const save=button(saveLabel,'ui-btn-primary');
+ actions.append(save);
+ on(save,'click',()=>{
+   if(host.dataset.task==='team' && yieldResults.dataset.page==='songs'){
+     resultPage('overview');resultTitle.scrollIntoView({block:'start'});return;
+   }
+   const current=[...main.querySelectorAll('.team-save-result')].find(b=>!b.closest('[hidden]'));
+   current?.click();
+ });
  const pending=createTeamSearchPlaceholder();resultTitle.before(pending.element);
 
  const tabs=q('.task-subtabs'),quickAction=q('[data-event-task="quick"]');
  tabs.append(q('[data-event-task="challenge"]'));
- enhanceTaskSwitcher(tabs,[
-  {button:q('[data-event-task="team"]'),icon:'team',label:'活动收益'},
-  {button:q('[data-event-task="challenge"]'),icon:'trophy',label:'活动曲冲分'},
- ]);
+ tabs.before(banner);
+ tabs.className='task-subtabs tc-modes';
+ banner.append(bannerLead,tabs);
+ q('[data-event-task="team"]').textContent='活动收益';
+ q('[data-event-task="challenge"]').textContent='活动曲冲分';
  const missionAction=button('试炼任务','tc-trial-entry');
  missionAction.setAttribute('aria-haspopup','dialog');
  on(missionAction,'click',async()=>{
@@ -166,9 +220,9 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
    if(host.isConnected&&host.isTrial())openTrialTasks(host);
  });
  tabs.prepend(missionAction);
- quickAction.textContent='按已知加成速算';
+ quickAction.textContent='收益速算';
  quickAction.className='ui-btn-outline';
- teamExtra.append(quickAction);
+ planHeader.append(quickAction);
  const resume=button('返回收益配队','ui-btn-soft');
  resume.addEventListener('click',()=>q('[data-event-task="team"]').click());
  quick.append(resume);
@@ -179,10 +233,14 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  function updateBonusRibbon(){
   const eid=Number(q('[data-event]').value);
   const visual=host.data.eventVisuals?.[eid];
-  const signature=JSON.stringify([visual,host.data.filterVisualOptions?.attribute]);
+  set(eventName,selectedOptionText(eventSelect));
+  set(eventType,host.isTrial()?'试炼活动':'挑战活动');
+  const signature=JSON.stringify([eid,visual,host.data.filterVisualOptions?.attribute]);
   // Progress refreshes must retain image nodes, including their error fallback.
   if(signature===bonusSignature)return;
   bonusSignature=signature;
+  cover.hidden=!visual?.cover;
+  if(visual?.cover)cover.src=visual.cover;
   const nodes=[];
   if(visual){
    for(const b of visual.bands??[]){
@@ -190,6 +248,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
     const src=b.circleImage||b.image;
     if(src){
      const img=el('img');img.src=src;img.alt=b.name;img.loading='lazy';
+     img.addEventListener('error',()=>{if(!b.circleImage||!b.image||img.getAttribute('src')===b.image)chip.textContent=b.name;});
      if(b.circleImage&&b.image)img.addEventListener('error',()=>{if(img.src!==b.image){img.src=b.image;chip.classList.remove('event-bonus-chip--band');}},{once:true});
      chip.append(img);
     }else chip.textContent=b.name;
@@ -246,11 +305,24 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   updateRushSelection?.({active:isRush,running});
   pending.update({running,hasResults,active:!isQuick,title:isRush?'正在寻找冲榜队伍':'正在寻找收益队伍'});
   if((state==='running'&&previous!=='running')||(state==='results'&&!['running','results'].includes(previous))){collapsed=true;}
+  if(!hasResults && !running && !q('.event-results-empty') && previous==='results')collapsed=false;
+  if(hasResults && !isRush && !isQuick){
+    set(bySong,yieldResults.querySelectorAll('.task-event-plan-choice').length>1?'逐曲结果':'方案筛选');
+    if(!yieldResults.dataset.page)resultPage('overview');
+    else q('.event-alternatives').open=true;
+  }
   previous=state;host.dataset.eventView=state;
 
   rail.hidden=!isQuick&&collapsed;
   setup.hidden=!isQuick&&collapsed;
-  summary.hidden=isQuick||!collapsed;
+  if(!hasResults || isRush){delete yieldResults.dataset.page;set(save,saveLabel);}
+  const finished=state==='results'&&collapsed;
+  save.hidden=!finished;
+  const parent=finished?actions:summary;
+  if(modify.parentElement!==parent)parent.insertBefore(modify,finished?save:null);
+  dockCopy.hidden=finished;
+  dock.classList.toggle('tc-finished',finished);
+  summary.hidden=isQuick||!collapsed||finished;
   collapseBtn.hidden=isQuick||collapsed;
   modify.setAttribute('aria-expanded',String(!collapsed));
 
@@ -267,29 +339,39 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   field('[data-yield-basis]').hidden=isQuick||isRush;
   teamExtra.hidden=isQuick||isRush;
   rushExtras.hidden=!isRush;
-  const singleCol=isQuick||(!isRush&&!ordinary);
+  const singleCol=isQuick;
+  set(goalTitle.lastChild,isQuick?'收益速算':isRush?'冲分目标':'刷取计划');
+  lineup.hidden=isQuick;
+  poolField.hidden=isQuick||isRush;
+  rushPoolField.hidden=!isRush;
   colRight.hidden=singleCol;
   columns.dataset.singleCol=String(singleCol);
   filters.hidden=isQuick||isRush||!ordinary||q('[data-yield-songs]').value==='selected';
   field('[data-yield-level]').hidden=!ordinary||q('[data-yield-songs]').value==='selected';
   const songFilters=q('[data-yield-song-filters]');if(songFilters)songFilters.hidden=q('[data-mode]').value!=='ordinary'||q('[data-yield-songs]').value==='selected';
   const showCont=!trial&&!isQuick&&!isRush&&ordinary&&q('[data-yield-stages]').value==='cycle';
-  continuation.hidden=!showCont;continuationFold.hidden=!showCont;
+  continuation.hidden=!showCont;continuationFold.hidden=isQuick||isRush;
+  continuationSummary.firstElementChild.textContent=trial||!ordinary?'判档方式':'判档与后续挑战';
 
-  const bandCount=multiCount('[data-yield-member-band]')+multiCount('[data-yield-support-band]');
+  const bandCount=isRush?multiCount('[data-challenge-opt-member-band]')+multiCount('[data-challenge-opt-support-band]'):multiCount('[data-yield-member-band]')+multiCount('[data-yield-support-band]');
   set(cardBandSummary.querySelector('small'),bandCount?`已筛选 ${bandCount} 项`:'不限');
-  set(continuationSummary.querySelector('small'),`${selectedOptionText(q('[data-yield-challenge-scope]'))} · ${selectedOptionText(q('[data-yield-challenge-basis]'))}`);
+  set(continuationSummary.querySelector('small'),[selectedOptionText(q('[data-yield-basis]')),trial||!ordinary?'':selectedOptionText(q('[data-yield-stages]')),showCont&&Number(q('[data-yield-starting]').value)?q('[data-yield-starting]').value+' pt':''].filter(Boolean).join(' · '));
+  const rewards=q(isRush?'[data-challenge-opt-rewards]':'[data-yield-rewards]');
+  set(growthNote,[bandCount?'已筛选 '+bandCount+' 项':'',rewards?.checked?'已纳入奖励卡':''].filter(Boolean).join(' · ')||'限制、账号与奖励卡');
 
   if(isRush&&accountButton&&!rushExtrasRow.contains(accountButton))rushAdvHelp?rushAdvHelp.before(accountButton):rushExtrasRow.append(accountButton);
   else if(!isRush&&accountButton&&!yieldExtras.contains(accountButton))advHelp?advHelp.before(accountButton):yieldExtras.append(accountButton);
 
   // Move shared calculation scope note cleanly alongside song card or right column in team mode
-  if(sharedScope)sharedScope.hidden=isQuick||isRush||!ordinary||q('[data-yield-songs]').value==='selected';
+  if(sharedScope){
+    sharedScope.hidden=filters.hidden;
+    updateRange(filters.hidden?'single':'event');
+  }
   context.hidden=isQuick||isRush||!ordinary;rushSongs.hidden=isQuick||(!isRush&&ordinary);
   if(state==='running'||state==='results')reference.hidden=true;
   primary.hidden=true;manual.hidden=true;
 
-  run.hidden=isQuick||isRush;rushRun.hidden=!isRush;
+  run.hidden=isQuick||isRush||finished;rushRun.hidden=!isRush||finished;
   continueActions.hidden=isQuick||isRush||running;
   cancelWrap.hidden=!running||isRush;rushCancelWrap.hidden=!running||!isRush;
   dock.hidden=isQuick;actions.hidden=isQuick;
@@ -299,8 +381,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   q('.task-event-toolbar').hidden=true;q('.task-challenge-toolbar').hidden=true;instant.hidden=true;tags.hidden=true;
   empty.hidden=true;
   const activePoolSelect=isRush?q('[data-challenge-opt-scope]'):q('[data-pool]');
-  poolRow.hidden=isQuick||activePoolSelect?.value==='selected';
-  bannerRight.hidden=poolRow.hidden&&(!accountButton||accountButton.hidden)&&collapseBtn.hidden;
+  poolRow.hidden=isQuick||activePoolSelect?.value!=='owned';
   const inventory=host.teamWorkspaceContext?.inventory,members=inventory?.memberCardIds?.length??0,supports=inventory?.supportCardIds?.length??0;
   set(poolValue,`${members} 成员 · ${supports} 留影`);
   const hasTeam=host.draft.slots.filter(slot=>slot.memberCardId&&slot.supportCardId).length===5;
@@ -312,7 +393,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   resultTitle.hidden=isQuick||isRush||!hasResults;
   q('.task-challenge-result').hidden=!isRush||!hasResults;
   for(const slot of feedbackSlots)slot.hidden=slot.dataset.progressTask!==(isRush?'challenge':'yield');
-  calculation.hidden=isQuick||((!feedback||feedback.hidden)&&!['error','stopped','empty'].includes(state));
+  calculation.hidden=finished||isQuick||((!feedback||feedback.hidden)&&!['error','stopped','empty'].includes(state));
   message.hidden=!!feedback&&!feedback.hidden;
   if(!running)set(message,state==='empty'?'没有符合条件的方案，请调整条件。':(state==='stopped'?feedback?.querySelector('strong')?.textContent:feedback?.querySelector('small')?.textContent)|| (state==='stopped'?'已停止':state==='error'?'计算失败，请重试。':''));
   details.hidden=true;

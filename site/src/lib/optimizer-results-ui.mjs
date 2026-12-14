@@ -62,7 +62,22 @@ export function renderOptimizerResults(workbench,results,{mode,objective,live=fa
       const names={member:'成员',support:'留影',typeLink:'属性连携',musicType:'歌曲属性',musicTag:'擅长歌曲',leader:'队长',bandItem:'乐器',bandItems:'乐器',characterRank:'角色评级',characterTotalRank:'总评级',tgw:'TGW'},dl=el('dl',null,'recommendation-power');
       for(const [key,value] of Object.entries(result.breakdown??{})){if(key==='memory')continue;const item=el('div');item.append(el('dt',names[key]??key),el('dd',number(value.total)));dl.append(item);}detail.append(dl);
     });
-    row.append(detail);root.append(row);rows.push(row);row.hidden=i!==0;const tab=el('button',direction?.label??(i?'另一种配对':'推荐方案'));tab.type='button';tab.setAttribute('aria-pressed',String(i===0));tab.addEventListener('click',()=>{rows.forEach((r,j)=>r.hidden=j!==i);buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(j===i)));});buttons.push(tab);tabs.append(tab);
+    row.append(detail);
+    if(!target){
+      const nav=el('nav',null,'tc-result-nav');
+      const en=document.documentElement.lang==='en';
+      const overview=el('button',en?'Recommendation':'推荐方案'),analysis=el('button',en?'Analysis':'详细分析');
+      const select=open=>{
+        overview.setAttribute('aria-pressed',String(!open));
+        analysis.setAttribute('aria-pressed',String(open));
+        detail.open=open;
+        row.toggleAttribute('data-analysis',open);
+      };
+      overview.type=analysis.type='button';
+      overview.addEventListener('click',()=>select(false));analysis.addEventListener('click',()=>select(true));
+      nav.append(overview,analysis);row.prepend(nav);select(false);
+    }
+    root.append(row);rows.push(row);row.hidden=i!==0;const tab=el('button',direction?.label??(i?'另一种配对':'推荐方案'));tab.type='button';tab.setAttribute('aria-pressed',String(i===0));tab.addEventListener('click',()=>{rows.forEach((r,j)=>r.hidden=j!==i);buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(j===i)));});buttons.push(tab);tabs.append(tab);
   }
 }
 

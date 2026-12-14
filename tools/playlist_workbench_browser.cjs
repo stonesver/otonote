@@ -18,7 +18,7 @@ const base=process.env.PLAYLIST_WORKBENCH_URL || 'http://127.0.0.1:4398';
    page.on('pageerror',e=>errors.push(e.message));
    try {
     await page.goto(base+'/global/zh-CN/tools/deck-builder/?server=global-hmt');
-    const scope=page.locator('.calculation-scope').first();await scope.waitFor({state:'attached'});assert.equal(await scope.isVisible(),false,'current chart has no playlist controls');
+    let scope=page.locator('.calculation-scope').first();await scope.waitFor({state:'attached'});assert.equal(await scope.isVisible(),false,'current chart has no playlist controls');
     const initial=await scope.locator('select').inputValue();
     async function assertCalendarClear(){
       if(width>760)return;
@@ -107,7 +107,8 @@ const base=process.env.PLAYLIST_WORKBENCH_URL || 'http://127.0.0.1:4398';
     assert.equal(await scope.getByRole('combobox').inputValue(),value);
     await page.locator('team-center-nav [data-section="event"]').click();
     await page.locator('event-efficiency-tool .calculation-scope').first().waitFor({state:'attached'});
-    if(!await scope.isVisible())await page.locator('.event-condition-summary button').click();
+    scope=page.locator('[data-event-calculation-scope] .calculation-scope');
+    await page.locator('event-efficiency-tool .tc-range > summary').click();
     assert.equal(await scope.getByRole('combobox').inputValue(),value);
     const group=page.locator('[data-global-workspace-dock]'),dock=page.locator('.event-action-dock');const g=await group.boundingBox(),d=await dock.boundingBox();assert.ok(g.y+g.height+20<=d.y,'library launcher leaves space above calculation dock');const visible=await group.locator('button:visible').all();assert.ok(visible.length);for(const btn of visible){const r=await btn.boundingBox();assert.ok(r.x>=0&&r.x+r.width<=width,'top bar controls stay within viewport');}await page.screenshot({path:`output/playwright/playlist-hub-${width}.png`});
     await openLibrary('playlist');await library.getByRole('searchbox').fill('未命中');assert.ok(await library.getByText('没有找到匹配的歌单').isVisible());
@@ -118,7 +119,7 @@ const base=process.env.PLAYLIST_WORKBENCH_URL || 'http://127.0.0.1:4398';
     await scope.getByRole('button',{name:'调整本次范围',exact:true}).click();await editor.getByRole('button',{name:'清空已选',exact:true}).click();await editor.getByRole('button',{name:'应用本次调整',exact:true}).click();
     await page.getByRole('button',{name:'指定谱面',exact:true}).click();assert.equal(await scope.isVisible(),false);assert.equal(await page.locator('event-efficiency-tool').evaluate(h=>h.calculationScope.require({}).source.kind),'fixed');
     await page.getByRole('button',{name:'自动选曲',exact:true}).click();assert.ok(await scope.isVisible());assert.match(await scope.locator('.calculation-scope-summary').textContent(),/0 首 \/ 0 张/);
-    assert.equal(await page.locator('.calculation-scope').nth(1).isVisible(),false,'official follow-up challenge pool has no playlist control');
+    assert.equal(await page.locator('[data-yield-challenge-settings] .calculation-scope').isVisible(),false,'official follow-up challenge pool has no playlist control');
     await scope.getByRole('button',{name:'恢复原范围',exact:true}).click();
     await page.getByRole('button',{name:'活动曲冲分',exact:true}).click();assert.equal(await scope.isVisible(),false);assert.ok(await page.locator('.task-event-rush-levels button').count()>0,'official event charts remain selectable');
     const fixedEvent=await page.locator('event-efficiency-tool').evaluate(h=>{const allowed=h.data.rules.tables.ChallengeMusic.filter(r=>r._eventId===Number(h.q('event').value)).map(r=>`music-${r._liveMusicId}`),range=h.calculationScope.require({allowedTrackIds:allowed});return {kind:range.source.kind,valid:range.candidates.every(c=>allowed.includes(c.trackId))};});assert.deepEqual(fixedEvent,{kind:'fixed',valid:true});

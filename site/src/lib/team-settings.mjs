@@ -1,7 +1,7 @@
 import {createWorkbenchDialog} from './workbench-dialog.mjs';
 import {node} from './playlist-song-view.mjs';
 
-function heading(type,text){
+export function heading(type,text){
   const title=node('h2',text,'tc-section-title');
   const icons={
     goal:'M17 12a5 5 0 1 1-5-5M21 12a9 9 0 1 1-9-9M12 12l9-9m-5 1v4h4',
@@ -173,7 +173,7 @@ export function mountFixedSettings(host,{sheet,goal,music,team,tabs,footer,accou
   };
 }
 
-function mountRange(host,scope,note){
+export function mountRange(host,scope,note){
   const en=host.data.locale==='en';
   const range=node('details',null,'tc-range');
   const rangeInfo=node('summary');

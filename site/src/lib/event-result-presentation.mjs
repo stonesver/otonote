@@ -10,7 +10,7 @@ export function eventSongHeading(data,song,{label='',grade,basis,plays,scoreText
  if(label)meta.append(el('small',label,'task-result-eyebrow'));
  const difficulty=el('span',`${song.difficulty?.toUpperCase()??'—'}${song.level!=null?' · '+song.level:''}`,'event-difficulty');difficulty.dataset.difficulty=song.difficulty;meta.append(difficulty);
  if(grade)meta.append(el('span',`${grade} 档${basis?' · '+basis:''}`,'event-song-grade'));
- for(const band of track?.bandVisuals??[]){if(!band.icon)continue;const icon=el('img',null,'event-song-band');icon.src=band.icon;icon.alt=band.label;icon.title=band.label;meta.append(icon);}
+ for(const band of track?.bandVisuals??[]){if(!band.icon)continue;const icon=el('img',null,'event-song-band');icon.src=band.icon;icon.alt=band.label;icon.title=band.label;icon.addEventListener('error',()=>icon.remove(),{once:true});meta.append(icon);}
  if(scoreText)meta.append(el('span',scoreText,'event-song-fact'));
  const dur=seconds??song.seconds;
  if(dur!=null)meta.append(el('span',`${fmt(dur)} 秒`,'event-song-fact'));

@@ -14,6 +14,7 @@ export function setupWorkbenchControls(host) {
   '[data-pairing-mode]',
   '[data-scoring-mode]'
  ]) {
+  if(host.localName==='event-efficiency-tool' && (selector==='[data-mode]'||selector==='[data-boost]'))continue;
   const field=host.querySelector(selector);
   if(!field||field.multiple||field.hidden||field.dataset?.quickReady||field.options.length<2||field.options.length>7)continue;
   const label=field.closest('label'),group=document.createElement('div');

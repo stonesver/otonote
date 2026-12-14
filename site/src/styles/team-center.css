@@ -52,7 +52,7 @@ team-center-nav:defined ~ .team-builder-view .team-primary-goals .tool-options b
     & .tc-expand { display:block; grid-column:1/-1; }
     &:not([data-expanded]) {
       display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px;
-      & .score-pair { display:flex; flex-direction:column; gap:4px; padding:0; align-items:stretch; }
+      & .score-pair { grid-column:auto; grid-row:auto; display:flex; flex-direction:column; gap:4px; padding:0; align-items:stretch; }
       & .score-position { text-align:center; font-size:12px; }
       & .task-empty-card { min-height:48px; width:100%; padding:3px; font-size:12px; aspect-ratio:1; }
       & .tw-card-art > span, & .task-pair-links, & .tw-card-body { display:none; }

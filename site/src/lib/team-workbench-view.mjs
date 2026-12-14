@@ -77,6 +77,9 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
   const summary=node('section',null,'team-condition-summary'), summaryCopy=node('div'), summarySong=node('strong'), summaryConditions=node('span');
   summaryCopy.append(summarySong,summaryConditions);
   const modify=button('修改条件');summary.append(summaryCopy,modify);shell.before(summary);
+  const save=button(host.data.locale==='en'?'Save team':'保存队伍','ui-btn-primary');
+  actions.append(save);
+  listen(save,'click',()=>results.querySelector('.recommendation:not([hidden]) .team-save-result')?.click());
   const warning=node('p','修改条件将停止本次计算。','team-edit-warning');context.prepend(warning);
   q('#optimizer-results-title').textContent=ui('推荐队伍');
   const count=node('span',null,'team-result-count');q('#optimizer-results-title').after(count);
@@ -92,7 +95,7 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
   ]);
 
   const settings=host.calculationScope && mountTeamSettings({host,context,grid,goals,profile,song,cards,growth,footer,adjust,cardActions,kind,button,listen});
-  listen(modify,'click',()=>{expanded=!expanded;refresh();if(expanded)songButton.focus();});
+  listen(modify,'click',()=>{expanded=!expanded;refresh();if(expanded){context.scrollIntoView({block:'start'});songButton.focus({preventScroll:true});}});
   listen(tasks,'click',()=>refresh());
   listen(run,'click',()=>{expanded=false;});
 
@@ -110,10 +113,17 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
     context.hidden=rail.hidden=comparing||state!=='setup'&&!expanded;
     summary.hidden=comparing||state==='setup';
     dock.hidden=comparing;
+    const finished=state==='results'&&!expanded&&!chartCount;
+    save.hidden=!finished;
+    run.hidden=finished;
+    const parent=finished?actions:summary;
+    if(modify.parentElement!==parent)parent.insertBefore(modify,finished?save:null);
+    dockCopy.hidden=finished;
+    dock.classList.toggle('tc-finished',finished);
     main.hidden=false;shell.hidden=false;
     current.hidden=!comparing&&state!=='setup';
     resultStep.hidden=comparing;
-    calculation.hidden=comparing||state==='setup';
+    calculation.hidden=finished||comparing||state==='setup';
     cancel.hidden=state!=='running';
     warning.hidden=state!=='running'||!expanded;
     guidance.hidden=Boolean(optimizer.ready);
@@ -147,10 +157,10 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
     q('[data-search-state]').hidden=state==='results'&&q('[data-search-state]').textContent===ui('本次比较完成');
     // Keep actionable failures and incomplete-result warnings visible; move verbose telemetry to the existing details.
     progress.hidden=state==='running'||state==='setup'||state==='error'||state==='results'&&q('[data-search-state]').textContent===ui('本次比较完成');
-    if(state==='results'&&!progress.hidden)calculation.hidden=false;
+    if(!finished&&state==='results'&&!progress.hidden)calculation.hidden=false;
     q('[data-results-empty]').hidden=state!=='setup';
     q('#optimizer-results').hidden=!resultCount;
-    q('#optimizer-results-title').closest('header').hidden=!resultCount;
+    q('#optimizer-results-title').closest('header').hidden=!resultCount||finished;
     notes.hidden=state==='running'||state==='error'||!optimizer.finished;
     const help=q('.team-help');if(help)help.hidden=comparing;
   }

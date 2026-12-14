@@ -1,7 +1,7 @@
 ---
 import { catalog, getAsset } from '../lib/catalog';
 import { sharedTeamData } from '../lib/shared-team-data.mjs';
-import { bandCircleIcon } from '../lib/filter-visuals';
+const covers = [81, 69, 68, 58, 60].map(id => getAsset(catalog.supportCards.find(card => card.masterId === id)?.primaryAssetId)?.previewUrl);
 import { scoringRulesAvailable } from '../lib/scoring-release-gate.mjs';
 import ScoringUnavailable from './ScoringUnavailable.astro';
 import { arenaSkillRoles } from '../lib/arena-skill-policy.mjs';
@@ -16,14 +16,22 @@ const client = JSON.stringify({ ...data,
 ---
 {available ? <arena-team-workbench>
   <script is:inline type="application/json" data-arena-data set:html={client} />
-  <section class="tc-stage-purpose ui-sheet">
+  <form id="arena-team-form" data-arena-form>
+  <section class="tc-stage-purpose tc-play-header ui-sheet">
+    <div class="tc-play-banner">
+      <img data-arena-cover hidden alt="" />
+      <label class="tc-switch"><span>激奏舞台</span> ⇄ 切换乐队
+        <select name="bandId" aria-label="参赛乐队" data-quick-native>{data.bands.map(b => <option value={b.id} data-cover={covers[Number(b.id)-1]}>{b.name}</option>)}</select>
+      </label>
+      <h2 data-arena-band-name></h2>
+    </div>
     <nav class="tc-modes" aria-label="舞台目标">
       <button type="button" data-stage-target="competition" aria-pressed="true">舞台竞争</button>
       <button type="button" data-stage-target="count" aria-pressed="false">单段目标</button>
     </nav>
     <div data-arena-threshold hidden>
       <label><span data-arena-target-label>单段计数</span>
-        <input type="number" min="1" step="1" data-arena-target placeholder="输入目标数值" />
+        <input type="number" min="1" step="1" disabled data-arena-target placeholder="输入目标数值" />
       </label>
       <p class="arena-hint">按任一段达到目标的样本占比，比较本次舞台候选。手动目标不记录活动任务进度。</p>
     </div>
@@ -37,22 +45,51 @@ const client = JSON.stringify({ ...data,
         <span class="arena-edit-closed"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5h11M2.5 11h11"/><circle cx="6" cy="5" r="1.5"/><circle cx="10.5" cy="11" r="1.5"/></svg><span>修改条件</span></span>
       </span>
     </summary>
-    <form id="arena-team-form" data-arena-form>
       <div class="arena-controls">
         <section data-arena-stage>
-          <div class="arena-setup-heading"><div class="arena-heading-with-tip"><h2>舞台与卡库</h2><details class="ui-tip-disclosure ui-tip-disclosure--icon-only" data-tip-align="left"><summary aria-label="舞台与卡库说明" title="舞台与卡库说明"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></summary><div class="ui-tip-body"><p class="arena-hint" data-arena-card-scope-note>按个人卡库的实际养成计算。</p><p class="arena-hint" data-arena-comparison-note></p></div></details></div><div class="arena-stage-source arena-segments ui-segmented" role="group" aria-label="舞台条件来源"><button type="button" data-stage-source="schedule" aria-pressed="true">舞台安排</button><button type="button" data-stage-source="manual" aria-pressed="false">手动试配</button></div></div>
-          <label class="arena-band-field">参赛乐队<select name="bandId" data-quick>{data.bands.map(b => { const visual = bandCircleIcon(b.id); const logo = data.filterVisualOptions.band.find(v=>v.value===String(b.id))?.icon; return <option value={b.id} data-icon={visual.icon ?? logo} data-fallback-icon={visual.fallbackIcon ?? logo} data-icon-only={visual.icon || logo ? '' : undefined} data-round={visual.round ? 'true' : undefined}>{b.name}</option>; })}</select></label>
+          <div class="arena-setup-heading"><div class="arena-heading-with-tip"><h2>舞台规则</h2><details class="ui-tip-disclosure ui-tip-disclosure--icon-only" data-tip-align="left"><summary aria-label="舞台与卡库说明" title="舞台与卡库说明"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></summary><div class="ui-tip-body"><p class="arena-hint" data-arena-card-scope-note>按个人卡库的实际养成计算。</p><p class="arena-hint" data-arena-comparison-note></p></div></details></div><div class="arena-stage-source arena-segments ui-segmented" role="group" aria-label="舞台条件来源"><button type="button" data-stage-source="schedule" aria-pressed="true">舞台安排</button><button type="button" data-stage-source="manual" aria-pressed="false">手动试配</button></div></div>
           <div class="arena-schedule" data-arena-schedule><button type="button" class="arena-period-trigger" data-arena-period aria-haspopup="dialog" aria-label="切换舞台场次"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 11h18m-13 4h3m2 0h3"/></svg><span data-arena-period-label>当前舞台</span><svg class="arena-period-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg></button><div class="arena-stage-summary" data-arena-stage-summary role="status">读取舞台安排…</div></div>
           <dialog class="arena-period-dialog ui-dialog" data-arena-period-dialog aria-label="选择舞台场次"><header><h2>舞台场次</h2><button type="button" class="ui-icon-btn" data-arena-period-close aria-label="关闭场次选择" title="关闭"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button></header><div class="arena-period-toolbar"><button type="button" class="ui-btn-soft" data-arena-period-current>跟随当前舞台</button><small data-arena-period-zone></small></div><div class="arena-period-list" data-arena-period-list></div></dialog>
           <div data-arena-manual hidden><label class="arena-attribute-field">舞台属性<select name="musicType" data-quick><option value="" selected hidden>选择属性</option><option value="0">原曲</option>{catalog.cardTaxonomy.attributes.map(a=><option value={a.code} data-icon={data.filterVisualOptions.attribute.find(v=>v.value===String(a.code))?.icon} data-icon-only>{a.names[catalog.release.locale]}</option>)}</select></label><label>三段任务<select name="missionType" data-quick data-quick-segmented><option value="3">JUST ×3</option><option value="2">LUCK ×3</option></select></label></div>
           <label class="arena-player-field">对局人数<select name="participantCount" data-quick data-quick-segmented="pill">{[5,4,3,2].map(n=><option value={n}>{n} 人</option>)}</select></label>
-          <label class="arena-scope-field">使用卡片<select name="cardScope" data-quick data-quick-segmented><option value="owned">我的卡库</option><option value="reference" data-short-label="全卡库满养成">全卡库参考 · 满养成</option></select></label>
-          <label class="arena-lock"><input type="checkbox" name="lockFormation" role="switch" class="ui-switch" /> 固定已保存队伍与队长</label>
+        </section>
+        <section class="arena-pool-controls">
+          <div class="arena-setup-heading"><div class="arena-heading-with-tip"><h2>曲池</h2><details class="ui-tip-disclosure ui-tip-disclosure--icon-only" data-tip-align="left"><summary aria-label="评估歌曲说明" title="评估歌曲说明"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></summary><div class="ui-tip-body"><p class="arena-hint">在所选歌曲上比较同一支队伍的整体表现。可以全选乐队，也可只选常遇到的歌。</p><p class="arena-hint" data-arena-pool-hint>已选 0 首 · 同等重要</p></div></details></div>
+            <details class="arena-performance"><summary aria-label="调整参考发挥"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg><span data-arena-performance-summary>稳定 FC · ±20ms</span><svg class="arena-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary>
+              <div class="arena-performance-fields">
+                <strong>参考发挥</strong>
+                <label class="arena-perf-spread">时机波动（±毫秒）<input name="timingSpreadMs" data-quick="0,10,20,30" data-quick-prefix="±" data-quick-suffix="ms" type="number" min="0" max="50" step="1" value="20" required /></label>
+                <label class="arena-perf-samples">操作样本<select name="samples" data-quick data-quick-segmented><option value="1">1 组</option><option value="3">3 组</option></select></label>
+                <p class="arena-hint">数值越小，时机越准。</p>
+              </div>
+            </details>
+          </div>
+          <div class="arena-pool-toolbar"><span data-arena-song-scope></span><div><button type="button" class="ui-btn-soft" data-arena-all-songs>全选乐队</button><button type="button" class="ui-btn-soft" data-add-song aria-haspopup="dialog">选择或编辑</button></div></div>
+          <details class="arena-song-importance ui-subfold"><summary><span>歌曲权重</span><small data-arena-weight-summary>同等重要</small></summary>
+            <div>
+              <p class="arena-hint">默认每首同等重要。开启后可单独调整：填 2 表示这首歌对推荐的影响是填 1 的两倍，与对局人数无关。关闭后恢复同等重要。</p>
+              <label class="arena-weight-switch"><input type="checkbox" role="switch" class="ui-switch" name="customWeights" data-arena-custom-weights /><span>自定义歌曲重要程度</span></label>
+            </div>
+          </details>
+          <div class="tc-stage-levels" data-arena-levels role="group" aria-label="统一曲池难度" hidden>
+            {['easy','normal','hard','expert'].map(level=><button type="button" data-level={level}>{level.toUpperCase()}</button>)}
+          </div>
+          <details class="tc-stage-list" data-arena-list hidden>
+            <summary><span class="tc-jackets" data-arena-jackets></span><strong data-arena-selected></strong><span>逐曲调整 →</span></summary>
+            <ul class="arena-song-list" data-song-list tabindex="0" aria-label="已选歌曲，可滚动浏览"></ul>
+          </details>
+          <p class="arena-song-empty" data-arena-song-empty>选一首歌开始，也可加入多首比较队伍。</p>
+        </section>
+        <section class="tc-stage-team" data-arena-team>
+          <div class="arena-setup-heading"><h2>队伍</h2>
+          <label class="arena-lock"><input type="checkbox" name="lockFormation" role="switch" class="ui-switch" /> 固定队伍与队长</label>
+          </div>
+          <label class="arena-scope-field">卡库范围<select name="cardScope" data-quick data-quick-segmented><option value="owned">我的卡库</option><option value="reference" data-short-label="全卡库满养成">全卡库参考 · 满养成</option></select></label>
           <div data-arena-comparison hidden>
             <label><span data-arena-comparison-label>自配队对照（可选）</span><select name="comparisonTeam" class="ui-select" data-quick-native><option value="">不加入对照</option></select></label>
           </div>
-        </section>
-        <section class="arena-skill-settings" data-arena-skills>
+          <details class="arena-skill-settings" data-arena-skills>
+            <summary>编成与培养 <span data-arena-preference>技能偏好与数量</span></summary>
           <div class="arena-setup-heading"><div class="arena-heading-with-tip"><h2>技能偏好</h2><details class="ui-tip-disclosure ui-tip-disclosure--icon-only" data-tip-align="left"><summary aria-label="技能偏好说明" title="技能偏好说明"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></summary><div class="ui-tip-body"><p class="arena-hint">选择偏好后，综合推荐与偏好方案并列展示。同类技能卡更多的方案优先，同数量按综合推荐排序。</p></div></details></div></div>
           <div class="arena-skill-toolbar">
             <label>推荐倾向<select name="skillPreference" data-quick><option value="none">不偏好</option>{Object.entries(arenaSkillRoles).map(([value, label]) => <option value={value}>{label}优先</option>)}</select></label>
@@ -68,35 +105,14 @@ const client = JSON.stringify({ ...data,
             <p class="arena-status" data-arena-limits-error role="alert"></p>
             <footer><button type="button" class="ui-btn-outline" data-arena-limits-reset>清除限制</button><button type="button" class="ui-btn-primary" data-arena-limits-apply>应用限制</button></footer>
           </dialog>
-        </section>
-        <section class="arena-pool-controls">
-          <div class="arena-setup-heading"><div class="arena-heading-with-tip"><h2>评估歌曲</h2><details class="ui-tip-disclosure ui-tip-disclosure--icon-only" data-tip-align="left"><summary aria-label="评估歌曲说明" title="评估歌曲说明"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></summary><div class="ui-tip-body"><p class="arena-hint">在所选歌曲上比较同一支队伍的整体表现。可以全选乐队，也可只选常遇到的歌。</p><p class="arena-hint" data-arena-pool-hint>已选 0 首 · 同等重要</p></div></details></div>
-            <details class="arena-performance"><summary aria-label="调整参考发挥"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg><span data-arena-performance-summary>稳定 FC · ±20ms</span><svg class="arena-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary>
-              <div class="arena-performance-fields">
-                <strong>参考发挥</strong>
-                <label class="arena-perf-spread">时机波动（±毫秒）<input name="timingSpreadMs" data-quick="0,10,20,30" data-quick-prefix="±" data-quick-suffix="ms" type="number" min="0" max="50" step="1" value="20" required /></label>
-                <label class="arena-perf-samples">操作样本<select name="samples" data-quick data-quick-segmented><option value="1">1 组</option><option value="3">3 组</option></select></label>
-                <p class="arena-hint">数值越小，时机越准。</p>
-              </div>
-            </details>
-          </div>
-          <div class="arena-pool-toolbar"><span data-arena-song-scope></span><div><button type="button" class="ui-btn-soft" data-arena-all-songs>全选当前乐队</button><button type="button" class="ui-btn-soft" data-add-song aria-haspopup="dialog">选歌 / 批量编辑</button></div></div>
-          <details class="arena-song-importance ui-subfold"><summary><span>高级：歌曲重要程度</span><small data-arena-weight-summary>同等重要</small></summary>
-            <div>
-              <p class="arena-hint">默认每首同等重要。开启后可单独调整：填 2 表示这首歌对推荐的影响是填 1 的两倍，与对局人数无关。关闭后恢复同等重要。</p>
-              <label class="arena-weight-switch"><input type="checkbox" role="switch" class="ui-switch" name="customWeights" data-arena-custom-weights /><span>自定义歌曲重要程度</span></label>
-            </div>
           </details>
-          <ul class="arena-song-list" data-song-list tabindex="0" aria-label="已选歌曲，可滚动浏览"></ul>
-          <p class="arena-song-empty" data-arena-song-empty>选一首歌开始，也可加入多首比较队伍。</p>
         </section>
       </div>
-
-    </form>
   </details>
+  </form>
   <footer class="arena-run ui-dock" data-calculation-dock aria-label="配队操作">
     <div class="arena-dock-copy"><div><strong data-arena-dock-summary>选择歌曲，准备推荐</strong><small data-profile-status>读取养成…</small></div><p class="arena-status" data-arena-status role="status" aria-live="polite"></p></div>
-    <div class="arena-dock-actions"><button type="button" class="arena-help-button ui-icon-btn ui-icon-btn--circle" data-arena-method-open aria-haspopup="dialog" aria-label="推荐原理" title="推荐原理"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M7.8 7.5a2.2 2.2 0 1 1 3.7 1.6c-1 .7-1.5 1-1.5 2.2M10 13.6v.4"/></svg></button><button type="button" class="ui-btn-soft" data-arena-edit aria-label="修改条件" title="修改条件"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 5h11M2.5 11h11"/><circle cx="6" cy="5" r="1.5"/><circle cx="10.5" cy="11" r="1.5"/></svg><span class="arena-edit-label">条件</span></button><button type="button" class="ui-btn-outline" data-arena-continue hidden>继续计算</button><button type="button" class="ui-btn-ghost" data-arena-cancel hidden>取消</button><button type="submit" form="arena-team-form" class="ui-btn-primary" data-arena-run>推荐队伍 <span aria-hidden="true">→</span></button></div>
+    <div class="arena-dock-actions"><button type="button" class="arena-help-button ui-icon-btn ui-icon-btn--circle" data-arena-method-open aria-haspopup="dialog" aria-label="推荐原理" title="推荐原理"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M7.8 7.5a2.2 2.2 0 1 1 3.7 1.6c-1 .7-1.5 1-1.5 2.2M10 13.6v.4"/></svg></button><button type="button" class="ui-btn-soft" data-arena-edit aria-label="修改条件" title="修改条件"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 5h11M2.5 11h11"/><circle cx="6" cy="5" r="1.5"/><circle cx="10.5" cy="11" r="1.5"/></svg><span class="arena-edit-label">修改条件</span></button><button type="button" class="ui-btn-outline" data-arena-continue hidden>继续计算</button><button type="button" class="ui-btn-ghost" data-arena-cancel hidden>取消</button><span data-arena-save-slot></span><button type="submit" form="arena-team-form" class="ui-btn-primary" data-arena-run>推荐队伍 <span aria-hidden="true">→</span></button></div>
     <progress data-arena-progress hidden max="1" value="0" aria-label="配队进度"></progress>
   </footer>
   <div class="arena-main">

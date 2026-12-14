@@ -146,6 +146,10 @@ async function checkTeamCenter(browser,base) {
   await page.getByRole('button',{name:'返回收益配队'}).click();
   assert.equal(await page.locator('[data-yield-songs]').inputValue(),'selected');
   await page.locator('[data-yield-run]').click();
+  await page.locator('.event-action-dock.tc-finished').waitFor();
+  await page.locator('.tc-result-nav button').last().click();
+  assert.ok(await page.locator('.event-yield-table').first().isVisible());
+  await page.locator('.tc-result-nav button').nth(1).click();
   await page.locator('.event-alternatives').waitFor();
   if (!await page.locator('.event-alternatives').evaluate(n=>n.open)) await page.locator('.event-alternatives > summary').click();
   await page.getByRole('button',{name:'pt 优先',exact:true}).click();
@@ -192,6 +196,10 @@ async function checkTeamCenter(browser,base) {
   const first=page.locator('.recommendation:visible').first();
   await first.waitFor();
   assert.ok(await first.locator('.score-pair').evaluateAll(pairs=>pairs.length===5 && new Set(pairs.map(p=>p.offsetTop)).size===1));
+  await first.getByRole('button',{name:'详细分析'}).click();
+  assert.ok(!await first.locator('.score-lineup').isVisible());
+  await first.locator('.recommendation-details[open]').waitFor();
+  await first.getByRole('button',{name:'推荐方案'}).click();
   await first.getByRole('button',{name:'展开养成与配对'}).click();
   assert.equal(await first.locator('.score-lineup').getAttribute('data-expanded'),'');
   const output=new URL(await first.getByRole('link',{name:'用此队选曲'}).getAttribute('href'),base);
@@ -222,6 +230,17 @@ async function checkTeamCenter(browser,base) {
   await page.waitForFunction(()=>/\d/.test(document.querySelector('[data-song-score]')?.textContent??''));
   assert.equal(Math.round(Number((await page.locator('[data-song-score]').textContent()).replaceAll(',',''))),Number(gekisou.replaceAll(',','')));
   assert.deepEqual(await page.locator('[data-gekisou-rank]').evaluateAll(fields=>fields.map(f=>f.value)),['1','2','3']);
+  await page.evaluate(()=>document.activeViewTransition?.finished);
+  await page.locator('[data-section=stage]').click();
+  await page.locator('[data-stage-source=manual]').click();
+  await page.locator('[data-arena-all-songs]').click();
+  await page.locator('[data-arena-levels] [data-level=expert]').click();
+  assert.ok(await page.locator('arena-team-workbench').evaluate(h=>h.songs.length>1&&h.songs.every(song=>song.difficulty==='expert')));
+  await page.locator('[data-arena-list] summary').click();
+  await page.locator('[data-song-list] li').first().waitFor();
+  await page.locator('[name=bandId]').selectOption('2');
+  assert.equal(await page.locator('[data-arena-band-name]').textContent(),'Ave Mujica');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   assert.deepEqual(errors,[]);
   await page.close();
   console.log('PASS team center: chart identity, event handoff, history and responsive drawers');
@@ -286,7 +305,8 @@ async function main() {
       await page.locator('.task-workbench:not([data-tool-pending])').waitFor();
       if(!await page.locator('.task-account-entry').isVisible()) {
         const advanced=page.getByRole('button',{name:'高级设置',exact:true});
-        if(await advanced.isVisible())await advanced.click();
+        if(route==='event-efficiency')await page.locator('.tc-event-growth > summary').click();
+        else if(await advanced.isVisible())await advanced.click();
         else await page.getByRole('button',{name:'修改条件',exact:true}).click();
       }
       await checkAccount(page);

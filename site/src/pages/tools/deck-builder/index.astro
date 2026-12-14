@@ -2,6 +2,7 @@
 import BaseLayout from "../../../layouts/BaseLayout.astro";
 import "../../../styles/tool-studio.css";
 import TeamDraftWorkbench from "../../../components/TeamDraftWorkbench.astro";
+import TeamCenterNav from "../../../components/TeamCenterNav.astro";
 ---
 
 <BaseLayout title="卡组配队">
@@ -9,6 +10,7 @@ import TeamDraftWorkbench from "../../../components/TeamDraftWorkbench.astro";
 
   <section class="catalog-section tool-workbench-section">
     <div class="content-shell">
+      <TeamCenterNav screen="auto" />
       <TeamDraftWorkbench />
     </div>
   </section>

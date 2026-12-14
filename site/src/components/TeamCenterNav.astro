@@ -1,0 +1,22 @@
+---
+import {teamRoutes} from '../lib/team-center-navigation.mjs';
+import {siteHref} from '../lib/site-context';
+import {activeReleaseContext} from '../lib/release-context';
+import '../styles/team-center.css';
+
+const {screen} = Astro.props;
+const link = (key:keyof typeof teamRoutes) => siteHref(teamRoutes[key],activeReleaseContext);
+---
+<team-center-nav data-screen={screen}>
+  <nav class="tc-modes" aria-label="配队玩法">
+    <a href={link('event')} data-section="event">活动配队</a>
+    <a href={link('auto')} data-section="free">自由演出</a>
+    <a href={link('stage')} data-section="stage">激奏舞台</a>
+  </nav>
+  {['auto','batch','single'].includes(screen) && <nav class="tc-modes tc-methods ui-sheet" aria-label="配队方式">
+    <a href={link('auto')} data-method="auto">自动配队</a>
+    <a href={link('single')} data-method="single">单曲估分</a>
+    <a href={link('batch')} data-method="batch">用队选曲</a>
+  </nav>}
+</team-center-nav>
+<script>import '../lib/team-center-nav.mjs';</script>

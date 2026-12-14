@@ -1,12 +1,14 @@
 ---
 import BaseLayout from '../../../layouts/BaseLayout.astro';
 import ArenaTeamWorkbench from '../../../components/ArenaTeamWorkbench.astro';
+import TeamCenterNav from '../../../components/TeamCenterNav.astro';
 import '../../../styles/skill-activation.css';
 import '../../../styles/skill-replay-compact.css';
 import '../../../styles/arena-team.css';
 ---
 <BaseLayout title="舞台配队 · JUST / LUCK">
   <div class="arena-studio">
+    <div class="content-shell"><TeamCenterNav screen="stage" /></div>
     <ArenaTeamWorkbench />
   </div>
 </BaseLayout>

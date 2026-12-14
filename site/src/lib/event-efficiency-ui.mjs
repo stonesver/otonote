@@ -27,6 +27,10 @@ class EventEfficiencyTool extends HTMLElement {
   try{applyPersonalGrowth(this.draft,this.personalGrowthStore.read());}catch(error){this.q('team-status').textContent=`个人养成未载入：${error.message}`;}
   if(this.draft.selectedSongId)this.q('song').value=this.draft.selectedSongId;
   const linked=new URLSearchParams(location.search);
+  if(linked.get('fromChart')==='1'){
+   this.q('pool').value='selected';
+   this.q('yield-songs').value='selected';
+  }
   const eventId=defaultEventId(this.data.rules.tables.Event.filter(row=>[...this.q('event').options].some(option=>option.value===String(row._id))),linked.get('eventId'));
   if(eventId!=null)this.q('event').value=eventId;
   for(const [param,field] of [['eventMode','mode'],['eventId','event'],['scoreRank','rank'],['boost','boost'],['cost','cost']]){
@@ -78,7 +82,8 @@ class EventEfficiencyTool extends HTMLElement {
    applyDraft:draft=>{if(this.dataset.task==='quick'){const state=selections.switchTo('team',songState());this.q('mode').value=state.mode;this.q('yield-songs').value=state.songScope;}this.draft=createTeamDraft(draft);this.q('song').value=this.draft.selectedSongId??'';this.q('bonus-source').value='team';this.dataset.task=this.dataset.task==='challenge'?'challenge':'team';for(const button of this.querySelectorAll('[data-event-task]'))button.setAttribute('aria-pressed',String(button.dataset.eventTask===this.dataset.task));this.render();this.taskWorkbench?.refresh();}
   });
   setupTaskWorkbench(this,'event');
-  if(linked.get('apBasis')==='ap_timing'||this.draft.modifiers.performanceScenario?.profile==='ap_timing')this.q('team-status').textContent='已带入队伍和养成；收益按正拍估分。';
+  if(linked.get('fromChart')==='1')this.q('team-status').textContent='已带入当前队伍与谱面，收益按所选活动的正拍规则重新计算。';
+  else if(linked.get('apBasis')==='ap_timing'||this.draft.modifiers.performanceScenario?.profile==='ap_timing')this.q('team-status').textContent='已带入队伍和养成；收益按正拍估分。';
   else if(linked.has('apBasis'))this.q('team-status').textContent='已带入 AP 预测的队伍、歌曲和估计档位，可按实打调整。';
  }
  disconnectedCallback(){this.taskWorkbench?.destroy();this.teamWorkspaceCleanup?.();this.shortcuts?.destroy();this.challengeOptimizer?.destroy();this.yieldOptimizer?.destroy();}

@@ -17,36 +17,39 @@ function playwright() {
 async function checkAccount(page) {
   const dialog = page.locator('.task-account-dialog');
   await page.locator('.task-account-entry').click();
-  const scope=dialog.getByRole('combobox',{name:'角色范围'}),search=dialog.getByRole('searchbox',{name:'搜索角色'});
-  await scope.selectOption('all');
-  assert.ok(await dialog.locator('.task-character-row:visible').count()<=5,'show at most five characters');
-  const row = dialog.locator('.task-character-row').first();
-  const rank = row.getByRole('spinbutton', {name:'评级', exact:true});
+  const allCharacters=async()=>{
+    await dialog.getByRole('tab',{name:'角色评级'}).click();
+    await dialog.locator('[data-filter-val="all"]').click();
+  };
+  const search=dialog.getByRole('searchbox',{name:'搜索角色'});
+  await allCharacters();
+  const row = dialog.locator('.acc-char-item').first();
+  const rank = row.getByRole('spinbutton');
   assert.equal(await dialog.getByRole('spinbutton', {name:/回忆/}).count(),0,'unverified memory input must not be exposed');
   assert.ok(!/回忆/.test(await dialog.innerText()),'no memory labels or instructions');
   await rank.fill('1'); await rank.press('Tab');
-  await row.getByRole('button', {name:'减少评级',exact:true}).click();
+  await row.getByRole('button', {name:/^减少/}).click();
   assert.equal(await rank.inputValue(), '1', 'rank cannot fall below its lower bound');
-  await row.getByRole('button', {name:'增加评级',exact:true}).click();
+  await row.getByRole('button', {name:/^增加/}).click();
   assert.equal(await rank.inputValue(), '2');
   await rank.fill('20'); await rank.press('Tab');
-  await dialog.getByRole('button',{name:'下一页角色'}).click();
-  assert.ok(!await row.isVisible(),'pagination hides the first page');
-  await dialog.getByRole('button',{name:'上一页角色'}).click();
-  assert.equal(await rank.inputValue(),'20','paging retains edits');
+  await search.fill('no-such-character-000');
+  assert.ok(!await row.isVisible(),'search hides unrelated characters');
+  await search.fill('');
+  assert.equal(await rank.inputValue(),'20','filtering retains edits');
   await rank.fill('-1');await rank.press('Tab');
-  await dialog.getByRole('button',{name:'下一页角色'}).click();
+  await search.fill('no-such-character-000');
   await dialog.getByRole('button',{name:'应用加成',exact:true}).click();
   assert.ok(await dialog.evaluate(n=>n.open),'invalid hidden inputs must block applying');
   assert.ok(await rank.isVisible(),'invalid character is brought back into view');
   await rank.fill('20');await rank.press('Tab');
-  const name=await row.locator('strong').innerText();
+  const name=await row.locator('label > span').first().innerText();
   await search.fill(name);
-  assert.ok(await dialog.locator('.task-character-row:visible').count()>=1);
-  await dialog.getByRole('button', {name:'一键满级',exact:true}).click();
+  assert.ok(await dialog.locator('.acc-char-item:visible').count()>=1);
+  await dialog.getByRole('button', {name:'评级全满',exact:true}).click();
   assert.equal(await search.inputValue(),name,'batch actions preserve the character filter');
   assert.equal(await rank.inputValue(), await rank.getAttribute('max'));
-  const widths = await dialog.locator('.task-character-row input').evaluateAll(inputs => inputs
+  const widths = await dialog.locator('.acc-char-item input').evaluateAll(inputs => inputs
     .filter(input => input.getClientRects().length).map(input => {
       const style = getComputedStyle(input), box = input.getBoundingClientRect();
       const control = input.parentElement.getBoundingClientRect();
@@ -54,7 +57,7 @@ async function checkAccount(page) {
         contained:box.left>=control.left&&box.right<=control.right};
     }));
   assert.ok(widths.length && widths.every(row => row.content >= 48 && row.contained), 'numeric values must fit visibly inside their steppers');
-  assert.ok(await dialog.locator('.task-character-row .task-number-stepper button').evaluateAll(buttons=>buttons
+  assert.ok(await dialog.locator('.acc-char-item .task-number-stepper button').evaluateAll(buttons=>buttons
     .filter(button=>button.getClientRects().length).every(button=>{
       const box=button.getBoundingClientRect(),control=button.parentElement.getBoundingClientRect();
       return box.left>=control.left&&box.right<=control.right;
@@ -62,21 +65,70 @@ async function checkAccount(page) {
   assert.ok(await dialog.evaluate(n => n.scrollWidth <= n.clientWidth + 1), 'dialog must not overflow horizontally');
   await dialog.getByRole('button', {name:'应用加成',exact:true}).click();
   await page.locator('.task-account-entry').click();
-  await scope.selectOption('all');
+  await allCharacters();
   assert.equal(await rank.inputValue(), await rank.getAttribute('max'), 'applied values survive reopening');
   await rank.fill('7'); await rank.press('Tab');
   await dialog.getByRole('button', {name:'取消',exact:true}).click();
   await page.locator('.task-account-entry').click();
-  await scope.selectOption('all');
+  await allCharacters();
   assert.equal(await rank.inputValue(), await rank.getAttribute('max'), 'cancel does not change the calculation');
   await search.fill('no-such-character-000');
-  assert.equal(await dialog.locator('.task-character-row:visible').count(),0);
+  assert.equal(await dialog.locator('.acc-char-item:visible').count(),0);
   assert.ok(await dialog.locator('.task-character-empty').isVisible());
   await search.fill('');
-  const band=await scope.locator('option[value^="band:"]').first().getAttribute('value');
-  await scope.selectOption(band);
-  assert.ok(await dialog.locator('.task-character-row:visible').count()<=5);
+  await dialog.locator('[data-filter-val^="band:"]').first().click();
+  const count=await dialog.locator('.acc-char-item:visible').count();
+  assert.ok(count>0 && count<=5,'only the selected band is visible');
   await dialog.getByRole('button', {name:'取消',exact:true}).click();
+}
+
+async function checkTeamCenter(browser,base) {
+  const page=await browser.newPage({viewport:{width:360,height:760},isMobile:true,hasTouch:true});
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  const url=new URL('/global/zh-CN/tools/team/?server=global-en',base);
+  for (const kind of ['member','support']) url.searchParams.set(kind+'s',[1,2,3,4,5].map(id=>kind+'-card-'+id).join(','));
+  await page.goto(url.href);
+  const field=name=>page.locator('[data-tc-'+name+']');
+  await page.locator('[data-tc-difficulty][value=hard]').check();
+  await field('run').click();
+  await field('query').waitFor();
+  assert.match(await field('status').textContent(),/计算完成.*失败 0 张/);
+  await field('query').fill('影色舞');
+  await field('sort').selectOption('score');
+  const expert=page.locator('[data-chart="music-100004:expert"]');
+  const hard=page.locator('[data-chart="music-100004:hard"]');
+  assert.equal(await hard.count(),1);
+  const score=await expert.locator('strong').last().textContent();
+  for (const width of [360,375,390,430,1280]) {
+    await page.setViewportSize({width,height:760});
+    await expert.click();
+    const popup=page.locator('.tc-popup[open]');
+    assert.ok((await popup.textContent()).includes(score));
+    assert.ok(await popup.evaluate(n=>n.scrollWidth<=n.clientWidth));
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await popup.getByRole('button',{name:'返回列表'}).click();
+  }
+  await page.setViewportSize({width:360,height:760});
+  await expert.click();
+  await page.locator('.tc-popup').getByRole('button',{name:'单曲估分'}).click();
+  assert.ok((await field('detail').textContent()).includes(score));
+  await page.goBack();
+  await expert.click();
+  await page.locator('.tc-popup').getByRole('link',{name:'带入活动收益'}).click();
+  await page.locator('event-efficiency-tool.task-workbench').waitFor();
+  assert.deepEqual(await page.locator('event-efficiency-tool').evaluate(host=>[
+    host.draft.selectedSongId,host.draft.selectedDifficulty,host.q('pool').value,host.q('yield-songs').value,
+    host.draft.slots.map(s=>s.memberCardId)
+  ]),['music-100004','expert','selected','selected',[1,2,3,4,5].map(id=>'member-card-'+id)]);
+  await page.goBack();
+  await field('query').waitFor();
+  assert.equal(await field('query').inputValue(),'影色舞');
+  assert.equal(await field('sort').inputValue(),'score');
+  assert.equal(await expert.locator('strong').last().textContent(),score);
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('PASS team center: chart identity, event handoff, history and responsive drawers');
 }
 
 async function main() {
@@ -84,6 +136,7 @@ async function main() {
   assert.ok(['localhost','127.0.0.1','[::1]'].includes(base.hostname), 'use a local preview');
   const browser = await playwright().chromium.launch({headless:true});
   try {
+    await checkTeamCenter(browser,base);
     for (const width of [1512,820,390,320]) {
       const page = await browser.newPage({viewport:{width,height:982}}), errors=[];
       page.on('pageerror', error => errors.push(error.message));
@@ -100,6 +153,7 @@ async function main() {
       assert.equal(await page.locator('[data-pairing-objective]').inputValue(),'minimum_song_score');
       if(width===1512)assert.ok(await page.locator('.team-primary-goals .tool-options button').evaluateAll(nodes=>nodes.every(n=>n.getBoundingClientRect().height<=30&&n.getBoundingClientRect().width<120)),'desktop goal buttons stay compact');
       await checkAccount(page);
+      await page.locator('[data-performance-profile]').selectOption('steady');
       await page.getByRole('button',{name:'高级设置',exact:true}).click();
       const dialog=page.locator('.task-conditions-dialog');
       assert.ok(await dialog.locator('details').evaluateAll(nodes => nodes.every(n=>n.open&&n.querySelector(':scope > summary').hidden)), 'advanced settings have no second disclosure');

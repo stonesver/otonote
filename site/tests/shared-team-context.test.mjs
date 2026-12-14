@@ -29,6 +29,10 @@ test('recent formation restores without importing source song, event, or perform
  let page=adapter(current);assert.deepEqual(page.draft.slots,incoming.slots);assert.equal(page.draft.selectedSongId,'music-2');assert.deepEqual(page.draft.modifiers,current.modifiers);assert.equal(page.context.isDirty(),false);page.cleanup();
  globalThis.location.search='?server=global-hmt&members=member-card-1';page=adapter(current);assert.deepEqual(page.draft.slots,current.slots);page.cleanup();
  assert.equal(hasExplicitTeam('?song=music-1'),false);
+ globalThis.location.search='?server=global-hmt';
+ globalThis.location.hash='#'+new URLSearchParams({'team-draft':'?members=member-card-1'});
+ page=adapter(current);assert.deepEqual(page.draft.slots,current.slots);page.cleanup();
+ assert.equal(hasExplicitTeam('', '#team-draft=song%3Dmusic-1'),false);
 });
 test('applying a team invalidates in-flight work, enforces restrictions, and tracks edits without saving a named team',t=>{
  environment(t);const page=adapter(team(),{getRestrictions:()=>({allowedMemberIds:['member-card-1','member-card-2','member-card-3','member-card-4','member-card-5']})});

@@ -1,0 +1,107 @@
+---
+import BaseLayout from '../../../layouts/BaseLayout.astro';
+import TeamCenterNav from '../../../components/TeamCenterNav.astro';
+import ScoringUnavailable from '../../../components/ScoringUnavailable.astro';
+import {catalog,getAsset} from '../../../lib/catalog';
+import {gameModeDatabase} from '../../../lib/game-modes';
+import {globalSystems} from '../../../lib/global-systems';
+import {bandItemDatabase} from '../../../lib/band-items';
+import {sharedTeamPresentation} from '../../../lib/shared-team-presentation.mjs';
+import {memberCards,supportCards} from '../../../lib/inventory-catalog';
+import formalRules from '../../../data/formal-scoring-rules.json';
+import {withAPScoreThresholds} from '../../../lib/ap-grade.mjs';
+import {scoringRulesAvailable} from '../../../lib/scoring-release-gate.mjs';
+import '../../../styles/tool-studio.css';
+import '../../../styles/tools.css';
+import '../../../styles/task-workbench.css';
+import '../../../styles/event-workbench.css';
+import '../../../styles/score-visuals.css';
+import '../../../styles/skill-activation.css';
+import '../../../styles/skill-replay-compact.css';
+
+const available=scoringRulesAvailable(formalRules,catalog.release.id);
+const data=available?JSON.stringify({
+  ...sharedTeamPresentation(), locale:catalog.release.locale, sourceReleaseId:catalog.release.id,
+  rules:withAPScoreThresholds(formalRules,catalog.musicTracks),memberCards,supportCards,
+  instruments:bandItemDatabase.items.map(i=>({id:i.masterId,name:i.name})),
+  bands:catalog.bands.map(b=>({id:b.masterId,name:b.displayName})),
+  characters:catalog.characters.map(c=>({id:c.masterId,name:c.displayName})),
+  tracks:catalog.musicTracks.map(track=>({...track,jacketUrl:getAsset(track.jacketAssetId)?.previewUrl})),
+  charts:catalog.musicCharts.map(({id,trackId,difficulty,level,duration,analysisDataUrl})=>({id,trackId,difficulty,level,duration,analysisDataUrl})),
+  vipRanks:globalSystems.sourceReleaseId===catalog.release.id?globalSystems.vipRanks:[]
+}).replaceAll('<','\\u003c'):'';
+const events=available?((formalRules.tables.Event??[]) as Array<{_id:number;_eventType:number}>).filter(e=>e._eventType===1):[];
+---
+<BaseLayout title="配队中心">
+  <div class="tool-studio" data-tool-kind="team">
+    <section class="catalog-section"><div class="content-shell">
+      <TeamCenterNav screen="batch" />
+      {available?<team-center class="task-workbench">
+        <script is:inline type="application/json" data-ap-inputs set:html={data}></script>
+        <div class="tc-grid">
+          <aside class="tc-settings ui-sheet">
+            <section>
+              <h2>目标</h2>
+              <p data-tc-goal>普通演出 · 固定队伍预测 AP 档位</p>
+              <label data-tc-event-label hidden>挑战活动<select data-tc-event>{events.map(e=><option value={e._id}>{gameModeDatabase.events.records?.find(r=>r.id===e._id)?.name??`活动 ${e._id}`}</option>)}</select></label>
+              <label>判档依据<select data-tc-basis><option value="expectedScore">正拍平均分</option><option value="minimumScore">正拍最低分</option><option value="maximumScore">正拍最高分</option><option value="ap_timing">AP 微操</option></select></label>
+            </section>
+            <section>
+              <h2>歌曲</h2>
+              <div data-tc-scope></div>
+              <div class="tc-difficulties" role="group" aria-label="谱面难度">
+                {['expert','hard','normal','easy'].map(d=><label><input type="checkbox" value={d} checked={d==='expert'} data-tc-difficulty />{d.toUpperCase()}</label>)}
+              </div>
+              <label>等级上限<input data-tc-level type="number" min="1" max="40" value="40" /></label>
+            </section>
+            <section>
+              <h2>队伍</h2>
+              <div data-team-workspace-summary class="task-current-roster"></div>
+              <button class="task-account-entry" data-tc-account>账号加成</button>
+              <div class="tc-actions">
+                <button data-open-team-workspace="teams">选择队伍</button>
+                <button data-open-team-workspace="editor">编辑编成</button>
+                <button data-open-team-workspace="inventory">卡库与养成</button>
+                <button data-save-current-team>保存队伍</button>
+              </div>
+              <p data-team-workspace-status role="status"></p>
+            </section>
+            <div class="tc-dock">
+              <button data-tc-close hidden>返回结果</button>
+              <button class="tc-primary" data-tc-run>开始判档</button>
+              <button data-tc-stop hidden>停止计算</button>
+            </div>
+          </aside>
+          <section class="tc-results ui-sheet">
+            <p role="status" data-tc-status>按 AP、满生命、无辅助估分。固定五组配对与队长，逐曲比较技能顺序和档位。</p>
+            <details data-tc-failures hidden><summary>未成功的谱面</summary><ul></ul></details>
+            <div data-tc-output hidden>
+              <nav class="tc-modes" aria-label="计算结果">
+                <button data-view="best">推荐方案</button>
+                <button data-view="rows">逐曲结果</button>
+                <button data-view="analysis">详细分析</button>
+              </nav>
+              <div data-tc-list>
+                <div class="tc-filter">
+                  <input data-tc-query type="search" placeholder="搜索歌曲" aria-label="搜索歌曲" />
+                  <select data-tc-sort aria-label="排序"><option value="grade">档位优先</option><option value="short">短歌优先</option><option value="score">估分优先</option></select>
+                  <select data-tc-rank aria-label="最低档位"><option value="0">全部档位</option><option value="7">SS</option><option value="6">S 以上</option><option value="5">A 以上</option></select>
+                </div>
+                <div class="tc-select"><button data-tc-select>选择谱面</button><span data-tc-count></span></div>
+                <div data-tc-rows></div>
+                <div class="tc-pages"><button data-tc-prev>上一页</button><span data-tc-page></span><button data-tc-next>下一页</button></div>
+              </div>
+              <div data-tc-detail></div>
+            </div>
+            <div class="tc-dock" data-tc-actions hidden>
+              <button data-tc-adjust>修改条件</button>
+              <button data-tc-playlist>保存筛选歌单</button>
+              <button data-tc-return hidden>返回列表</button>
+            </div>
+          </section>
+        </div>
+      </team-center>:<ScoringUnavailable />}
+    </div></section>
+  </div>
+</BaseLayout>
+<script>import '../../../lib/team-center.mjs';</script>

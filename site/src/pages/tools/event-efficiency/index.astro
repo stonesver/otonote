@@ -2,6 +2,7 @@
 import "../../../styles/recommendation-team.css";
 import "../../../styles/tool-studio.css";
 import BaseLayout from '../../../layouts/BaseLayout.astro';
+import TeamCenterNav from '../../../components/TeamCenterNav.astro';
 import CalculatorSongPicker from '../../../components/CalculatorSongPicker.astro';
 import {catalog,getAsset,getCharacter,getCardAttribute} from '../../../lib/catalog';
 import {filterVisual, bandCircleIcon} from '../../../lib/filter-visuals';
@@ -50,6 +51,7 @@ const rankLabels=['D','C','B','A','S','SS'];
 const attributeFilters = catalog.cardTaxonomy.attributes.filter(a => a.code >= 1 && a.code <= 5).map(a => ({...a, visual: filterVisual('attribute', String(a.code))}));
 ---
 <BaseLayout title="活动收益计算">
+<div class="content-shell"><TeamCenterNav screen="event" /></div>
 <div class="tool-studio" data-tool-kind="event-efficiency">
 
  <section class="catalog-section"><div class="content-shell">

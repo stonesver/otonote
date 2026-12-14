@@ -83,7 +83,8 @@ async function checkAccount(page) {
 }
 
 async function checkTeamCenter(browser,base) {
-  const page=await browser.newPage({viewport:{width:360,height:760},isMobile:true,hasTouch:true});
+  const options={viewport:{width:360,height:760},isMobile:true,hasTouch:true};
+  let page=await browser.newPage(options);
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   const url=new URL('/global/zh-CN/tools/team/?server=global-en',base);
@@ -126,6 +127,47 @@ async function checkTeamCenter(browser,base) {
   assert.equal(await field('query').inputValue(),'影色舞');
   assert.equal(await field('sort').inputValue(),'score');
   assert.equal(await expert.locator('strong').last().textContent(),score);
+  await page.close();
+  page=await browser.newPage(options);
+  page.on('pageerror',error=>errors.push(error.message));
+  url.searchParams.set('song','music-100004');
+  url.searchParams.set('difficulty','expert');
+  await page.goto(url.href);
+  await page.locator('team-center[data-panel="settings"]:not([data-tool-pending])').waitFor();
+  await field('repair').click();
+  await page.locator('.team-builder-view').waitFor();
+  assert.equal(await page.locator('[data-planning-kind]').inputValue(),'selected');
+  assert.equal(await page.locator('[data-search-scope]').inputValue(),'selected');
+  await page.locator('team-draft-workbench:not([data-tool-pending])').waitFor();
+  await page.locator('[data-planning-missing] summary').click();
+  await page.getByRole('button',{name:/按满养成参考/}).first().click();
+  await page.locator('[data-performance-profile]').selectOption('ideal');
+  await page.locator('[data-optimize-pairing]').click();
+  const first=page.locator('.recommendation:visible').first();
+  await first.waitFor();
+  assert.ok(await first.locator('.score-pair').evaluateAll(pairs=>pairs.length===5 && new Set(pairs.map(p=>p.offsetTop)).size===1));
+  await first.getByRole('button',{name:'展开养成与配对'}).click();
+  assert.equal(await first.locator('.score-lineup').getAttribute('data-expanded'),'');
+  const output=new URL(await first.getByRole('link',{name:'用此队选曲'}).getAttribute('href'),base);
+  const saved=new URLSearchParams(new URLSearchParams(output.hash.slice(1)).get('team-draft'));
+  for(const key of ['members','supports'])assert.deepEqual(saved.get(key).split(',').sort(),url.searchParams.get(key).split(','));
+  url.searchParams.set('scoreMode','gekisou');
+  url.searchParams.set('gekisouScenario',JSON.stringify({ranks:[1,2,3],seed:1234,batches:1}));
+  await page.close();
+  page=await browser.newPage(options);
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.goto(url.href);
+  await field('run').click();
+  await field('query').waitFor({timeout:90000});
+  await field('query').fill('影色舞');
+  assert.equal(await field('rank').isVisible(),false);
+  const selected=page.locator('[data-chart="music-100004:expert"]');
+  const gekisou=await selected.locator('strong').last().textContent();
+  await selected.click();
+  await page.locator('.tc-popup').getByRole('link',{name:'分数明细'}).click();
+  await page.waitForFunction(()=>/\d/.test(document.querySelector('[data-song-score]')?.textContent??''));
+  assert.equal(Math.round(Number((await page.locator('[data-song-score]').textContent()).replaceAll(',',''))),Number(gekisou.replaceAll(',','')));
+  assert.deepEqual(await page.locator('[data-gekisou-rank]').evaluateAll(fields=>fields.map(f=>f.value)),['1','2','3']);
   assert.deepEqual(errors,[]);
   await page.close();
   console.log('PASS team center: chart identity, event handoff, history and responsive drawers');
@@ -134,7 +176,7 @@ async function checkTeamCenter(browser,base) {
 async function main() {
   const base = new URL(process.argv[2] || 'http://127.0.0.1:4399');
   assert.ok(['localhost','127.0.0.1','[::1]'].includes(base.hostname), 'use a local preview');
-  const browser = await playwright().chromium.launch({headless:true});
+  const browser = await playwright().chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL});
   try {
     await checkTeamCenter(browser,base);
     for (const width of [1512,820,390,320]) {

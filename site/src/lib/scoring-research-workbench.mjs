@@ -8,7 +8,7 @@ import {refreshToolTeamGrowth,toolTeamInputState,toolTeamLabel,registerToolTeamC
 import {setupQuickOptions} from './tool-quick-options.mjs';
 import {createPersonalGrowthStore, applyPersonalGrowth} from './personal-growth-store.mjs';
 import {setupCalculatorSongPicker} from './calculator-song-picker.mjs';
-import { readGekisouOpponentInputs, writeGekisouOpponentInputs } from './gekisou-opponent-inputs.mjs';
+import { readGekisouControls, writeGekisouOpponentInputs } from './gekisou-opponent-inputs.mjs';
 import { readScoringScenarioSearch } from './scoring-rules/scenario-search.mjs';
 import { toolRoute } from "./tool-route.mjs";
 import {
@@ -232,11 +232,7 @@ class ScoringResearchWorkbench extends HTMLElement {
       output.textContent=labels.calculating;details.textContent=labels.calculatingDetail;
       this.scoreView?.updateSingle?.({state:'running',label:'正在计算单曲分数…'});
       if (this.querySelector('[data-scoring-mode]')?.value === 'gekisou') {
-        const scenario = { timingOffsetMs:Number(this.querySelector('[data-gekisou-offset]').value),
-          frameRate:Number(this.querySelector('[data-gekisou-fps]').value),opponents:readGekisouOpponentInputs(this),
-          ranks:[...this.querySelectorAll('[data-gekisou-rank]')].map(n=>Number(n.value)),
-          confirmationDelayFrames:[...this.querySelectorAll('[data-gekisou-confirmation]')].map(n=>Number(n.value)),
-          batches:Number(this.querySelector('[data-gekisou-batches]').value),seed:Number(this.querySelector('[data-gekisou-seed]').value) };
+        const scenario = readGekisouControls(this);
         const performance=this.performanceInput?.value??null;
         const result = await this.calculateInWorker({mode:'gekisou',rules:this.data.formalRules,chart:{...chart,sourceReleaseId:this.data.sourceReleaseId},scenario,draft:this.draft,performance});
         if(request!==this.scoreRequest)return;

@@ -1,5 +1,12 @@
 import { normalizeGekisouOpponents } from './scoring-rules/gekisou-ranking.mjs';
 
+export function readGekisouControls(root) {
+  const number=key=>Number(root.querySelector(`[data-gekisou-${key}]`).value);
+  const list=key=>[...root.querySelectorAll(`[data-gekisou-${key}]`)].map(n=>Number(n.value));
+  return {timingOffsetMs:number('offset'),frameRate:number('fps'),opponents:readGekisouOpponentInputs(root),
+    ranks:list('rank'),confirmationDelayFrames:list('confirmation'),batches:number('batches'),seed:number('seed')};
+}
+
 export function readGekisouOpponentInputs(root) {
   return normalizeGekisouOpponents([...root.querySelectorAll('[data-gekisou-opponent]')]
     .filter(row => row.querySelector('[data-opponent-enabled]').checked)

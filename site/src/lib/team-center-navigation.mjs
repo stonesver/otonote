@@ -48,3 +48,7 @@ export function chartDestination(screen, draft, row, current, {gekisou = false, 
     params, draft: {...draft, modifiers, selectedSongId: row.trackId, selectedDifficulty: row.difficulty}
   }, current);
 }
+
+export function repairTeamHref(draft,mode,current=globalThis.location) {
+  return teamHref('auto',{draft,params:{scoreMode:mode==='gekisou'?'gekisou':'ordinary',formation:'selected'}},current);
+}

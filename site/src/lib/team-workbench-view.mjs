@@ -58,7 +58,10 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
   goals.classList.add('team-primary-goals');growth.classList.add('team-primary-growth');
   grid.append(goals,growth);
   context.append(node('h2','计算条件','ds-panel-title'),grid);
-  if(host.calculationScope){grid.append(q('[data-playlist-task]'));context.append(host.calculationScope.root);}
+  if(host.calculationScope){
+    const task=q('[data-playlist-task]');
+    grid.append(goals,task,q('[data-shortlist-difficulty]'),song,host.calculationScope.root,cards,growth,modeField,profile.closest('label'));
+  }
   q('.workbench-mode-choices').hidden=true;
   const footer=node('div',null,'team-setup-actions'), advancedSummary=node('span',null,'team-advanced-summary');
   adjust.textContent=ui('高级设置');adjust.classList.add('team-advanced-entry');
@@ -110,7 +113,8 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
     workspaceStatus.hidden=!host.teamWorkspaceContext?.error;
     setText(cancel,ui('停止'));
     const optimizer=host.optimizerState??{};
-    const resultCount=results.querySelectorAll('.recommendation').length;
+    const chartCount=results.querySelectorAll('.tc-recommendations > details').length;
+    const resultCount=chartCount||results.querySelectorAll('.recommendation').length;
     const state=teamWorkbenchState({...optimizer,hasResults:resultCount>0},feedback.dataset.state,comparing);
     pending.update({running:optimizer.running,hasResults:resultCount>0,active:!comparing,title:host.data.locale==='en'?'Finding your team':'正在寻找推荐队伍'});
     if(state==='setup'||state==='running'&&previousState!=='running')expanded=false;
@@ -137,10 +141,12 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
     setText(scopeNote,scope[kind.value]??'');
     const explicit=q('[data-performance-explicit]').value.trim();
     const custom=explicit||['[data-performance-spread]','[data-performance-miss]','[data-performance-start]','[data-performance-end]'].some(s=>q(s).value!=='')||Number(q('[data-performance-bias]').value)!==0;
-    const playlistTask=q('[data-playlist-task] select')?.value==='playlist';song.hidden=playlistTask;const playlistNote=q('.team-playlist-note');if(playlistNote)playlistNote.hidden=!playlistTask;
-    setText(summarySong,playlistTask?'歌单逐曲推荐 · 每曲独立队伍':songLabel.textContent);
-    setText(summaryConditions,[selectedOptionText(kind),selectedOptionText(mode),ui(explicit?'导入演出记录':custom?'自定义发挥':selectedOptionText(profile)),cardBandFilterSummary(q('[data-search-band]'),q('[data-search-support-band]'),host.data.locale),playlistTask?host.calculationScope?.summary:null].filter(Boolean).join(' · '));
-    setText(dockTitle,songLabel.textContent);
+    const songTask=q('[data-playlist-task] select')?.value;
+    const batch=songTask==='playlist'||songTask==='shortlist';
+    song.hidden=batch;const playlistNote=q('.team-playlist-note');if(playlistNote)playlistNote.hidden=!batch;
+    setText(summarySong,batch?(songTask==='playlist'?'歌单逐曲推荐 · 每曲独立队伍':'按卡池选歌 · 快速初筛'):songLabel.textContent);
+    setText(summaryConditions,[selectedOptionText(kind),selectedOptionText(mode),ui(explicit?'导入演出记录':custom?'自定义发挥':selectedOptionText(profile)),cardBandFilterSummary(q('[data-search-band]'),q('[data-search-support-band]'),host.data.locale),batch?host.calculationScope?.summary:null].filter(Boolean).join(' · '));
+    setText(dockTitle,summarySong.textContent);
     setText(dockNote,summaryConditions.textContent);
     setText(run,state==='setup'||state==='running'?ui('推荐队伍'):host.data.locale==='en'?'Recommend again':'重新推荐');
     const customConstraints=q('[data-search-constraints]').value.trim();
@@ -149,7 +155,7 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
     setText(modify,ui(expanded?'收起条件':'修改条件'));
     modify.setAttribute('aria-expanded',String(expanded));
     if(!context.id)context.id='team-default-conditions';modify.setAttribute('aria-controls',context.id);
-    setText(count,resultCount?(host.data.locale==='en'?`${resultCount} teams`:`${resultCount} 套`):'');
+    setText(count,chartCount?(host.data.locale==='en'?`${chartCount} charts`:`${chartCount} 张谱面`):resultCount?(host.data.locale==='en'?`${resultCount} teams`:`${resultCount} 套`):'');
     boundary.hidden=!resultCount;
     q('[data-search-state]').hidden=state==='results'&&q('[data-search-state]').textContent===ui('本次比较完成');
     // Keep actionable failures and incomplete-result warnings visible; move verbose telemetry to the existing details.

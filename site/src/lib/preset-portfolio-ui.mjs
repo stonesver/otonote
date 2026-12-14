@@ -28,6 +28,9 @@ export function setupPresetPortfolio(workbench) {
   const translate = node => translatePlanningSubtree(node,workbench.data.locale);
   if (!q('[data-preset-run]')) return null;
   const rules = workbench.data.formalRules, store=createTeamWorkspaceStore({rules});
+  const mode=q('[data-pairing-mode]').value;
+  q('[data-preset-mode]').value=mode;
+  q('[data-preset-scenario]').hidden=q('[data-preset-window-label]').hidden=mode!=='gekisou';
   const storageStatus = q('[data-preset-storage-status]'), status = q('[data-preset-status]'), results = q('[data-preset-results]');
   let candidates = [], generated = [], worker, request = 0, report, abort;
   const busyButtons = ['generate', 'run', 'compare'];

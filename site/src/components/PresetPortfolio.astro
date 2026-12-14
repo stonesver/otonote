@@ -4,7 +4,7 @@
   <div class="preset-controls">
     <label>比较歌曲 <select data-preset-song data-quick-native><option value="">请选择歌曲</option></select></label>
     <label>比较难度 <select data-preset-difficulty><option value="">请选择难度</option>{['easy','normal','hard','expert'].map(d => <option value={d}>{d.toUpperCase()}</option>)}</select></label>
-    <label>模式 <select data-preset-mode><option value="gekisou">激奏</option><option value="ordinary">普通</option></select></label>
+    <label hidden>模式 <select data-preset-mode><option value="gekisou">激奏</option><option value="ordinary">普通</option></select></label>
   </div>
   <p data-preset-selection aria-live="polite" class="preset-selection"></p>
   <details class="preset-condition-details"><summary>想准备几套队伍应对多首歌？</summary>

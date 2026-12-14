@@ -96,7 +96,10 @@ export function setupTeamPlanningScenarios(workbench,{getInventory,onChange}) {
     if(q('[data-performance-custom]'))q('[data-performance-custom]').hidden=v.profile==='ap_timing';
     setText('[data-performance-note]',performanceNote);
     setText('[data-planning-summary]',planningSummary(v));
-    q('[data-recommendation-goal]').querySelector('[value="missions"]').disabled=q('[data-pairing-mode]').value!=='gekisou';
+    const missions=q('[data-recommendation-goal]').querySelector('[value="missions"]');
+    missions.hidden=missions.disabled=!gekisou;
+    const shortlist=q('[data-playlist-task] option[value="shortlist"]');
+    if(shortlist)shortlist.hidden=!gekisou&&!shortlist.selected;
     if(v.goal==='missions'&&q('[data-pairing-mode]').value!=='gekisou')q('[data-recommendation-goal]').value='score';
   }
   function restore(modifiers=workbench.draft.modifiers){

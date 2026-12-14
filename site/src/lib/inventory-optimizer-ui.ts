@@ -11,7 +11,7 @@ import {setupTeamPlanningScenarios} from './team-planning-scenario-ui.mjs';
 import {resolveSearchInput} from './scoring-rules/formation-input.mjs';
 import {summarizeSearchSpace,formatCombinationCount,readOptimizerConstraints} from './optimizer-search-summary.mjs';
 import {optimizerReadiness,recommendedWorkerCount} from './optimizer-guidance.mjs';
-import {renderOptimizerResults,clearOptimizerResults} from './optimizer-results-ui.mjs';
+import {renderOptimizerResults,clearOptimizerResults,renderPlaylistRecommendations} from './optimizer-results-ui.mjs';
 import { readGekisouOpponentInputs } from './gekisou-opponent-inputs.mjs';
 import {createPersonalGrowthStore} from './personal-growth-store.mjs';
 import {createInventoryManager} from './inventory-manager.mjs';
@@ -205,7 +205,7 @@ export function setupInventoryOptimizer(workbench: OptimizerWorkbench,{createSco
       for(const f of s.failures){const note=document.createElement('p');note.textContent=`${f.candidate.title} ${f.candidate.difficulty}：初筛失败，${f.message}`;root.append(note);}
       if(!s.coverageComplete&&!s.failures.length){const note=document.createElement('p');note.textContent=ui('初筛尚未完成或有技能无法计算，候选覆盖不完整。');root.append(note);}
     }
-    for(const {candidate,result} of batch.rows){const article=document.createElement('article'),heading=document.createElement('h3'),body=document.createElement('div'),boundary=document.createElement('p');heading.textContent=`${candidate.title} · ${candidate.difficulty.toUpperCase()}`;boundary.textContent=`${planningSearchStatus(result)}；仅覆盖本曲已检查候选，原有养成、发挥与证明边界不变。`;article.append(heading,boundary,body);renderOptimizerResults(workbench,result.results,{mode,objective,target:body});root.append(article);}
+    renderPlaylistRecommendations(workbench,root,batch,{mode,objective},planningSearchStatus);
     for(const f of batch.failures){const p=document.createElement('p');p.textContent=`${f.title} ${f.difficulty}：${f.message}；结果不完整`;root.append(p);}
     q('[data-results-empty]').hidden=Boolean(batch.rows.length);q('[data-search-state]').textContent=batch.status==='cancelled'?'已停止':batch.status==='completed'?'逐曲推荐结束':'逐曲推荐中';
     feedback.update({state:batch.status==='cancelled'?'stopped':batch.status==='completed'?'complete':'running',label:batch.status==='cancelled'?'已停止；保留已完成谱面':batch.status==='completed'?'逐曲推荐结束':'逐曲推荐中',completed:batch.done,total:batch.total,detail:`${batch.failures.length} 张失败；逐曲遍历完成不等于最优性证明`});publish({running:batch.status==='running',finished:batch.status!=='running',hasResults:Boolean(batch.results.length)});

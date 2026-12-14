@@ -101,7 +101,7 @@ const attributeFilters = catalog.cardTaxonomy.attributes.filter(a => a.code >= 1
     <p data-bonus class="event-feedback" role="status"></p><button type="button" data-open-team-workspace="inventory">导入或管理我的卡库</button>
    </section>
    <section class="event-panel" data-workbench-part="event-song">
-    <p class="event-links"><a href={href('/tools/ap-grade/')} data-ap-link>用当前队伍打开独立 AP 档位预测</a></p>
+    <p class="event-links"><a href={href('/tools/team/')} data-ap-link>用当前队伍预测 AP 档位</a></p>
     <select data-song hidden aria-label="已选歌曲"><option value="">未选择</option>{catalog.musicTracks.map(t=><option value={t.id}>{t.title}</option>)}</select>
     <div data-workbench-part="song"><span data-selected-song hidden></span><CalculatorSongPicker /></div>
     <section class="event-recommendations challenge-optimizer" data-challenge-optimizer hidden aria-labelledby="challenge-optimizer-title">

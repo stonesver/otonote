@@ -1,4 +1,5 @@
 import {estimateAPChart} from './ap-grade.mjs';
+import {estimateGekisouChart} from './fixed-team-score.mjs';
 import {createCalculationScheduler} from './calculation-scheduler.mjs';
 self.addEventListener('message',async({data})=>{
  const {rules,draft,candidates,mode,eventId,basis}=data,rows=[],failures=[];
@@ -12,7 +13,9 @@ self.addEventListener('message',async({data})=>{
      const response=await fetch(c.analysisDataUrl,{signal:AbortSignal.timeout(30000)});
      if(!response.ok)throw Error(`谱面加载失败（${response.status}）`);
      const chart=await response.json();await yieldControl();
-     row=estimateAPChart({rules,draft,chart,candidate:c,mode,eventId,basis});
+     row=mode==='gekisou'
+       ?estimateGekisouChart({rules,draft,chart,candidate:c,scenario:data.scenario})
+       :estimateAPChart({rules,draft,chart,candidate:c,mode,eventId,basis});
      if(!data.stream)rows.push(row);
      await yieldControl();
     }catch(error){

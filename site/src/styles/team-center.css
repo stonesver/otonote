@@ -10,6 +10,31 @@ team-center-nav { display:grid; gap:8px; margin:0 auto 12px; color:var(--theme-t
 }
 .tc-methods { padding-inline:8px; }
 .tc-methods > a { font-size:13px; }
+team-center-nav:defined ~ .team-builder-view .team-task-switch,
+team-center-nav:defined ~ .team-builder-view label:has([data-pairing-mode]),
+team-center-nav:defined ~ .score-builder-view label:has([data-scoring-mode]) { display:none !important; }
+team-center-nav:defined ~ .team-builder-view .team-default-fields > .calculation-scope { grid-column:1 / -1; }
+team-center-nav:defined ~ .team-builder-view .team-default-fields > [data-playlist-task] { grid-column:1 / -1; }
+team-center-nav:defined ~ .team-builder-view .team-default-fields > .team-primary-goals { grid-column:1 / -1; }
+team-center-nav:defined ~ .team-builder-view .team-primary-goals .tool-options button[hidden] { display:none !important; }
+.task-pairing .tc-expand { display:none; }
+.tc-recommendations { display:grid; gap:8px; min-width:0; }
+.tc-recommendations > details > summary { padding:12px; font-weight:600; cursor:pointer; overflow-wrap:anywhere; }
+.tc-recommendations > details > summary strong { margin-left:8px; color:var(--theme-accent); }
+.tc-recommendations > details > div { padding:8px; min-width:0; }
+@media(max-width:760px) {
+  .tool-studio.task-studio.tool-design-system[data-tool-kind] .task-workbench .score-lineup.task-pairing[data-compact] {
+    & .tc-expand { display:block; grid-column:1/-1; }
+    &:not([data-expanded]) {
+      display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px;
+      & .score-pair { display:flex; flex-direction:column; gap:4px; padding:0; align-items:stretch; }
+      & .score-position { text-align:center; font-size:12px; }
+      & .task-empty-card { min-height:48px; width:100%; padding:3px; font-size:12px; aspect-ratio:1; }
+      & .tw-card-art > span, & .task-pair-links, & .tw-card-body { display:none; }
+      & .tw-card-view[data-corners=true] .tw-card-art { width:100%; aspect-ratio:1; }
+    }
+  }
+}
 .tc-grid { display:grid; grid-template-columns:minmax(320px,36%) minmax(0,1fr); gap:16px; align-items:start; }
 .tc-grid > * { min-width:0; padding:14px; }
 .tc-grid h2 { margin:0; font-size:16px; }

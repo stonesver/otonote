@@ -1,3 +1,5 @@
+import {teamHref,repairTeamHref} from './team-center-navigation.mjs';
+import {readGekisouControls} from './gekisou-opponent-inputs.mjs';
 import {hasApTimingInstructions} from './ap-timing-presentation.mjs';
 import {enhanceTaskSwitcher} from './tool-task-switcher.mjs';
 import {createCalculationScopeControl} from './calculation-scope-ui.mjs';
@@ -45,6 +47,10 @@ export function setupScoreWorkbenchView(host,{main,aside,conditionBody,current,c
  const profile=q('[data-score-performance-profile]');profile.hidden=false;profile.closest('label').querySelector('.tool-options')?.setAttribute('hidden','');
  fields.append(context,q('[data-scoring-mode]').closest('label'),profile.closest('label'),range);
  const setupActions=el('div',null,'ds-score-setup-actions');adjust.textContent='高级设置';setupActions.append(edit);setup.append(setupActions);
+ const repair=el('button','重新配对这十张');
+ repair.type='button';
+ repair.addEventListener('click',()=>location.assign(repairTeamHref(host.draft,q('[data-scoring-mode]').value)));
+ setupActions.append(repair);
  main.prepend(summary,current);single.prepend(preview);
  host.classList.add('score-builder-view');
  const dock=el('footer',null,'event-action-dock score-action-dock'),dockCopy=el('div',null,'event-action-copy'),dockActions=el('div',null,'event-dock-actions'),calculation=el('section',null,'event-calculation');
@@ -73,12 +79,30 @@ export function setupScoreWorkbenchView(host,{main,aside,conditionBody,current,c
  }
  modify.addEventListener('click',()=>{expanded=!expanded;if(expanded)setup.open=true;updateDock();});
  const dockObserver=new ResizeObserver(()=>host.style.setProperty('--event-dock-height',`${dock.getBoundingClientRect().height}px`));dockObserver.observe(dock);
- const desktop=window.matchMedia('(min-width:901px)'),resize=()=>{setup.open=desktop.matches;};desktop.addEventListener('change',resize);resize();
+ const desktop=window.matchMedia('(min-width:901px)'),resize=()=>{setup.open=desktop.matches||!host.draft.selectedSongId;};desktop.addEventListener('change',resize);resize();
  let calculationScope,resultScope=null;const checkedCharts=new Set();
  if(host.draft.modifiers.performanceScenario?.profile==='ap_timing')basis.field.value='ap_timing';
  let view=new URLSearchParams(location.search).get('view')==='songs'?'songs':'single',worker=null,rows=null,page=0,key='';
  const stop=()=>{worker?.terminate();worker=null;};
- function setView(next){view=next;expanded=false;refresh();const url=new URL(location.href);url.searchParams.set('view',view);history.replaceState(null,'',url);host.taskWorkbench?.refresh();}
+ function setView(next) {
+  if(next==='songs' && document.querySelector('team-center-nav')){
+   const link=el('a');
+   const params={};
+   if(q('[data-scoring-mode]').value==='gekisou'){
+    try {
+     params.scoreMode='gekisou';
+     params.gekisouScenario=JSON.stringify(readGekisouControls(host));
+    } catch(error) {updateCalculation('single',{state:'error',label:error.message});return;}
+   }
+   link.href=teamHref('batch',{draft:host.draft,params});
+   calculationScope.carry(link);
+   location.assign(link.href);
+   return;
+  }
+  view=next;expanded=false;refresh();
+  const url=new URL(location.href);url.searchParams.set('view',view);history.replaceState(history.state,'',url);
+  host.taskWorkbench?.refresh();
+ }
  singleTab.addEventListener('click',()=>setView('single'));songsTab.addEventListener('click',()=>setView('songs'));
  function renderRows(){
   const found=(rows??[]).filter(r=>r.title.toLowerCase().includes(search.value.trim().toLowerCase())).map(r=>applyAPBasis(r,basis.field.value));
@@ -88,6 +112,7 @@ export function setupScoreWorkbenchView(host,{main,aside,conditionBody,current,c
   tableWrap.hidden=!found.length;empty.hidden=!!found.length;empty.textContent=rows?'没有符合搜索条件的歌曲。':'计算后可直接比较档位、分数与时长，再带入单曲查看明细。';pages.hidden=!found.length;pageLabel.textContent=`${page+1} / ${count}`;prev.disabled=page===0;next.disabled=page===count-1;updateSaveActions();
  }
  function refresh(){
+  repair.disabled=host.draft.slots.some(s=>!s.memberCardId||!s.supportCardId);
   const draft=structuredClone(host.draft);delete draft.selectedSongId;delete draft.selectedDifficulty;delete draft.modifiers.performanceScenario;delete draft.modifiers.apTimingPlan;delete draft.modifiers.event;
   calculationScope?.refresh();setupTitle.textContent=view==='songs'&&calculationScope?`计算条件 · ${calculationScope.summary}`:'计算条件';
   const fingerprint=JSON.stringify([draft,selectedControlValues(difficulty.field),level.field.value,calculationScope?.snapshot?.fingerprint??null]);if(key&&key!==fingerprint){stop();rows=null;checkedCharts.clear();resultScope=null;page=0;states.songs={state:'setup',label:'队伍、养成或范围已改变，请重新计算。',collapsed:false};renderRows();}key=fingerprint;

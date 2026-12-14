@@ -13,10 +13,16 @@ const link = (key:keyof typeof teamRoutes) => siteHref(teamRoutes[key],activeRel
     <a href={link('auto')} data-section="free">自由演出</a>
     <a href={link('stage')} data-section="stage">激奏舞台</a>
   </nav>
-  {['auto','batch','single'].includes(screen) && <nav class="tc-modes tc-methods ui-sheet" aria-label="配队方式">
-    <a href={link('auto')} data-method="auto">自动配队</a>
-    <a href={link('single')} data-method="single">单曲估分</a>
-    <a href={link('batch')} data-method="batch">用队选曲</a>
-  </nav>}
+  {['auto','batch','single'].includes(screen) && <div data-free-nav hidden>
+    <nav class="tc-modes ui-sheet" aria-label="演出模式">
+      <a data-performance="ordinary">普通演出</a>
+      <a data-performance="gekisou">激奏演出</a>
+    </nav>
+    <nav class="tc-modes tc-methods" aria-label="配队方式">
+      <a data-method="auto">自动配队</a>
+      <a data-method="single">固定队伍</a>
+      <a data-method="compare">队伍比较</a>
+    </nav>
+  </div>}
 </team-center-nav>
 <script>import '../lib/team-center-nav.mjs';</script>

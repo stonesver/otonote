@@ -4,7 +4,7 @@ import {createEventTaskSelection,createEventPhaseSelection,defaultEventId} from 
 import {materializeTeamAssumptions} from './workbench-team-input.mjs';
 import {setupQuickOptions} from './tool-quick-options.mjs';
 import {currentEventDraft} from './event-team-view.mjs';
-import {eventToolSearch} from './ap-grade.mjs';
+import {teamHref} from './team-center-navigation.mjs';
 import {setupEventYieldOptimizer} from './event-yield-ui.mjs';
 import {setupChallengeOptimizer} from './challenge-optimizer-ui.mjs';
 import {registerToolTeamContext, notifyToolTeamChanged, assertToolTeamCompatible} from './shared-team-context.mjs';
@@ -153,7 +153,7 @@ class EventEfficiencyTool extends HTMLElement {
    this.q('cycle').textContent=`普通阶段 ${normalPlays} 次，消耗 ${normalPlays*boost} 火，预算余 ${budget-normalPlays*boost} 火；挑战 ${plan.plays} 次（${plan.consumption.map(r=>r.cost+' pt × '+r.plays).join('，')||'挑战 pt 不足'}）。共 ${fmt(badges)} 徽章、${fmt(points)} 活动 pt；剩余 ${plan.remainingCP} 挑战 pt。${start?'总收益含已有挑战 pt，不能全归为本次耗火收益。':normalPlays?`折合 ${fmt(badges/(normalPlays*boost))} 徽章 / 火。`:''}`;
   }catch(e){this.q('cycle').textContent=e.message;}
   }catch(e){this.q('bonus').textContent=e.message;this.q('score-link').hidden=true;}
-  finally{if(this.dataset.task==='team')this.yieldPhases?.capture({selectedSongId:this.draft.selectedSongId,selectedDifficulty:this.draft.selectedDifficulty,mode,songScope:this.q('yield-songs').value});notifyToolTeamChanged(this.teamWorkspaceContext);this.q('ap-link').href=toolRoute('/tools/ap-grade/',location.pathname)+eventToolSearch(currentEventDraft(this),{mode:mode==='challenge'?'challenge':'ordinary',eventId:Number(this.q('event').value),boost:Number(this.q('boost').value),cost:Number(this.q('cost').value)});this.challengeOptimizer?.sync();this.yieldOptimizer?.sync();this.shortcuts?.sync();}
+  finally{if(this.dataset.task==='team')this.yieldPhases?.capture({selectedSongId:this.draft.selectedSongId,selectedDifficulty:this.draft.selectedDifficulty,mode,songScope:this.q('yield-songs').value});notifyToolTeamChanged(this.teamWorkspaceContext);this.q('ap-link').href=teamHref('batch',{draft:currentEventDraft(this),params:{eventMode:mode==='challenge'?'challenge':'ordinary',eventId:Number(this.q('event').value),boost:Number(this.q('boost').value),cost:Number(this.q('cost').value)}});this.challengeOptimizer?.sync();this.yieldOptimizer?.sync();this.shortcuts?.sync();}
  }
 }
 if(!customElements.get('event-efficiency-tool'))customElements.define('event-efficiency-tool',EventEfficiencyTool);

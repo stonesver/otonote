@@ -32,6 +32,8 @@ import {setupQuickOptions} from './tool-quick-options.mjs';
       }
       const parsed = parseTeamDraftSearch(window.location.search, this.known, window.location.hash);
       this.draft = parsed.draft;
+      const params=new URLSearchParams(location.search);
+      if(params.get('scoreMode')==='gekisou')this.querySelector('[data-pairing-mode]').value='gekisou';
       try{applyPersonalGrowth(this.draft,createPersonalGrowthStore({rules:this.data.formalRules,vipRanks:this.data.vipRanks}).read());}catch(error){this.profileError=error.message;}
       this.parseIssues = parsed.issues.filter((issue) => issue.code === "invalid_modifiers");
       this.productionPower = setupProductionPower(this);
@@ -49,6 +51,15 @@ import {setupQuickOptions} from './tool-quick-options.mjs';
         onInventoryChange:()=>this.planningScenarios?.refreshInventory()
       });
       setupTaskWorkbench(this,'team');
+      if(params.get('formation')==='selected') {
+        const source=this.querySelector('[data-planning-kind]');
+        source.value='selected';
+        source.dispatchEvent(new Event('change',{bubbles:true}));
+      }
+      if(params.get('scoreMode')==='gekisou'){
+        this.querySelector('[data-pairing-mode]').dispatchEvent(new Event('change',{bubbles:true}));
+      }
+      if(params.get('compare')==='1') this.querySelector('[data-team-task="saved"]').click();
     }
 
     bindEvents() {
@@ -78,7 +89,8 @@ import {setupQuickOptions} from './tool-quick-options.mjs';
       this.productionPower?.changed();
       this.draft = createTeamDraft(this.draft);
       const parameters=new URLSearchParams(serializeTeamDraftSearch(this.draft));
-      const server=new URLSearchParams(window.location.search).get('server');if(server)parameters.set('server',server);
+      const current=new URLSearchParams(window.location.search);
+      for(const key of ['server','compare','scoreMode','songTask'])if(current.has(key))parameters.set(key,current.get(key));
       const query = parameters.size?'?'+parameters.toString():'';
       window.history.replaceState(null, "", `${window.location.pathname}${query}${window.location.hash}`);
       this.render();

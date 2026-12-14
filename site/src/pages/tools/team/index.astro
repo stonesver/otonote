@@ -42,9 +42,13 @@ const events=available?((formalRules.tables.Event??[]) as Array<{_id:number;_eve
           <aside class="tc-settings ui-sheet">
             <section>
               <h2>目标</h2>
+              <div class="tc-modes" data-tc-range>
+                <button data-tc-single>单曲估分</button>
+                <button aria-pressed="true" type="button">队伍选曲</button>
+              </div>
               <p data-tc-goal>普通演出 · 固定队伍预测 AP 档位</p>
               <label data-tc-event-label hidden>挑战活动<select data-tc-event>{events.map(e=><option value={e._id}>{gameModeDatabase.events.records?.find(r=>r.id===e._id)?.name??`活动 ${e._id}`}</option>)}</select></label>
-              <label>判档依据<select data-tc-basis><option value="expectedScore">正拍平均分</option><option value="minimumScore">正拍最低分</option><option value="maximumScore">正拍最高分</option><option value="ap_timing">AP 微操</option></select></label>
+              <label><span data-tc-basis-label>判档依据</span><select data-tc-basis><option value="expectedScore">正拍平均分</option><option value="minimumScore">正拍最低分</option><option value="maximumScore">正拍最高分</option><option value="ap_timing">AP 微操</option></select></label>
             </section>
             <section>
               <h2>歌曲</h2>
@@ -58,6 +62,7 @@ const events=available?((formalRules.tables.Event??[]) as Array<{_id:number;_eve
               <h2>队伍</h2>
               <div data-team-workspace-summary class="task-current-roster"></div>
               <button class="task-account-entry" data-tc-account>账号加成</button>
+              <button data-tc-repair>重新配对这十张</button>
               <div class="tc-actions">
                 <button data-open-team-workspace="teams">选择队伍</button>
                 <button data-open-team-workspace="editor">编辑编成</button>
@@ -87,7 +92,7 @@ const events=available?((formalRules.tables.Event??[]) as Array<{_id:number;_eve
                   <select data-tc-sort aria-label="排序"><option value="grade">档位优先</option><option value="short">短歌优先</option><option value="score">估分优先</option></select>
                   <select data-tc-rank aria-label="最低档位"><option value="0">全部档位</option><option value="7">SS</option><option value="6">S 以上</option><option value="5">A 以上</option></select>
                 </div>
-                <div class="tc-select"><button data-tc-select>选择谱面</button><span data-tc-count></span></div>
+                <div class="tc-select"><button data-tc-select>选择谱面</button><span data-tc-count></span><button data-tc-add hidden>加入歌单</button></div>
                 <div data-tc-rows></div>
                 <div class="tc-pages"><button data-tc-prev>上一页</button><span data-tc-page></span><button data-tc-next>下一页</button></div>
               </div>

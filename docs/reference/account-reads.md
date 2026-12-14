@@ -2,9 +2,9 @@
 
 ## 范围与限制
 
-支持港澳台、EN、韩服的 BHK 邮箱密码认证、养成、抽卡及本人舞台排名查询。每次读取重新完成 SDK 和游戏认证，不缓存玩家密码、令牌或跨请求身份；App 暂不开发。Google 游戏授权未接通，不将本站 Google OAuth 当成游戏身份。
+支持港澳台、EN、韩服的 BHK 邮箱密码认证、养成、抽卡及本人舞台排名查询。网页版通过 HTTPS 将邮箱和原始密码提交给本站网关，由网关加密密码并向官方服务认证。每项读取独立认证，不跨请求保存密码、令牌或登录身份。Google 游戏授权未接通，不将本站 Google OAuth 当成游戏身份。
 
-导入保留缺卡拒绝，不静默丢卡后覆盖原档案；未返回的养成保持未读取。游戏内人工对账及尚未接通的认证方式见[未结事项](../BACKLOG.md)。
+导入保留缺卡拒绝，不静默丢卡后覆盖原档案；未返回的养成保持未读取。[桌面本地工具](../../packaging/growth-tool/README.md)在用户电脑上认证并导出养成 JSON，网站在浏览器中读取该文件。移动端助手和新版游戏存档导入尚未上线，验证计划见[未结事项](../BACKLOG.md)。
 
 ## 区服与 API
 
@@ -17,7 +17,7 @@
 EN 的 UTC 是本站明确的显示约定，不代表官方日界线。SDK 的 app/channel/server 参数来自所支持渠道的应用配置，与上表的游戏服务器编号分别处理。
 
 - `GET /api/growth-export/capabilities/?serverId=global-en`：返回所选 serverId、支持列表、nonce、authMethods 和所选服维护状态。支持的方法目前仅 `email_password`。
-- **全站统一同步入口（[AccountSyncHub.astro](../../site/src/components/AccountSyncHub.astro) / [account-sync-hub.mjs](../../site/src/lib/account-sync-hub.mjs)）**：页面顶部个人入口栏、侧栏、`我的养成`、`/tools/gacha-history/` 与激奏舞台「我的排名」均统一打开同一居中 `账号同步中心` 弹窗；玩家可在一次登录中勾选本次要顺序同步的服务（`卡库与养成档案`、`抽卡记录查询`、舞台语境下可选 `激奏舞台本人排名`），单个 403/认证错误立即中止后续请求且不自动重试，密码、令牌与结果在关闭或离开时清空。
+- **全站统一同步入口（[AccountSyncHub.astro](../../site/src/components/AccountSyncHub.astro) / [account-sync-hub.mjs](../../site/src/lib/account-sync-hub.mjs)）**：页面顶部个人入口栏、侧栏、`我的养成`、`/tools/gacha-history/` 与激奏舞台「我的排名」均统一打开同一居中 `账号同步中心` 弹窗；玩家输入一次凭据后可勾选多项服务，浏览器为每一项依次提交凭据（`卡库与养成档案`、`抽卡记录查询`、舞台语境下可选 `激奏舞台本人排名`），单个 403/认证错误立即中止后续请求且不自动重试，关闭弹窗或离开页面时清空账号和密码输入框。
 - `POST /api/growth-export/read/` 和 `/gacha-history/`：JSON 包含 `serverId`、`account`、`password`。历史客户端省略 serverId 时兼容港澳台；无效区服、额外参数、冲突来源拒绝。
 - `POST /api/growth-export/arena-rank/`：同一网关的本人查询，必填 `serverId`、`seasonId`、`bandId` 及邮箱密码；拒绝额外玩家 ID 或名次参数。能力响应 `arenaPersonal` 表示源码接通，不保证所选服已开放舞台；协议、段位版本核验和临时结果清空见[舞台契约](arena-stage.md#我的排名与段位)。
 - 沿用同源/Host/Origin、nonce、no-store、限流和并发限制。nonce 不代表玩家登录状态；每次请求新建客户端并独立认证。

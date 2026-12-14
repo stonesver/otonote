@@ -71,7 +71,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
    return route.continue();
   });
   const root=page.locator('[data-arena-root]');
-  const go=async(query='',tool=false)=>{await page.goto(`${base}/${region}/${locale}/${tool?'tools/arena/':'arena/'}${query?'?'+query:''}`);await root.waitFor();await page.waitForFunction(()=>document.querySelector('[data-arena-root]')?.getAttribute('aria-busy')==='false');};
+  const go=async(query='')=>{await page.goto(`${base}/${region}/${locale}/arena/${query?'?'+query:''}`);await root.waitFor();await page.waitForFunction(()=>document.querySelector('[data-arena-root]')?.getAttribute('aria-busy')==='false');};
   return {page,context,root,go,errors,requests,rankingChanged:()=>rankingChanged=true,holdRanking:()=>{holdRanking=new Promise(resolve=>releaseRanking=resolve);},releaseRanking:()=>{releaseRanking();holdRanking=null;},offline:()=>offline=true,changed:()=>changed=true,releaseArtifact:()=>releaseArtifact?.(),holdPointer:()=>{pointerGate=new Promise(resolve=>releasePointer=resolve);},releasePointer:()=>{releasePointer();pointerGate=null;}};
  }
  const s=await setup();const {page,root}=s;
@@ -104,23 +104,36 @@ const hash = value => createHash('sha256').update(value).digest('hex');
  s.holdPointer();const delayed=page.waitForResponse(res=>new URL(res.url()).pathname==='/content/current.json');await root.locator('[data-action="refresh"]').click();await root.locator('[data-action="band"][data-value="2"]').click();s.releasePointer();await delayed;assert.equal(await root.locator('[data-action="band"][data-value="2"]').getAttribute('aria-pressed'),'true');await root.locator('[data-action="band"][data-value="1"]').click();
  await root.locator('[data-action="copy-link"]').click();const copied=await page.evaluate(()=>navigator.clipboard.readText());
  assert.equal(new URL(copied).searchParams.get('regulation'),'r1');assert.equal(new URL(copied).searchParams.get('season'),'s1');
- assert.equal(await root.getByRole('button',{name:'舞台配队',exact:true}).isDisabled(),true);assert.equal(await root.getByRole('link',{name:/^舞台配队/}).count(),0);
- const href='/global/zh-CN/tools/arena/'+new URL(copied).search+'&context=previous-fixture-context';
- await page.goto(base+href);await page.waitForFunction(()=>document.querySelector('[data-arena-root]')?.getAttribute('aria-busy')==='false');
- assert.match(await root.innerText(),/舞台配队计算尚未开放/);assert.equal(await page.locator('[data-team-workspace-shell],team-draft-workbench,scoring-research-workbench').count(),0);
- await root.locator('[data-action="copy-summary"]').click();assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/抽歌后不能换队/);
- await page.clock.setFixedTime(new Date('2026-10-29T01:00:00Z'));await page.goto(base+href);await page.waitForFunction(()=>document.querySelector('[data-arena-root]')?.getAttribute('aria-busy')==='false');
- assert.match(await root.innerText(),/舞台条件已更新/);await root.getByRole('button',{name:'明确使用当前条件'}).click();assert.ok(!page.url().includes('regulation=r1'));
- assert.match(await root.innerText(),/当前条件/);
+ const launch=root.getByRole('link',{name:'LUCK 配队',exact:true});
+ const target=new URL(await launch.getAttribute('href'),base);
+ assert.equal(target.pathname,'/global/zh-CN/tools/arena/');
+ for(const key of ['server','band','regulation','season'])assert.equal(target.searchParams.get(key),new URL(copied).searchParams.get(key));
+ // Opening a calculator intentionally loads scoring and personal data. Keep its requests separate from the read-only information page.
+ const tool=await setup();
+ const openStage=async url=>{
+  await tool.page.goto(url);
+  await tool.page.waitForFunction(()=>document.querySelector('arena-team-workbench')?.stageData);
+  return tool.page.locator('[data-arena-stage-summary]').innerText();
+ };
+ assert.match(await openStage(target.href),/进行中/);
+ assert.deepEqual(await tool.page.locator('arena-team-workbench').evaluate(h=>[h.stageReady,h.stageSeason,h.stagePeriod,h.resolvedStage.stage.missions]),[true,'s1','r1',[2,2,2]]);
+ await tool.page.clock.setFixedTime(new Date('2026-10-29T01:00:00Z'));
+ assert.match(await openStage(target.href),/历史试配/);
+ await page.clock.setFixedTime(new Date('2026-10-29T01:00:00Z'));
  await s.go('server=global-hmt&season=s1&band=1&regulation=r0');assert.match(await root.locator('.arena-calendar-detail').innerText(),/10\/27/);
  await page.clock.setFixedTime(new Date('2026-10-31T00:00:00Z'));await s.go('server=global-hmt');assert.match(await root.innerText(),/新条件尚未收录/);assert.match(await root.innerText(),/上一期（已过期）/);
- await s.go('',true);assert.match(await root.innerText(),/请选择乐队/);
+ await tool.page.clock.setFixedTime(new Date('2026-10-31T00:00:00Z'));
+ await openStage(base+target.pathname+'?server=global-hmt&band=1');
+ assert.equal(await tool.page.locator('arena-team-workbench').evaluate(h=>h.stageReady),false);
  for(const [query,text] of [['season=unknown','该赛季资料未收录'],['band=unknown','该乐队资料未收录'],['regulation=unknown','该条件未收录']]){await s.go(query);assert.match(await root.innerText(),new RegExp(text));}
- await page.clock.setFixedTime(new Date(arenaNow));await s.go('server=global-kr&band=1',true);assert.match(await root.innerText(),/此账号区服的舞台适用范围尚未确认/);
- await s.go('server=global-hmt&season=s1&band=2');await page.locator('.context-switcher summary').click();await page.locator('.context-switcher a[lang="en"]').click();await page.waitForFunction(()=>document.querySelector('[data-arena-root]')?.getAttribute('aria-busy')==='false');assert.equal(new URL(page.url()).searchParams.get('band'),'2');assert.match(await root.innerText(),/Gekisou Arena/);
+ await page.clock.setFixedTime(new Date(arenaNow));await tool.page.clock.setFixedTime(new Date(arenaNow));
+ assert.match(await openStage(base+target.pathname+'?server=global-kr&band=1'),/区服/);
+ assert.equal(await tool.page.locator('arena-team-workbench').evaluate(h=>h.stageReady),false);
+ assert.deepEqual(tool.errors,[]);await tool.context.close();
+ await s.go('server=global-hmt&season=s1&band=2');await page.locator('.context-switcher summary').click();await page.locator('.context-switcher a[lang="en"]').click();await page.waitForFunction(()=>document.querySelector('[data-arena-root]')?.getAttribute('aria-busy')==='false');assert.equal(new URL(page.url()).searchParams.get('band'),'2');assert.match(await root.innerText(),/Stage\s+Tiers\s+Rankings/);
  await s.go('server=global-hmt');s.offline();await root.locator('[data-action="refresh"]').click();await page.waitForFunction(()=>document.querySelector('[data-arena-feedback]').textContent.includes('未能检查更新'));assert.match(await root.innerText(),/ALL／全属性/);
  assert.equal(s.errors.length,0,s.errors.join('\n'));
- const storage=await page.evaluate(()=>globalThis.arenaStorageAccess);assert.ok(!storage.some(([,key])=>/inventory|growth|team|preset/.test(key)),'no personal card or team access');
+ const storage=await page.evaluate(()=>globalThis.arenaStorageAccess);assert.deepEqual(storage.filter(([,key])=>/inventory|growth|team|preset/.test(key)).filter(([op,key])=>!(op==='get'&&key==='ournotes:personal-growth:global:global-hmt')),[],'only the global header can read local growth counts');
  assert.ok(!s.requests.some(url=>/workers\/|formal-scoring|\/api\/growth-export\/(read|login)/.test(url)),'no calculation or login requests');
  results.push('viewports, compact mission summary, keyboard, AP, history, copy, handoff, rotation, offline, no personal side effects');await s.context.close();
  const live=await setup();await live.go('server=global-hmt');
@@ -142,7 +155,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
  const loading=await setup({blockArtifact:true});await loading.page.goto(base+'/global/zh-CN/arena/');await loading.root.waitFor();assert.equal(await loading.root.getAttribute('aria-busy'),'true');assert.match(await loading.root.innerText(),/正在读取舞台条件/);loading.releaseArtifact();await loading.page.waitForFunction(()=>document.querySelector('[data-arena-root]')?.getAttribute('aria-busy')==='false');await loading.context.close();results.push('real loading placeholder');
  for(const scenario of [{missing:true},{corrupt:true},{mutate:d=>{d.capabilities.conditions=false;d.timeZone=null;d.timeSemanticsVersion=null;}},{mutate:d=>d.regulations.push({...d.regulations[1],id:'overlap'})},{region:'jp',locale:'en'}]){
   const x=await setup(scenario);await x.go(scenario.mutate?'season=s1':'');
-  const text=await x.root.innerText();assert.ok(scenario.missing?/舞台资料暂未提供/.test(text):scenario.corrupt?/读取或校验失败/.test(text):scenario.region==='jp'?/Gekisou Arena/.test(text):/尚未核验|重叠冲突/.test(text),JSON.stringify(scenario)+' '+text.slice(0,800));
+  const text=await x.root.innerText();assert.ok(scenario.missing?/舞台资料暂未提供/.test(text):scenario.corrupt?/读取或校验失败/.test(text):scenario.region==='jp'?/Stage\s+Tiers\s+Rankings/.test(text):/尚未核验|重叠冲突/.test(text),JSON.stringify(scenario)+' '+text.slice(0,800));
   assert.equal(x.errors.length,0,x.errors.join('\n'));await x.context.close();
  }
  const rail=await setup({mutate:d=>{for(let i=3;i<=5;i++){d.leagues.push({id:'league-'+i,bandId:String(i),name:'已公布乐队 '+i,openingSourceText:''});d.regulations.push({...d.regulations[1],id:'band-condition-'+i,leagueId:'league-'+i,attribute:i===5?0:99,missions:[1,2,3]});}}});
@@ -151,7 +164,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
  const ranked=await setup({rankings:true});await ranked.go('server=global-hmt&season=s1&band=1');
  const leaderboard=ranked.root.locator('[data-arena-rankings]');await ranked.page.waitForFunction(()=>document.querySelector('[data-arena-rankings]')?.dataset.rankingState==='available');
  assert.equal(await ranked.root.locator('[data-field="rank-min"],[data-field="rank-max"]').count(),0);
- assert.match(await ranked.root.locator('[data-arena-population]').innerText(),/尚未完成服务器探测/);
+ assert.match(await ranked.root.locator('[data-arena-population]').innerText(),/暂无可用的段位人数估算，等待后台低频探测/);
  await leaderboard.scrollIntoViewIfNeeded();
  const stickyGeometry=await ranked.page.evaluate(()=>({band:document.querySelector('.arena-band-rail').getBoundingClientRect().top,header:document.querySelector('.site-header').getBoundingClientRect().bottom}));
  assert.ok(Math.abs(stickyGeometry.band-stickyGeometry.header)<3,JSON.stringify(stickyGeometry));
@@ -186,7 +199,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
   assert.match(await stats.innerText(),population==='mismatch'?/未匹配/:/≈ 2,000/);
   if(population==='stale')assert.match(await stats.innerText(),/已过期/);
   if(population!=='mismatch'){assert.match(await stats.innerText(),/40.0%/);assert.equal(await stats.locator('[role=img]').count(),1);}else assert.equal(await stats.locator('[role=img]').count(),0);
-  await counts.root.locator('[data-action="band"][data-value="2"]').click();await counts.page.waitForFunction(()=>document.querySelector('[data-arena-population]')?.textContent.includes('尚未完成服务器探测'));
+  await counts.root.locator('[data-action="band"][data-value="2"]').click();await counts.page.waitForFunction(()=>document.querySelector('[data-arena-population]')?.textContent.includes('暂无可用的段位人数估算，等待后台低频探测'));
   assert.ok(!(await stats.innerText()).includes('2,000'));assert.equal(counts.errors.length,0);await counts.context.close();
  }
  results.push('population aggregates: estimate labels, expired and mismatched versions, no game reads, scope clears');
@@ -211,6 +224,13 @@ const hash = value => createHash('sha256').update(value).digest('hex');
   if(personalRelease)await personalRelease;
   return route.fulfill({json:{snapshot:{format:'otonote-arena-personal',schemaVersion:1,source:{serverId:body.serverId,edition:'global',clientVersion:'1.1.0',masterVersion:null},seasonId:body.seasonId,bandId:body.bandId,queriedAt:new Date(arenaNow).toISOString(),status:'ranked',rank:15001,point:4}}});
  });
+ // Verify the current account hub entry, then exercise the standalone fallback
+ // with the original mocked arena-only endpoint and no real account data.
+ const myRank=dynamicLookup.root.locator('[data-action="my-rank"]');
+ await myRank.click();
+ const hub=dynamicLookup.page.locator('[data-account-hub-dialog]');
+ await hub.waitFor({state:'visible'});
+ await hub.evaluate(dialog=>{dialog.close();dialog.remove();});
  const personalDialog=dynamicLookup.root.locator('[data-arena-personal-dialog]');
  await dynamicLookup.root.locator('[data-action="my-rank"]').click();await personalDialog.locator('[data-personal-form] button').waitFor();
  await dynamicLookup.page.waitForFunction(()=>!document.querySelector('[data-personal-form] fieldset').disabled);

@@ -1,5 +1,5 @@
 import {readToolJson} from '../runtime/tool-startup.mjs';
-import {eventToolSearch} from './ap-grade.mjs';
+import {chartDestination,teamHref} from './team-center-navigation.mjs';
 import {setupTaskWorkbench} from './task-workbench.mjs';
 import {materializeTeamAssumptions} from './workbench-team-input.mjs';
 import {createWorkbenchTeamView} from './workbench-team-view.mjs';
@@ -14,8 +14,7 @@ import { toolRoute } from "./tool-route.mjs";
 import {
   createTeamDraft,
   deriveTeamDraftSummary,
-  parseTeamDraftSearch,
-  serializeTeamDraftSearch
+  parseTeamDraftSearch
 } from "./team-draft.mjs";
 import {
   createScoringInputSnapshot,
@@ -172,7 +171,9 @@ class ScoringResearchWorkbench extends HTMLElement {
     const result = evaluateScoringResearch(snapshot, this.data.evidence);
     this.render(snapshot, result, summary, this.inputIssues);
     const eventLink=this.querySelector('[data-event-efficiency-link]');
-    if(eventLink)eventLink.href=toolRoute('/tools/event-efficiency/',location.pathname)+eventToolSearch(this.draft);
+    if(eventLink)eventLink.href=chartSummary ? chartDestination('event',this.draft,{
+      trackId:this.draft.selectedSongId,difficulty:this.draft.selectedDifficulty,mode:'ordinary'
+    },location) : teamHref('event',{draft:this.draft});
     this.loadedChart=chart;this.loadedSnapshot=snapshot;
     this.performanceInput?.sync(chart);
     this.taskWorkbench?.refresh();
@@ -314,7 +315,7 @@ class ScoringResearchWorkbench extends HTMLElement {
     const json = this.querySelector("[data-scoring-snapshot-json]");
     if (json) json.textContent = JSON.stringify(snapshot, null, 2);
     const optimizeLink=this.querySelector('[data-score-optimize-link]');
-    if(optimizeLink)optimizeLink.href=toolRoute(`/tools/optimizer/${serializeTeamDraftSearch(this.draft)}`,window.location.pathname);
+    if(optimizeLink)optimizeLink.href=teamHref('auto',{draft:this.draft});
     const editLink = this.querySelector("[data-edit-scoring-draft]");
     let rankingLink = this.querySelector('[data-song-ranking-link]');
     if (!rankingLink) { rankingLink = document.createElement('a'); rankingLink.dataset.songRankingLink = ''; rankingLink.textContent = this.labels.song.rankingLink; this.querySelector('.calculator-links').append(rankingLink); }

@@ -69,7 +69,7 @@ test('tool payload and complete static code closure start from the HTML head',()
  assert.ok(head.includes('workspacePreloads'),'intent can preload the workspace closure');
  assert.ok(!head.includes('rel="modulepreload" href="/app/releases/abc/chunks/workspace.js"'),'popup remains lazy until intent');
 });
-for (const [route, tag] of [['song-ranking','song-ranking'],['event-efficiency','event-efficiency-tool'],['ap-grade','ap-grade-tool'],['deck-builder','team-draft-workbench'],['song-calculator','scoring-research-workbench']]) {
+for (const [route, tag] of [['song-ranking','song-ranking'],['event-efficiency','event-efficiency-tool'],['team','team-center'],['deck-builder','team-draft-workbench'],['song-calculator','scoring-research-workbench']]) {
   test(`${route} keeps its controls hidden while preparing the cached payload`, () => {
     const result = prepareHtml(`<html><head></head><body><main><${tag}><h2>Results</h2><script type="application/json">{"rows":[1,2]}</script></${tag}></main><script type="module" src="/app/releases/abc/scripts/tool.js"></script></body></html>`, {...args,route:`tools/${route}`});
     assert.equal(result.payloads.length,1);

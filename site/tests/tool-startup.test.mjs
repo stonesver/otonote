@@ -26,7 +26,7 @@ test('cold-rendered tools are hidden before attachment and revealed together aft
   }));
   const document = {
     head:{append:node=>styles.push(node)},
-    querySelectorAll:selector=>{assert.ok(selector.includes('ap-grade-tool'));return regions;},
+    querySelectorAll:selector=>{assert.ok(selector.includes('team-center'));return regions;},
     createElement:()=>({setAttribute(){},remove(){this.removed=true;}})
   };
   const reveal = stageClientTools(document, 'zh-CN');

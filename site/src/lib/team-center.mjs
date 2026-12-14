@@ -1,3 +1,4 @@
+import {planningUiText,translatePlanningSubtree} from './team-planning-translations.mjs';
 import {readToolJson} from '../runtime/tool-startup.mjs';
 import {createTeamDraft, parseTeamDraftSearch} from './team-draft.mjs';
 import {createPersonalGrowthStore, applyPersonalGrowth} from './personal-growth-store.mjs';
@@ -156,6 +157,7 @@ class TeamCenter extends HTMLElement {
     on(document,'click',event=>{
       if (this.rows.length && !this.worker && event.target.closest('a[href]')) this.saveReturn();
     });
+    translatePlanningSubtree(this.querySelector('.tc-settings'),data.locale);
     this.settings(true);
     this.resume();
   }
@@ -178,7 +180,8 @@ class TeamCenter extends HTMLElement {
       maxLevel:Number(this.q('level').value)
     };
   }
-  status(text) {this.q('status').textContent=text;}
+  ui(text) {return planningUiText(text,this.data.locale);}
+  status(text) {this.q('status').textContent=this.ui(text);}
   get returnKey() {return this.calculationScope.store.key+':ap-return:'+this.mode;}
   saveReturn() {
     const fields=['event','basis','level','sort','rank','query'];
@@ -356,12 +359,12 @@ class TeamCenter extends HTMLElement {
     for (const tab of this.querySelectorAll('[data-view]')) {
       tab.hidden=tab.dataset.view==='rows' && all.length===1;
       tab.setAttribute('aria-pressed',String(tab.dataset.view===this.view));
-      if (tab.dataset.view==='best') tab.textContent=this.selected || all.length===1?'单曲估分':'推荐方案';
+      if (tab.dataset.view==='best') tab.textContent=this.ui(this.selected || all.length===1?'单曲估分':'推荐方案');
     }
     this.q('detail').replaceChildren();
     this.q('list').hidden=!list;
     this.q('playlist').hidden=!list;
-    this.q('select').textContent=this.selecting?'取消选择':'选择谱面';
+    this.q('select').textContent=this.ui(this.selecting?'取消选择':'选择谱面');
     this.updateSelection();
     this.q('return').hidden=!this.fromList;
     if (!list) {
@@ -372,7 +375,7 @@ class TeamCenter extends HTMLElement {
     this.page=Math.min(this.page,pages-1);
     this.q('prev').disabled=!this.page;
     this.q('next').disabled=this.page===pages-1;
-    this.q('page').textContent=`${rows.length} 张 · ${this.page+1} / ${pages}`;
+    this.q('page').textContent=`${rows.length} ${this.data.locale==='en'?'charts':'张'} · ${this.page+1} / ${pages}`;
     const root=this.q('rows');
     root.replaceChildren();
     if (!rows.length) root.append(node('p','没有符合筛选的谱面。'));
@@ -400,17 +403,17 @@ class TeamCenter extends HTMLElement {
     this.q('add').hidden=!this.selecting;
     this.q('add').disabled=!this.checked.size;
     this.q('playlist').disabled=this.selecting?!this.checked.size:!this.filtered.length;
-    this.q('playlist').textContent=this.selecting?'保存所选歌单':'保存筛选歌单';
+    this.q('playlist').textContent=this.ui(this.selecting?'保存所选歌单':'保存筛选歌单');
   }
   heading(root,row) {
     root.classList.add('tc-chart');
     const info=node('span'), score=node('span');
-    info.append(node('strong',row.title),node('small',`${row.difficulty.toUpperCase()} ${row.level}${row.seconds==null?'':' · '+fmt(row.seconds)+' 秒'}`));
-    score.append(node('strong',fmt(row.estimatedScore)),node('small',this.scenario?'激奏得分':grade(row.scoreRank)+' 档'));
+    info.append(node('strong',row.title),node('small',`${row.difficulty.toUpperCase()} ${row.level}${row.seconds==null?'':' · '+fmt(row.seconds)+(this.data.locale==='en'?' s':' 秒')}`));
+    score.append(node('strong',fmt(row.estimatedScore)),node('small',this.scenario?this.ui('激奏得分'):grade(row.scoreRank)+(this.data.locale==='en'?'':' 档')));
     root.append(songArtwork(this.tracks.get(row.trackId),'tc-jacket'),info,score);
   }
   inspect(row) {
-    const popup=this.popup=createWorkbenchDialog(this,'歌曲与队伍',{className:'tc-popup',onClose:()=>{
+    const popup=this.popup=createWorkbenchDialog(this,this.ui('歌曲与队伍'),{className:'tc-popup',onClose:()=>{
       popup.dialog.remove();
       if (this.popup===popup) this.popup=null;
     }});
@@ -422,7 +425,7 @@ class TeamCenter extends HTMLElement {
     const heading=node('div');
     this.heading(heading,row);
     const summary=this.scenario?`名次奖励均值 ${fmt(row.rankingBonus)} 分`:row.nextRank==null?'已达最高档':`距 ${grade(row.nextRank)} 档差 ${fmt(row.nextRankGap)} 分`;
-    root.append(heading,node('p',this.q('basis').selectedOptions[0].textContent+' · '+summary));
+    root.append(heading,node('p',this.q('basis').selectedOptions[0].textContent+' · '+this.ui(summary)));
     if (analysis) {
       root.append(node('p',`综合力 ${fmt(row.power)} · ${row.orderCount} 种技能顺序`));
       if (this.scenario) {
@@ -470,7 +473,8 @@ class TeamCenter extends HTMLElement {
     actions.append(button('保存队伍',()=>{popup?.close();requestTeamSave(draft,row.title);}),
       button('加入歌单',()=>{popup?.close();this.calculationScope.addCharts([row]);}));
     root.append(actions);
-    if (popup) root.append(button('返回列表',()=>popup.close()));
+    if (popup) actions.append(button('返回列表',()=>popup.close()));
+    translatePlanningSubtree(actions,this.data.locale);
   }
 }
 

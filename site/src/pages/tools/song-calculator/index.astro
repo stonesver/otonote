@@ -1,4 +1,5 @@
 ---
+import {activeReleaseContext} from '../../../lib/release-context';
 import BaseLayout from "../../../layouts/BaseLayout.astro";
 import "../../../styles/tool-studio.css";
 import ScoringResearchWorkbench from "../../../components/ScoringResearchWorkbench.astro";
@@ -9,7 +10,15 @@ import "../../../styles/tools.css";
 import "../../../styles/score-calculator.css";
 ---
 
-<BaseLayout title="歌曲计算">
+<BaseLayout title={activeReleaseContext.locale==='en'?'Team Center':'配队中心'}>
+<script is:inline>
+  if (new URLSearchParams(location.search).get('view') === 'songs') {
+    const target = new URL(location.href);
+    target.pathname = target.pathname.replace(/\/song-calculator\/?$/, '/team/');
+    target.searchParams.delete('view');
+    location.replace(target);
+  }
+</script>
 <div class="tool-studio" data-tool-kind="song-calculator">
 
   <section class="catalog-section scoring-research-section">

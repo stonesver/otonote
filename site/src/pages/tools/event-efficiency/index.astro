@@ -50,7 +50,7 @@ const data=JSON.stringify({...sharedTeamPresentation(),eventRewardCards,eventVis
 const rankLabels=['D','C','B','A','S','SS'];
 const attributeFilters = catalog.cardTaxonomy.attributes.filter(a => a.code >= 1 && a.code <= 5).map(a => ({...a, visual: filterVisual('attribute', String(a.code))}));
 ---
-<BaseLayout title="活动收益计算">
+<BaseLayout title={activeReleaseContext.locale==='en'?'Team Center':'配队中心'}>
 <div class="content-shell"><TeamCenterNav screen="event" /></div>
 <div class="tool-studio" data-tool-kind="event-efficiency">
 

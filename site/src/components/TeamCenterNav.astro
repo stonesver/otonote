@@ -4,24 +4,25 @@ import {siteHref} from '../lib/site-context';
 import {activeReleaseContext} from '../lib/release-context';
 import '../styles/team-center.css';
 
+const say=(zh:string,en:string)=>activeReleaseContext.locale==='en'?en:zh;
 const {screen} = Astro.props;
 const link = (key:keyof typeof teamRoutes) => siteHref(teamRoutes[key],activeReleaseContext);
 ---
 <team-center-nav data-screen={screen}>
-  <nav class="tc-modes" aria-label="配队玩法">
-    <a href={link('event')} data-section="event">活动配队</a>
-    <a href={link('auto')} data-section="free">自由演出</a>
-    <a href={link('stage')} data-section="stage">激奏舞台</a>
+  <nav class="tc-modes" aria-label={say('配队玩法','Play type')}>
+    <a href={link('event')} data-section="event">{say('活动配队','Events')}</a>
+    <a href={link('auto')} data-section="free">{say('自由演出','Free play')}</a>
+    <a href={link('stage')} data-section="stage">{say('激奏舞台','Arena')}</a>
   </nav>
   {['auto','batch','single'].includes(screen) && <div data-free-nav hidden>
-    <nav class="tc-modes ui-sheet" aria-label="演出模式">
-      <a data-performance="ordinary">普通演出</a>
-      <a data-performance="gekisou">激奏演出</a>
+    <nav class="tc-modes ui-sheet" aria-label={say('演出模式','Performance')}>
+      <a data-performance="ordinary">{say('普通演出','Ordinary')}</a>
+      <a data-performance="gekisou">{say('激奏演出','Gekisou')}</a>
     </nav>
-    <nav class="tc-modes tc-methods" aria-label="配队方式">
-      <a data-method="auto">自动配队</a>
-      <a data-method="single">固定队伍</a>
-      <a data-method="compare">队伍比较</a>
+    <nav class="tc-modes tc-methods" aria-label={say('配队方式','Team selection')}>
+      <a data-method="auto">{say('自动配队','Auto')}</a>
+      <a data-method="single">{say('固定队伍','Fixed team')}</a>
+      <a data-method="compare">{say('队伍比较','Compare')}</a>
     </nav>
   </div>}
 </team-center-nav>

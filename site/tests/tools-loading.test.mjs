@@ -42,7 +42,7 @@ test('calculator data profiles exclude unrelated database archives',()=>{
  try {
   execFileSync(process.execPath,['tools/build_web_client.mjs',join(temp,'build')],{stdio:'pipe'});
   const manifest=JSON.parse(readFileSync(join(temp,'build/compiled/manifest.json')));
-  for(const pattern of ['tools/deck-builder','tools/song-calculator','tools/event-efficiency']){
+  for(const pattern of ['tools/deck-builder','tools/song-calculator','tools/event-efficiency','tools/team']){
    const route=manifest.routes.find(row=>row.pattern===pattern),profile=manifest.dataProfiles[route.dataProfile];
    const unused=[...profile.files,...profile.groups].filter(name=>/database-shards\/(?:items|growth|conditions|targets|summary|skill-level-resources|skills-index)/.test(name));
    assert.deepEqual(unused,[],`${pattern} should load card and skill data only`);

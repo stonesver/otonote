@@ -1,11 +1,12 @@
 ---
+import {activeReleaseContext} from '../../../lib/release-context';
 import BaseLayout from "../../../layouts/BaseLayout.astro";
 import "../../../styles/tool-studio.css";
 import TeamDraftWorkbench from "../../../components/TeamDraftWorkbench.astro";
 import TeamCenterNav from "../../../components/TeamCenterNav.astro";
 ---
 
-<BaseLayout title="卡组配队">
+<BaseLayout title={activeReleaseContext.locale==='en'?'Team Center':'配队中心'}>
 <div class="tool-studio" data-tool-kind="deck-builder">
 
   <section class="catalog-section tool-workbench-section">

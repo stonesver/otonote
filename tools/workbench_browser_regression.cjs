@@ -89,6 +89,26 @@ async function checkTeamCenter(browser,base) {
   page.on('pageerror',error=>errors.push(error.message));
   const url=new URL('/global/zh-CN/tools/team/?server=global-en',base);
   for (const kind of ['member','support']) url.searchParams.set(kind+'s',[1,2,3,4,5].map(id=>kind+'-card-'+id).join(','));
+  for(const route of ['ap-grade','song-calculator']){
+    const legacy=new URL(url);
+    legacy.pathname=legacy.pathname.replace('/team/','/'+route+'/');
+    legacy.hash='test-anchor';
+    if(route==='ap-grade'){
+      legacy.searchParams.set('eventMode','challenge');
+      legacy.searchParams.set('eventId','6');
+    }else legacy.searchParams.set('view','songs');
+    await page.goto(legacy.href);
+    await page.locator('team-center[data-panel="settings"]').waitFor();
+    const current=new URL(page.url());
+    assert.equal(current.pathname,url.pathname);
+    assert.equal(current.searchParams.get('server'),'global-en');
+    assert.equal(current.hash,legacy.hash);
+    assert.deepEqual(await page.locator('team-center').evaluate(host=>host.draft.slots.map(slot=>slot.memberCardId)),url.searchParams.get('members').split(','));
+    if(route==='ap-grade'){
+      assert.equal(await page.locator('[data-tc-event]').inputValue(),'6');
+      assert.ok(await page.locator('[data-section="event"][href]').count());
+    }
+  }
   await page.goto(url.href);
   const field=name=>page.locator('[data-tc-'+name+']');
   await page.locator('[data-tc-difficulty][value=hard]').check();
@@ -175,6 +195,14 @@ async function checkTeamCenter(browser,base) {
   const output=new URL(await first.getByRole('link',{name:'用此队选曲'}).getAttribute('href'),base);
   const saved=new URLSearchParams(new URLSearchParams(output.hash.slice(1)).get('team-draft'));
   for(const key of ['members','supports'])assert.deepEqual(saved.get(key).split(',').sort(),url.searchParams.get(key).split(','));
+  await first.getByRole('link',{name:'分数明细'}).click();
+  await page.locator('scoring-research-workbench.task-workbench').waitFor();
+  await page.locator('[data-event-efficiency-link]').click();
+  await page.locator('event-efficiency-tool.task-workbench').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('server'),'global-en');
+  assert.deepEqual(await page.locator('event-efficiency-tool').evaluate(h=>[
+    h.draft.selectedSongId,h.draft.selectedDifficulty,h.q('pool').value,h.q('yield-songs').value
+  ]),['music-100004','expert','selected','selected']);
   url.searchParams.set('scoreMode','gekisou');
   url.searchParams.set('gekisouScenario',JSON.stringify({ranks:[1,2,3],seed:1234,batches:1}));
   await page.close();

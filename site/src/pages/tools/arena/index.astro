@@ -1,4 +1,5 @@
 ---
+import {activeReleaseContext} from '../../../lib/release-context';
 import BaseLayout from '../../../layouts/BaseLayout.astro';
 import ArenaTeamWorkbench from '../../../components/ArenaTeamWorkbench.astro';
 import TeamCenterNav from '../../../components/TeamCenterNav.astro';
@@ -6,7 +7,7 @@ import '../../../styles/skill-activation.css';
 import '../../../styles/skill-replay-compact.css';
 import '../../../styles/arena-team.css';
 ---
-<BaseLayout title="舞台配队 · JUST / LUCK">
+<BaseLayout title={activeReleaseContext.locale==='en'?'Team Center':'配队中心'}>
   <div class="arena-studio">
     <div class="content-shell"><TeamCenterNav screen="stage" /></div>
     <ArenaTeamWorkbench />

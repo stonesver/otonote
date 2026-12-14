@@ -88,11 +88,13 @@ import {setupQuickOptions} from './tool-quick-options.mjs';
     commit() {
       this.productionPower?.changed();
       this.draft = createTeamDraft(this.draft);
-      const parameters=new URLSearchParams(serializeTeamDraftSearch(this.draft));
-      const current=new URLSearchParams(window.location.search);
-      for(const key of ['server','compare','scoreMode','songTask'])if(current.has(key))parameters.set(key,current.get(key));
-      const query = parameters.size?'?'+parameters.toString():'';
-      window.history.replaceState(null, "", `${window.location.pathname}${query}${window.location.hash}`);
+      const url=new URL(window.location.href);
+      const hash=new URLSearchParams(url.hash.slice(1));
+      hash.set('team-draft',serializeTeamDraftSearch(this.draft));
+      url.hash=hash.toString();
+      for(const key of ['members','supports','song','difficulty','tgwRank','modifiers'])url.searchParams.delete(key);
+      if(this.querySelector('[data-planning-kind]')?.value!=='selected')url.searchParams.delete('formation');
+      window.history.replaceState(window.history.state,'',url);
       this.render();
       notifyToolTeamChanged(this.teamWorkspaceContext);
     }

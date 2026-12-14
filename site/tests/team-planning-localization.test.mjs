@@ -15,6 +15,15 @@ test('all static text in the scenario form has an English translation',()=>{
     assert.notEqual(translateTeamPlanningText(text),text,`Missing translation: ${text}`);
   }
 });
+test('team center static settings and results have English labels',()=>{
+  const html=readFileSync(new URL('../src/pages/tools/team/index.astro',import.meta.url),'utf8');
+  for(const [,raw] of html.matchAll(/>([^<>{}]+)</g)){
+    const label=raw.trim();
+    if(/[\u4e00-\u9fff]/.test(label))assert.notEqual(translateTeamPlanningText(label),label,label);
+  }
+  assert.equal(translateTeamPlanningText('已停止 · 成功 25 / 97 张谱面 · 失败 0 张'),'Stopped · 25 / 97 scored · 0 failed');
+});
+
 test('build and dynamic scenario labels use the same English and preserve Chinese',()=>{
   const chinese='看看练好后怎么配';
   assert.equal(planningUiText(chinese,'zh-CN'),chinese);

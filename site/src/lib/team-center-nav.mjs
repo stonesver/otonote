@@ -18,11 +18,13 @@ class TeamCenterNav extends HTMLElement {
       const section=link.dataset.section;
       if (this.section===section) {
         link.setAttribute('aria-current','page');
-        link.removeAttribute('href');
+        if (this.screen==='batch' && section==='event') {
+          link.href=this.href('event');
+        } else link.removeAttribute('href');
       } else {
         const last=this.read(section);
         const screen=section==='free' && freeScreens.includes(last?.screen)?last.screen:destinations[section];
-        link.href=this.href(screen,last?.mode);
+        link.href=this.href(screen,last?.mode,last?.compare);
       }
     }
     if (this.section==='free') {
@@ -113,11 +115,14 @@ class TeamCenterNav extends HTMLElement {
       params.apBasis=host.basis;
       if (host.scenario) params.gekisouScenario=JSON.stringify(host.scenario);
     }
-    if (screen==='auto') params.songTask=host?.querySelector('[data-playlist-task] select')?.value;
+    if (screen==='auto') {
+      params.songTask=host?.querySelector('[data-playlist-task] select')?.value;
+      if (host?.querySelector('[data-planning-kind]')?.value==='selected') params.formation='selected';
+    }
     try {
       const team=host?.draft?serializeTeamDraftSearch(host.draft):null;
       sessionStorage.setItem(this.key+screen+':'+mode,JSON.stringify({params,team}));
-      sessionStorage.setItem(this.key+this.section,JSON.stringify({screen,mode}));
+      sessionStorage.setItem(this.key+this.section,JSON.stringify({screen,mode,compare:this.querySelector('[data-method="compare"]')?.hasAttribute('aria-current')}));
     } catch { /* navigation also works with browser storage disabled */ }
   }
 }

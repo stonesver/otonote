@@ -31,7 +31,7 @@ export function openTrialTasks(host){
   const change=()=>{
     abort?.abort();abort=null;results.replaceChildren();
     const t=task();
-    const band=host.data.bands?.find(b=>b.masterId===t.band);
+    const band=host.data.bands?.find(b=>b.id===t.band);
     info.textContent=[t.label,t.trialOnly?'仅试炼曲':'',t.difficulty?t.difficulty.toUpperCase()+' 及以上':'',
       t.levelFloor?'Lv.'+t.levelFloor+' 及以上':'',t.band?band?.name??'乐队 '+t.band:'',t.assistOff?'禁用辅助':''].filter(Boolean).join(' · ');
     const count=trialCharts(host.data,t,difficulty.value).length;

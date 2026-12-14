@@ -1,4 +1,5 @@
 ---
+import {activeReleaseContext} from '../../../lib/release-context';
 import BaseLayout from '../../../layouts/BaseLayout.astro';
 import TeamCenterNav from '../../../components/TeamCenterNav.astro';
 import ScoringUnavailable from '../../../components/ScoringUnavailable.astro';
@@ -32,7 +33,7 @@ const data=available?JSON.stringify({
 }).replaceAll('<','\\u003c'):'';
 const events=available?((formalRules.tables.Event??[]) as Array<{_id:number;_eventType:number}>).filter(e=>e._eventType===1):[];
 ---
-<BaseLayout title="配队中心">
+<BaseLayout title={activeReleaseContext.locale==='en'?'Team Center':'配队中心'}>
   <div class="tool-studio" data-tool-kind="team">
     <section class="catalog-section"><div class="content-shell">
       <TeamCenterNav screen="batch" />

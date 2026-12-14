@@ -9,19 +9,23 @@ test('tool directory and sidebar expose the same canonical tools without duplica
     .map(match=>match[1].startsWith('/')?match[1]:`/tools/${match[1]}/`)
     .filter(path=>path.startsWith('/tools/'));
   assert.deepEqual(links.sort(), NAVIGATION_GROUPS.find(group=>group.id==='tools').children.map(child=>child.href).sort());
-  assert.equal(new Set(links).size,8);
+  assert.equal(new Set(links).size,4);
   assert.ok(links.includes('/tools/gacha-history/'));
-  assert.ok(links.includes('/tools/arena/'));
+  assert.ok(links.includes('/tools/team/'));
 });
 
 test("V1 includes galleries and the immersive scene while legacy media archives stay closed", () => {
   assert.deepEqual(NAVIGATION_GROUPS.map(g => g.id), ["events", "catalog", "music", "immersive", "comics", "stamps", "decorations", "stories", "my-growth", "tools"]);
   const routes = navigationRoutes();
-  for (const path of ["/events/", "/characters/", "/cards/members/", "/cards/supports/", "/database/skills/", "/music/", "/tools/deck-builder/"]) assert.ok(routes.includes(path));
+  for (const path of ["/events/", "/characters/", "/cards/members/", "/cards/supports/", "/database/skills/", "/music/", "/tools/team/"]) assert.ok(routes.includes(path));
   assert.ok(!routes.includes("/stories/"));
   for (const kind of ["main", "extra", "viewpoint", "friendship", "events"]) assert.ok(routes.includes(`/stories/${kind}/`));
   assert.ok(routes.includes("/immersive/"));
-  assert.ok(routes.includes("/tools/event-efficiency/"));
+  for (const old of ["arena", "deck-builder", "event-efficiency", "ap-grade", "song-calculator"]) {
+    const path = '/tools/' + old + '/';
+    assert.ok(!routes.includes(path));
+    assert.equal(sidebarSelection(path).route, '/tools/team/');
+  }
   assert.ok(!routes.includes("/tools/optimizer/"));
   assert.ok(routes.every(path => !path.includes("high-score-rating") && !path.includes("game-modes")));
   assert.ok(routes.every(path => !/^\/(resources|anontokyo)\//.test(path)));
@@ -46,7 +50,7 @@ import {SIDEBAR_TOOLS, SIDEBAR_GROUPS, sidebarSelection, renderSidebarNavigation
 test('compact sidebar preserves every canonical destination and promotes the core tools', () => {
   const routes = new Set([...SIDEBAR_TOOLS, ...SIDEBAR_GROUPS.flatMap(group => [group, ...group.children])].map(item => item.href));
   assert.deepEqual([...routes].sort(), navigationRoutes().sort());
-  assert.deepEqual(SIDEBAR_TOOLS.map(item => item.href), ['/tools/deck-builder/', '/tools/song-calculator/', '/tools/event-efficiency/', '/tools/arena/', '/tools/song-ranking/']);
+  assert.deepEqual(SIDEBAR_TOOLS.map(item => item.href), ['/tools/team/', '/tools/song-ranking/']);
   for (const item of SIDEBAR_TOOLS) assert.equal(sidebarSelection(item.href).groupId, undefined);
   assert.deepEqual(sidebarSelection('/music/bgm/track-1/'), {route:'/music/bgm/', groupId:'library'});
   assert.equal(sidebarSelection('/stories/episodes/story-entry-main-101/').groupId, 'library');

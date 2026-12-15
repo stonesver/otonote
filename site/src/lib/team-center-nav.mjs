@@ -22,7 +22,7 @@ class TeamCenterNav extends HTMLElement {
     installSiteSelects(main,{signal});
     // A secondary tab can be activated far below the settings it changes.
     main.addEventListener('click',event=>{
-      if (modified(event) || !event.target.closest('[data-performance], [data-stage-target], .tc-modes [data-event-task]')) return;
+      if (modified(event) || !event.target.closest('[data-performance], .tc-play-header > .tc-modes > button')) return;
       const banner=main.querySelector('.tc-play-banner,.tc-banner');
       if (banner && banner.getBoundingClientRect().bottom < this.querySelector('.tc-primary-nav').getBoundingClientRect().bottom) {
         window.scrollTo({top:0,behavior:'instant'});

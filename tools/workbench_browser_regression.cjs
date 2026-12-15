@@ -103,8 +103,14 @@ async function checkEventSettings(page, width) {
   await phase.getByRole('button',{name:'普通＋后续挑战'}).click();
   assert.ok(await challenge.isVisible());
 
+  await clickPinnedEventTab(page,'[data-event-task=challenge]');
+  assert.ok(await page.locator('.task-event-rush-songs').isVisible());
+  await page.locator('[data-event-task=team]').click();
+}
+
+async function clickPinnedEventTab(page,selector) {
   const viewport=page.viewportSize();
-  await page.setViewportSize({width,height:540});
+  await page.setViewportSize({width:viewport.width,height:540});
   await page.evaluate(()=>window.scrollTo({top:300,behavior:'instant'}));
   const primary=await page.locator('.tc-primary-nav').boundingBox();
   const secondary=await page.locator('.tc-play-header .tc-modes').boundingBox();
@@ -112,11 +118,9 @@ async function checkEventSettings(page, width) {
   assert.equal(primary.y,await page.evaluate(()=>document.querySelector('.site-header').getBoundingClientRect().bottom));
   assert.ok(Math.abs(secondary.y-primary.y-primary.height)<1,'both navigation rows stay below the site header');
   // Locator.click scrolls the sticky row back to its original position before the click.
-  const tab=await page.locator('[data-event-task=challenge]').boundingBox();
+  const tab=await page.locator(selector).boundingBox();
   await page.mouse.click(tab.x+tab.width/2,tab.y+tab.height/2);
-  assert.ok(await page.locator('.task-event-rush-songs').isVisible());
   assert.equal(await page.evaluate(()=>scrollY),0);
-  await page.locator('[data-event-task=team]').click();
   await page.setViewportSize(viewport);
 }
 
@@ -391,7 +395,7 @@ async function checkTrial(browser,base) {
   for(const task of ['team','challenge']){
     await page.locator('[data-event-task="'+task+'"]').click();
     assert.equal(new URL(page.url()).searchParams.get('eventTask'),task);
-    await page.locator('.tc-trial-entry').click();
+    await clickPinnedEventTab(page,'.tc-trial-entry');
     await root.locator('.tt-pages [aria-pressed=true]').filter({hasText:'详细分析'}).waitFor();
     assert.equal(new URL(page.url()).searchParams.get('eventTask'),'trial');
   }

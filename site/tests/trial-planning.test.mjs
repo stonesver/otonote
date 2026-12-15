@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {activeTrial,stageTrialTarget,trialTasks,trialCharts,planTrials,summarizeTrials} from '../src/lib/trial-tasks.mjs';
+import {completedLevels,availableTasks,recordTasks,validateLevels} from '../src/lib/trial-progress.mjs';
+
+const types=[99,156,157,77,123,160,161,162];
+const tables={
+ Event:[{_id:8,_eventType:2}],
+ TryMission:types.flatMap((kind,i)=>Array.from({length:15},(_,level)=>({
+  _eventId:8,_id:i*15+level+1,_tryType:i+1,_level:level+1,_isEx:level>=10,_missionType:kind,
+  _notesJudgement:4,_achievementCount:[100,1000,2,1,200,350,250,100][i]
+ }))),
+ TryMusic:[{_eventId:8,_liveMusicId:2}],
+ LiveMusic:[1,2].map(id=>({_id:id,_gekisouMission1:3,_gekisouMission2:1,_gekisouMission3:2,
+   _startAt:id===2?'2099/01/01 12:00:00':''}))
+};
+const tasks=trialTasks(tables,8);
+const data={rules:{tables},tracks:[{id:'music-1',title:'a'},{id:'music-2',title:'b'}],
+ charts:[1,2].map(i=>({id:'chart-'+i,trackId:'music-'+i,difficulty:'expert',level:26,analysisDataUrl:'chart'}))};
+const levels=values=>completedLevels(tasks,{progresses:values.map((level,i)=>({tryType:i+1,level}))});
+test('unknown levels, normal and EX gates, one step per played category',()=>{
+ assert.equal(tasks.length,120);
+ assert.equal(availableTasks(tasks,levels([1])).length,0);
+ assert.deepEqual(availableTasks(tasks,levels([0,1,1,1,1,1,1,1])).map(t=>t.group),[1]);
+ assert.deepEqual(availableTasks(tasks,levels([10,10,9,10,10,10,10,10])).map(t=>t.group),[3]);
+ assert.throws(()=>validateLevels(tasks,levels([10,10,9,10,11,10,10,10])),/EX/);
+ const l=levels([15,12,12,12,15,14,13,13]),open=availableTasks(tasks,l);
+ assert.deepEqual(recordTasks(tasks,l,open.slice(0,2).map(t=>t.id)).map(t=>t.level),[15,13,13,12,15,14,13,13]);
+ assert.throws(()=>recordTasks(tasks,l,[open[0].id,open[0].id]));
+});
+test('availability distinguishes a featured trial song from the ordinary catalogue',()=>{
+ assert.deepEqual(trialCharts(data,tasks[0],'all','ordinary').map(c=>c.title),['a']);
+ assert.deepEqual(trialCharts(data,tasks[0],'all','trial').map(c=>c.title),['b']);
+ assert.equal(trialCharts(data,tasks[75],'all','ordinary').length,0);
+});
+test('stable and combined plans preserve each selected current task exactly once',()=>{
+ const open=availableTasks(tasks,levels([15,12,12,12,15,14,13,13]));
+ const normal=planTrials(data,open);
+ assert.equal(normal.groups.length,3);
+ const combined=planTrials(data,open,{strategy:'together'});
+ assert.equal(combined.groups.length,1);
+ assert.equal(combined.groups[0].mode,'gekisou');
+ assert.equal(combined.groups[0].charts.length,1);
+ assert.equal(planTrials(data,open,{allowed:['easy']}).blocked.length,6);
+});
+test('joint completion uses the same clear, after-skill peak and judgement cutoff',()=>{
+ const active=tasks.filter(t=>t.level===1&&[2,3,4,6,7,8].includes(t.group));
+ const sample=(life,fullCombo,just,bad)=>({performance:{life,fullCombo,judgementCounts:{1:bad,2:0,3:0,4:2,5:50}},
+   sections:[{missionType:3,just,rawJust:1},{missionType:3,just:160},{missionType:1,maxCombo:250,combo:1},{missionType:2,luckPoints:110}]});
+ const result=summarizeTrials(active,[sample(1000,true,350,0),sample(1000,false,350,0),sample(1000,true,200,1),sample(0,true,350,0)]);
+ assert.equal(result.joint,1);
+ assert.deepEqual(result.metrics.map(r=>r.met),[3,2,2,2,3,3]);
+ assert.throws(()=>summarizeTrials([tasks[60]],[sample(1000,true,350,0)]),/核实/);
+});
+
+test('stage targets require an active trial and a compatible current schedule',()=>{
+ const event={...tables.Event[0],_startAt:'2026/12/09 12:00:00',_endAt:'2026/12/18 14:59:59'};
+ const schedule={...tables,Event:[event,{...event,_id:9,_startAt:'2027/01/01 12:00:00'}]};
+ assert.equal(activeTrial(schedule,Date.parse('2026-12-09T03:00:00Z')),8);
+ assert.equal(activeTrial(schedule,Date.parse('2026-12-18T06:00:00Z')),undefined);
+ const stage={status:'current',stage:{missions:[3,3,3]}};
+ const just=tasks[75];
+ assert.equal(stageTrialTarget(just,stage),true);
+ assert.equal(stageTrialTarget({...just,band:2},stage),false);
+ assert.equal(stageTrialTarget(just,{...stage,status:'past'}),false);
+ assert.equal(stageTrialTarget(just,{...stage,stage:{missions:[3,1,2]}}),false);
+});
+test('unverified score is separated from playable section tasks',()=>{
+ const plan=planTrials(data,[tasks[60],tasks[75]],{strategy:'together'});
+ assert.deepEqual(plan.groups.map(g=>g.tasks.map(t=>t.kind)),[[123],[160]]);
+ assert.deepEqual(plan.groups.map(g=>g.mode),['gekisou','gekisou']);
+ const future=planTrials(data,[tasks[0]],{trackId:'music-2'});
+ assert.deepEqual(future.blocked,[tasks[0]]);
+});

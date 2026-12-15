@@ -94,7 +94,7 @@ class TeamCenterNav extends HTMLElement {
     if (screen==='event' && host?.draft) {
       params.eventId=host.q('event').value;
       params.eventMode=host.q('mode').value;
-      params.eventTask=host.dataset.task;
+      params.eventTask=host.hasAttribute('data-trial-active')?'trial':host.dataset.task;
       if(host.q('yield-songs').value==='selected' && host.q('pool').value==='selected') params.fromChart='1';
       params.boost=host.q('boost').value;
       params.cost=host.q('cost').value;

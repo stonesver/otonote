@@ -1,4 +1,5 @@
 import { heading } from './team-settings.mjs';
+import {bindStageTrials} from './trial-stage.mjs';
 import {singleSectionResults} from './arena-section-target.mjs';
 import { createPersonalGrowthStore } from './personal-growth-store.mjs';
 import { createTeamWorkspaceStore } from './team-workspace-store.mjs';
@@ -115,6 +116,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     });
     listen(this.q('target'),'input',()=>{
       this.targets[this.missionType]=this.q('target').value;
+      this.refreshTrialTarget?.();
       if(this.report)this.renderResults();
     });
     this.stageSeason = params.get('season'); this.stagePeriod = params.get('regulation') ?? '';
@@ -127,7 +129,7 @@ class ArenaTeamWorkbench extends HTMLElement {
       this.stageTouched = true; this.stageMode = button.dataset.stageSource; this.invalidate(); this.syncStage();
     });
     const restored=params.get('restoreStage')==='1' && this.restoreStageSetup();
-    this.loadStage(params.has('band')||Boolean(restored));
+    this.loadStage(params.has('band')||Boolean(restored)).then(()=>{if(this.isConnected)bindStageTrials(this,params);});
     listen(document, 'visibilitychange', () => { if (!document.hidden) this.syncStage(); });
     this.stageTimer = setInterval(() => { if (!document.hidden) this.syncStage(); }, 60000);
     listen(this.querySelector('[data-add-song]'), 'click', () => {
@@ -142,7 +144,7 @@ class ArenaTeamWorkbench extends HTMLElement {
       this.invalidate('已加入当前乐队全部可计算歌曲；新增歌曲使用 HARD，无 HARD 时使用最高可用难度。'); this.renderSongs();
     });
     listen(this.q('form').elements.cardScope, 'change', () => this.refreshProfile());
-    const refresh = () => { this.invalidate('养成已更新。'); this.refreshProfile(); };
+    const refresh = () => { this.invalidate('养成已更新。'); this.refreshProfile(); this.refreshTrialTarget?.(); };
     listen(window, 'personal-growth:changed', refresh);
     listen(window, 'storage', event => { if (event.key === this.store.key) refresh(); });
     listen(window, 'team-workspace:changed', () => this.refreshComparisonTeams());
@@ -161,6 +163,7 @@ class ArenaTeamWorkbench extends HTMLElement {
   get missionType() { return this.report ? (['expected_rank_envelope', 'reference_opponent_regret'].includes(this.report.method) ? 2 : 3)
     : this.stageMode === 'manual' ? Number(this.q('form').elements.missionType.value) : this.resolvedStage?.stage.missions.find(Boolean) ?? 3; }
   saveStageSetup() {
+    if(new URLSearchParams(location.search).has('trialTask'))return;
     const values={};
     for(const field of this.q('form').elements) {
       if(field.name)values[field.name]=field.type==='checkbox'?field.checked:field.value;
@@ -294,6 +297,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     const form = this.q('form').elements;
     this.q('target-label').textContent='单段 '+(this.missionType===2?'LUCK':'JUST')+' 目标';
     this.q('target').value=this.targets?.[this.missionType]??'';
+    this.refreshTrialTarget?.();
     const fixed = form.lockFormation.checked;
     if(form.comparisonTeam.options.length)form.comparisonTeam.options[0].textContent=fixed?'选择已保存队伍':'不加入对照';
     if(this.countMode && !this.worker)this.q('run').title='用舞台候选的模拟样本比较单段目标';
@@ -343,6 +347,7 @@ class ArenaTeamWorkbench extends HTMLElement {
       this.comparisonTeams = [];
       this.q('comparison-note').textContent = `无法读取保存队伍：${error.message}`;
     }
+    if(this.trialTeam)this.comparisonTeams.unshift(this.trialTeam);
     select.replaceChildren(new Option('不加入对照', ''), ...this.comparisonTeams.map(team => new Option(team.name, team.id)));
     const current = this.comparisonTeams.find(team => team.id === selected);
     select.value = current?.id ?? '';

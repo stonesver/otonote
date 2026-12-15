@@ -48,6 +48,20 @@ class ScoringContentTests(unittest.TestCase):
         self.assertEqual(result['tables']['TryMission'], [row])
         self.assertEqual(result['masterSha256']['MasterTryMission'], hashlib.sha256(path.read_bytes()).hexdigest())
 
+        reward = self.root / 'MasterTryLevelReward.json'
+        reward.write_text('{}')
+        result = bind_scoring_rules(self.root, 'new-release', self.base)
+        self.assertNotIn('TryLevelReward', result['tables'])
+        self.assertEqual(result['tables']['TryMission'], [row])
+        level = dict(_eventId=2, _level=1, _rewardIds=[530])
+        reward.write_text(json.dumps({'_allData': [dict(level, _extra='unused')]}))
+        music = self.root / 'MasterLiveMusic.json'
+        song = dict(self.base['tables']['LiveMusic'][0], _startAt='2026/12/10 12:00:00')
+        music.write_text(json.dumps({'_allData': [song]}))
+        result = bind_scoring_rules(self.root, 'new-release', self.base)
+        self.assertEqual(result['tables']['TryLevelReward'], [level])
+        self.assertEqual(result['tables']['LiveMusic'][0]['_startAt'], song['_startAt'])
+
     def test_reachable_band_item_levels_travel_with_current_scoring_inputs(self):
         rows = [{'_bandItemId':101, '_level':30, '_playerRank':1}]
         raw = json.dumps({'_allData':rows}).encode()

@@ -1,3 +1,7 @@
+.tc-trial-return:not([hidden]) {
+  display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
+  margin:8px 0; color:var(--theme-accent);
+}
 /* Activity and arena selectors share the same title, cover and mode tabs. */
 :is(.arena-studio, .task-studio .task-workbench.event-simple-view) .tc-play-header {
   padding:0; overflow:clip; margin:0 0 10px;

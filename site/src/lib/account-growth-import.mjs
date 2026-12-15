@@ -2,6 +2,7 @@ import {snapshotServer} from './account-servers.mjs';
 import {createInventoryManager} from './inventory-manager.mjs';
 import {validateBandItemLevel} from '../../../packages/scoring/scoring-rules/band-item-levels.mjs';
 
+import {trialFields} from './trial-progress.mjs';
 const groups=['memberCards','supportCards','bandItems','characterRanks','tgw'];
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 
@@ -91,6 +92,6 @@ export function convertGrowthSnapshot(snapshot,rules,vipRanks=[],expectedServerI
   const validated=createInventoryManager(rules).validate(inventory);
   modifiers.growth=structuredClone(validated.growth);
   const safeSnapshot={format:'ournotes-growth-snapshot',schemaVersion:1,source:{region:'global',edition:'global',serverId},
-    coverage:Object.fromEntries(groups.map(g=>[g,normalized[g]===null?'not_observed':'observed'])),growth:normalized};
+    coverage:Object.fromEntries(groups.map(g=>[g,normalized[g]===null?'not_observed':'observed'])),growth:normalized,...trialFields(snapshot)};
   return {inventory:validated,modifiers,summary,safeSnapshot};
 }

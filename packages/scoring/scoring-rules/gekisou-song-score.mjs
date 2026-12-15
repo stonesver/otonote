@@ -249,6 +249,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
       const seed = requireInteger(singleReplay.seed, 'replay seed', 0, 0xffffffff);
       const result = run(order, seed, includeTrace);
       return { score: result.score, noteScore: result.noteScore, rankingBonus: result.rankingBonus,
+        performance: result.performance, sections: result.sections,
         power: formation.total.total, scenario,
         ...(includeTrace ? { slots: formation.slots,
           skillPlayback: playback([{ kind: 'explicit', order, seed, ...result }]) } : {}) };

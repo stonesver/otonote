@@ -214,12 +214,27 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  q('[data-event-task="team"]').textContent='活动收益';
  q('[data-event-task="challenge"]').textContent='活动曲冲分';
  const missionAction=button('试炼任务','tc-trial-entry');
- missionAction.setAttribute('aria-haspopup','dialog');
+ let trialActive=false;
+ const closeTrial=()=>{
+   trialActive=false;
+   host.trialView?.close();
+   host.removeAttribute('data-trial-active');
+   missionAction.setAttribute('aria-pressed','false');
+   for(const b of tabs.querySelectorAll('[data-event-task]'))b.setAttribute('aria-pressed',String(b.dataset.eventTask===host.dataset.task));
+ };
+ on(tabs,'click',e=>{if(e.target.closest('[data-event-task]'))closeTrial();});
+ on(eventSelect,'change',closeTrial);
  on(missionAction,'click',async()=>{
+   trialActive=true;
    const {openTrialTasks}=await import('./trial-tasks-ui.mjs');
-   if(host.isConnected&&host.isTrial())openTrialTasks(host);
+   if(!trialActive||!host.isConnected||!host.isTrial())return;
+   host.dataset.trialActive='true';
+   for(const b of tabs.querySelectorAll('[data-event-task]'))b.setAttribute('aria-pressed','false');
+   missionAction.setAttribute('aria-pressed','true');
+   openTrialTasks(host);
  });
  tabs.prepend(missionAction);
+ if(new URLSearchParams(location.search).get('eventTask')==='trial'&&host.isTrial())queueMicrotask(()=>missionAction.click());
  quickAction.textContent='收益速算';
  quickAction.className='ui-btn-outline';
  planHeader.append(quickAction);
@@ -330,7 +345,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   updateSummaryStrip(isRush,ordinary);
 
   team.hidden=isQuick||isRush;quick.hidden=!isQuick;rush.hidden=!isRush;
-  q('[data-event-task="team"]').setAttribute('aria-pressed',String(!isRush));
+  q('[data-event-task="team"]').setAttribute('aria-pressed',String(!isRush&&!trialActive));
   quickAction.hidden=trial||isQuick||isRush;
   missionAction.hidden=!trial;
   field('[data-yield-budget]').hidden=!ordinary;
@@ -407,5 +422,5 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  for(const n of feedbacks)observer.observe(n,{attributes:true,attributeFilter:['data-state'],childList:true,subtree:true,characterData:true});
  for(const s of ['[data-yield-optimizer]','[data-challenge-optimizer]'])observer.observe(q(s),{attributes:true,attributeFilter:['aria-busy']});
  const dockSize=new ResizeObserver(([entry])=>host.style.setProperty('--event-dock-height',`${Math.ceil(entry.target.getBoundingClientRect().height)}px`));dockSize.observe(dock);
- refresh();return {refresh,destroy(){events.abort();observer.disconnect();dockSize.disconnect();}};
+ refresh();return {refresh,destroy(){host.trialView?.close();events.abort();observer.disconnect();dockSize.disconnect();}};
 }

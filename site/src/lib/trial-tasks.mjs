@@ -1,6 +1,18 @@
-const difficulties=['easy','normal','hard','expert'];
+import {eventTimestamp} from './event-time.mjs';
+export const difficulties=['easy','normal','hard','expert'];
 const names={99:'演出得分',123:'多人得分',156:'结束 LIFE',157:'判定限制',77:'FULL COMBO',158:'最大 COMBO',160:'单段 JUST',161:'单段激奏 COMBO',162:'单段 LUCK'};
 const sectionType={160:3,161:1,162:2};
+
+export function activeTrial(tables,now=Date.now()){
+  return tables.Event.find(event=>event._eventType===2&&
+    eventTimestamp(event._startAt,'global')<=now&&now<=eventTimestamp(event._endAt,'global')&&
+    tables.TryMission?.some(t=>t._eventId===event._id))?._id;
+}
+
+export function stageTrialTarget(task,stage){
+  return task.supported&&[2,3].includes(task.section)&&!task.band&&!task.trialOnly&&!task.levelFloor&&!task.difficulty&&
+    stage?.status==='current'&&stage.stage.missions.every(m=>m===task.section);
+}
 
 export function trialTasks(tables,eventId) {
   if(!tables.Event.some(e=>e._id===eventId&&e._eventType===2))return [];
@@ -15,12 +27,13 @@ export function trialTasks(tables,eventId) {
     return {id:t._id,eventId,group:t._tryType,level:t._level,ex:t._isEx,kind,supported,
       label:supported?condition:'该任务条件尚未核实',target:t._achievementCount,
       section:sectionType[kind]??null,trialOnly:t._isTryMusicOnly,band:t._bandId,
-      difficulty,levelFloor:t._musicLevel,assistOff:t._isAssistDisallowed};
+      judgement:t._notesJudgement,difficulty,levelFloor:t._musicLevel,assistOff:t._isAssistDisallowed};
   }).sort((a,b)=>a.group-b.group||a.level-b.level);
 }
 
-export function trialCharts(data,task,chosen='all') {
-  if(!task?.supported)return [];
+export function trialCharts(data,task,chosen='all',mode=null,now=Date.now()) {
+  if(!task?.supported||mode&&(task.trialOnly&&mode!=='trial'||(task.section||task.kind===123)&&mode!=='gekisou'))return [];
+  if(mode==='gekisou'&&task.kind===99)return [];
   const tables=data.rules.tables;
   const trial=new Set((tables.TryMusic??[]).filter(row=>row._eventId===task.eventId).map(row=>'music-'+row._liveMusicId));
   const tracks=new Map(data.tracks.map(track=>[track.id,track]));
@@ -30,7 +43,9 @@ export function trialCharts(data,task,chosen='all') {
     if(!track || !song || !chart.analysisDataUrl || (chosen!=='all' && chart.difficulty!==chosen))return [];
     if(task.difficulty && difficulties.indexOf(chart.difficulty)<difficulties.indexOf(task.difficulty))return [];
     if(task.levelFloor && !(chart.level>=task.levelFloor))return [];
-    if(task.trialOnly && !trial.has(chart.trackId))return [];
+    if((mode==='trial'||task.trialOnly)&&!trial.has(chart.trackId))return [];
+    if(mode!=='trial'&&!task.trialOnly&&eventTimestamp(song._startAt,'global')>now)return [];
+    if(task.kind===158&&chart.fullComboCount!=null&&chart.fullComboCount<task.target)return [];
     if(task.band && !track.bandIds?.includes('band-'+task.band))return [];
     const sections=[1,2,3].filter(i=>song['_gekisouMission'+i]===task.section);
     if(task.section&&!sections.length)return [];
@@ -47,4 +62,88 @@ export function mostNotes(timeline,sections) {
     if(!best||notes>best.notes)best={index,notes};
   }
   return best;
+}
+
+// One bit per current category. A plan never advances two levels of a category.
+export function planTrials(data,tasks,{mode='auto',strategy='stable',allowed=difficulties,trackId='',cap=Infinity}={}){
+  const modes=mode==='auto'?['ordinary','trial','gekisou']:[mode];
+  const options=[];
+  let available=0;
+  for(const live of modes){
+    const pool=new Map();
+    tasks.forEach((task,i)=>{
+      for(const chart of trialCharts(data,task,'all',live)){
+        if(!allowed.includes(chart.difficulty)||trackId&&trackId!==chart.trackId||chart.level>cap)continue;
+        const entry=pool.get(chart.id)??{...chart,mask:0,segments:{}};
+        entry.mask|=1<<i;
+        entry.segments[task.id]=chart.sections;
+        pool.set(chart.id,entry);
+      }
+    });
+    for(let mask=1;mask<1<<tasks.length;mask++){
+      const selected=tasks.filter((_,i)=>mask&(1<<i));
+      if(live==='trial'&&mode==='auto'&&!selected.some(t=>t.trialOnly))continue;
+      if(live==='gekisou'&&mode==='auto'&&!selected.some(t=>t.section||t.kind===123))continue;
+      const charts=[...pool.values()].filter(c=>(c.mask&mask)===mask)
+        .sort((a,b)=>a.level-b.level||a.id.localeCompare(b.id));
+      if(!charts.length)continue;
+      // Keep an unverified score condition from disabling simulation of other tasks.
+      if(selected.length>1&&selected.some(t=>t.kind===123))continue;
+      const count=selected.filter(t=>t.section).length;
+      const mixed=count>0&&selected.some(t=>t.group<=4);
+      const cost=strategy==='easy'?1+charts[0].level/10:strategy==='stable'?
+        1+Number(mixed)*2+Number(count>2)*2:1;
+      available|=mask;
+      options.push({mask,mode:live,tasks:selected,charts,cost});
+    }
+  }
+  const plans=new Map([[0,{cost:0,groups:[]}]]);
+  for(let mask=1;mask<=available;mask++){
+    for(const item of options){
+      if((item.mask&mask)!==item.mask)continue;
+      const rest=plans.get(mask^item.mask);
+      if(rest&&(!plans.has(mask)||plans.get(mask).cost>item.cost+rest.cost))
+        plans.set(mask,{cost:item.cost+rest.cost,groups:[item,...rest.groups]});
+    }
+  }
+  const groups=plans.get(available)?.groups??[];
+  return {groups:groups.sort((a,b)=>a.tasks[0].group-b.tasks[0].group),
+    blocked:tasks.filter((_,i)=>!(available&(1<<i)))};
+}
+
+export function taskValue(task,sample){
+  const p=sample.performance;
+  switch(task.kind){
+    case 99:return sample.expectedScore??null;
+    case 156:return p.life;
+    case 157:return Object.entries(p.judgementCounts).reduce((sum,[key,value])=>sum+(+key<=task.judgement?value:0),0);
+    case 77:return Number(p.fullCombo);
+    case 158:return p.maxCombo;
+    case 160:case 161:case 162:{
+      const sections=sample.sections.filter(s=>s.missionType===task.section);
+      const field={160:'just',161:'maxCombo',162:'luckPoints'}[task.kind];
+      return sections.length?Math.max(...sections.map(s=>s[field])):null;
+    }
+    default:return null;
+  }
+}
+
+export function summarizeTrials(tasks,samples){
+  const values=tasks.map(()=>[]);
+  let joint=0,passed=0;
+  for(const sample of samples){
+    let all=true;
+    tasks.forEach((task,i)=>{
+      const value=taskValue(task,sample);
+      if(!Number.isFinite(value))throw Error('当前演出不能核实该任务条件。');
+      const met=sample.performance.life>0&&(task.kind===157?value<=task.target:value>=task.target);
+      values[i].push({value,met});
+      passed+=Number(met);
+      all&&=met;
+    });
+    joint+=Number(all);
+  }
+  const metrics=values.map((rows,i)=>({id:tasks[i].id,met:rows.filter(r=>r.met).length,
+    best:(tasks[i].kind===157?Math.min:Math.max)(...rows.map(r=>r.value))}));
+  return {count:samples.length,joint,passed,metrics};
 }

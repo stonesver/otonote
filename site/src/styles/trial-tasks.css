@@ -1,0 +1,105 @@
+event-efficiency-tool[data-trial-active] {
+  & > :is(.task-workbench-shell,.event-action-dock,.task-current-team,.task-context-bar,.event-setup-rail){display:none!important}
+}
+.task-studio .task-workbench :is(.tt-workspace,.tt-dialog){
+  --edge:var(--theme-border-soft);
+  font-size:14px;
+  & h2,& h3,& p{margin:0}
+  & h2,& h3{font-size:16px}
+  & p,& small{font-size:12px;line-height:1.55;color:var(--theme-muted)}
+  & button,& a{min-width:0;cursor:pointer;font:inherit;line-height:1.4}
+  & button:disabled{cursor:default;opacity:.55}
+  & :is(.tt-link,.tt-title){padding:4px 2px;min-height:34px;background:none;border:0;color:var(--theme-accent);font-size:13px;font-weight:600}
+  & .tt-title{color:var(--theme-text);font-size:16px}
+  & .tt-panel{background:var(--theme-surface);border:1px solid var(--edge);border-radius:12px;padding:16px 20px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
+  & .tt-progress{gap:5px;padding-block:8px}
+  & :is(.tt-line,.tt-buttons,.tt-bar,.tt-dock,.tt-track){display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+  & .tt-text{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+  & .tt-line .tt-text:last-child{text-align:right;flex:none;color:var(--theme-accent)}
+  & .tt-line .tt-text:last-child b{font-size:18px}
+  & .tt-meter{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px;min-width:0}
+  & progress{width:100%;min-width:0;height:5px;border:0;border-radius:5px;background:var(--theme-surface-deep)}
+  & progress::-webkit-progress-bar{background:var(--theme-surface-deep);border-radius:5px}
+  & progress::-webkit-progress-value{background:var(--marker,var(--theme-accent));border-radius:5px}
+  & [data-group="1"],& [data-group="5"]{--marker:var(--theme-chart-5)}
+  & [data-group="3"],& [data-group="7"]{--marker:var(--theme-chart-2)}
+  & [data-group="4"]{--marker:var(--theme-chart-4)}
+  & [data-group="8"]{--marker:var(--theme-chart-3)}
+  & .tt-target{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+  & .tt-target>.tt-line:first-child .tt-tabs{width:min(380px,75%)}
+  & .tt-tabs,& .tt-pages{display:flex;gap:4px;min-width:0;padding:3px;border-radius:9px;background:var(--theme-surface-deep)}
+  & .tt-tabs button,& .tt-pages button{flex:1;padding:6px 4px;min-height:34px;color:var(--theme-muted);font-weight:600;background:none;border:1px solid transparent;border-radius:7px;font-size:13px}
+  & .tt-tabs button[aria-pressed=true]{color:var(--theme-accent);background:var(--theme-surface);border-color:var(--edge)}
+  & .tt-pages{background:none;border-radius:0;border-block:1px solid var(--edge);padding:0}
+  & .tt-pages button{border-radius:0;min-height:40px}
+  & .tt-pages button[aria-pressed=true]{color:var(--theme-accent);border-bottom:2px solid}
+  & .tt-groups{overflow:auto}
+  & .tt-groups button{min-width:86px}
+  & .tt-cards,& .tt-grid,& .tt-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  & .tt-cards{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  & .tt-task,& .tt-picker{position:relative;background:var(--theme-surface);color:var(--theme-text);border:1px solid var(--edge);border-radius:9px;display:grid;width:100%;align-content:start;gap:6px;padding:11px;text-align:left}
+  & .tt-task[aria-pressed=true],& .tt-picker[aria-pressed=true]{background:var(--theme-action-soft);border-color:var(--theme-accent)}
+  & .tt-task .tt-line{padding-right:22px}
+  & .tt-task[aria-pressed=true]{background-color:var(--theme-action-soft)!important;border-color:var(--theme-accent)!important}
+  & .tt-pages button{border:0!important;box-shadow:none;background:none!important}
+  & .tt-pages button[aria-pressed=true]{box-shadow:inset 0 -2px currentColor}
+  & .tt-task b:before{content:"";display:inline-block;background:var(--marker,var(--theme-accent));width:7px;height:7px;border-radius:50%;margin-right:6px}
+  & .tt-task strong{color:var(--theme-accent);font-size:12px}
+  & .tt-task:after{content:"";position:absolute;right:9px;top:11px;width:16px;height:16px;border:1px solid var(--theme-border);border-radius:5px}
+  & .tt-task[aria-pressed=true]:after{background:var(--theme-accent);border-color:var(--theme-accent)}
+  & .tt-task[aria-pressed=true]:before{content:"";position:absolute;right:12px;top:15px;width:9px;height:5px;border:solid var(--theme-surface);border-width:0 0 1.5px 1.5px;transform:rotate(-45deg);z-index:1}
+  & label{display:grid;gap:5px;font-size:13px;font-weight:600;min-width:0}
+  & label select{width:100%;min-width:0;height:38px;font-weight:400;font-size:14px}
+  & .tt-split{border-top:1px solid var(--edge);padding-top:12px;gap:0}
+  & .tt-column{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-content:start;padding-right:18px}
+  & .tt-column+.tt-column{padding-left:18px;padding-right:0;border-left:1px solid var(--edge)}
+  & .tt-column>.tt-line:first-child .tt-tabs{flex-basis:60%}
+  & .tt-column>.tt-line+.tt-line,& .tt-track+.tt-line{border-top:1px solid var(--edge);padding-top:8px}
+  & .tt-picker{display:flex;align-items:center;gap:10px;min-height:44px}
+  & .tt-picker[hidden]{display:none}
+  & .tt-track .tt-text,& .tt-picker .tt-text{flex:1}
+  & .tt-track img,& .tt-picker img{width:44px;height:44px;object-fit:cover;border-radius:7px}
+  & .tt-covers{display:flex;padding-left:8px}
+  & .tt-covers img{width:34px;height:34px;margin-left:-8px;border:1px solid var(--theme-surface)}
+  & .tt-team{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+  & .tt-slot{display:grid;gap:5px;text-align:center;min-width:0}
+  & .tt-slot small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  & .tt-slot :is(.tw-card-view,.tw-card-art,img){display:block;width:100%;height:auto;min-width:0;border-radius:7px}
+  & .tt-slot img{aspect-ratio:1;object-fit:cover;object-position:center 23%}
+  & .tt-slot .tw-card-view:last-child img{aspect-ratio:1.5}
+  & .tt-slot :is(.tw-card-body,.tw-card-meta,.tw-card-growth,.tw-card-mission){display:none}
+  & .tt-list{display:grid;gap:6px}
+  & .tt-dock{pointer-events:auto;position:fixed;bottom:calc(10px + env(safe-area-inset-bottom));left:50%;transform:translate3d(-50%,0,0);width:min(1080px,calc(100% - 20px));z-index:10;padding:10px 15px;border-radius:12px}
+  & .tt-dock button,& .tt-bar button{min-height:40px;flex-shrink:0}
+  & .tt-dock small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  & .tt-bar{position:sticky;bottom:0;padding-block:8px;background:var(--theme-surface)}
+  & .task-dialog-body{display:grid;gap:10px}
+  & summary{font-size:13px;cursor:pointer;color:var(--theme-accent);padding-block:8px}
+}
+.task-studio .tt-workspace{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:10px;padding-bottom:calc(90px + env(safe-area-inset-bottom))}
+@media(max-width:760px){
+  .task-studio .task-workbench.tt-show-report .tc-play-banner{padding-block:5px;min-height:38px}
+  .task-studio .task-workbench.tt-show-report .tc-play-banner h2{font-size:13px}
+  .task-studio .task-workbench.tt-show-report .tc-switch{display:none}
+  .task-studio .task-workbench :is(.tt-workspace,.tt-dialog){
+    & .tt-panel{padding:12px;gap:9px}
+    & .tt-progress{padding-block:6px;gap:3px}
+    & .tt-target>.tt-line:first-child h2{display:none}
+    & .tt-target>.tt-line:first-child .tt-tabs{width:100%}
+    & .tt-title{font-size:13px}
+    & .tt-progress button.tt-link,& .tt-tabs button{font-size:12px;padding-inline:2px}
+    & .tt-line,& .tt-buttons{gap:4px}
+    & .tt-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+    & .tt-task{padding:8px;font-size:12px;min-height:64px}
+    & .tt-task .tt-line{padding-right:17px}
+    & .tt-task strong{font-size:11px}
+    & .tt-task:after{right:5px;top:8px;width:14px;height:14px}
+    & .tt-task[aria-pressed=true]:before{right:8px;top:11px;width:8px}
+    & .tt-split{grid-template-columns:minmax(0,1fr)}
+    & .tt-column{padding:0;gap:8px}
+    & .tt-column+.tt-column{border-left:none;border-top:1px solid var(--edge);margin-top:12px;padding:12px 0 0}
+    & .tt-dock{padding:8px 44px 8px 11px}
+    & .tt-dock button{font-size:14px}
+    & .tt-dock .tt-text{font-size:13px}
+  }
+}

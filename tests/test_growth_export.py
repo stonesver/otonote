@@ -62,6 +62,19 @@ class GrowthExportTests(unittest.TestCase):
         for secret in ['PRIVATE', '987654321', '7654321', 'gainedRewardRank']:
             self.assertNotIn(secret, serialized)
 
+    def test_trial_events_are_optional_and_allowlisted(self):
+        event = (integer(1, 8) + message(2, integer(1, 6) + integer(2, 12) + message(5, b'PRIVATE'))
+                 + message(2, integer(1, 7)) + message(3, integer(1, 1) + integer(2, 7700000))
+                 + message(4, b'PRIVATE'))
+        snapshot = extract_growth(message(1, message(63, event)))
+        self.assertEqual(snapshot['trialEvents'], [{'eventId': 8,
+            'progresses': [{'tryType': 6, 'level': 12}, {'tryType': 7, 'level': 0}],
+            'musicScores': [{'tryMusicId': 1, 'highScore': 7700000}]}])
+        self.assertNotIn('PRIVATE', json.dumps(snapshot))
+        self.assertNotIn('trialEvents', extract_growth(account_response()))
+        with self.assertRaises(ExportError):
+            extract_growth(message(1, message(63, event) * 2))
+
     def test_unobserved_groups_are_unknown_not_empty(self):
         result = extract_growth(message(1, b''))
         self.assertTrue(all(v is None for v in result['growth'].values()))

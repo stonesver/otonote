@@ -96,9 +96,23 @@ def bind_scoring_rules(master: Path, release: str, baseline=None):
             tables['TryMission'] = [{key: row[key] for key in fields} for row in missions
                                     if all(key in row for key in fields)]
             hashes['MasterTryMission'] = hashlib.sha256(raw).hexdigest()
+    reward_path = master / 'MasterTryLevelReward.json'
+    if 'TryMission' in tables and reward_path.is_file():
+        raw = reward_path.read_bytes()
+        try:
+            rewards = json.loads(raw)['_allData']
+        except (ValueError, KeyError, TypeError):
+            rewards = None
+        fields = ('_eventId', '_level', '_rewardIds')
+        if isinstance(rewards, list):
+            tables['TryLevelReward'] = [{key: row[key] for key in fields} for row in rewards
+                                        if isinstance(row, dict) and all(key in row for key in fields)]
+            hashes['MasterTryLevelReward'] = hashlib.sha256(raw).hexdigest()
     # The event threshold calculator needs the current song rank group too.
     music = {r['_id']: r for r in json.loads((master/'MasterLiveMusic.json').read_text())['_allData']}
     for song in tables['LiveMusic']:
+        if 'TryMission' in tables:
+            song['_startAt'] = music[song['_id']].get('_startAt', '')
         if '_liveScoreRankGroup' in music[song['_id']]:
             song['_liveScoreRankGroup'] = music[song['_id']]['_liveScoreRankGroup']
     rules = deepcopy(base)

@@ -44,12 +44,15 @@ function justSeed(rules,input,durationMs){
   };
 }
 
-function focusFor(rules,input,tasks,excluded,just){
+function focusFor(rules,input,tasks,excluded,just,row){
   const power=createFormationCalculator(rules);
   const resolve=createFormalSkillResolver(rules,{dynamic:true});
   const byId=rows=>new Map(rows.map(row=>[row._id,row._gekisouMissionType]));
   const members=byId(rules.tables.GekisouSkill),supports=byId(rules.tables.GekisouSupportSkill);
   const focus=tasks.map(t=>t.section).filter(Boolean);
+  const score=tasks.some(t=>t.kind===123);
+  const song=score&&rules.tables.LiveMusic.find(m=>'music-'+m._id===row.trackId);
+  const missions=song?[1,2,3].map(i=>song['_gekisouMission'+i]):[];
   const cache=new Map();
   const life=tasks.some(t=>t.kind===156);
   const maxRecovery=life?rules.tables.SupportSkillEffect.reduce((max,e)=>e._skillEffectType===3001?Math.max(e._effectValue,max):max,0):0;
@@ -77,7 +80,8 @@ function focusFor(rules,input,tasks,excluded,just){
     const convert=tasks.filter(task=>effects.some(e=>helpsTrialJudgement(task,e))).length;
     const value=Number(life&&heal)+convert
       +skills.filter(m=>focus.includes(m)).length;
-    const stats={value,heal,boost,recovery,guard};
+    const coverage=missions.reduce((sum,m)=>sum+skills.filter(s=>s===m).length,0);
+    const stats={value,heal,boost,recovery,guard,coverage};
     cache.set(edge.key,stats);
     return stats;
   };
@@ -100,12 +104,13 @@ async function candidates(rules,request,row,eventAdapters){
   const models=await compilePairingModels(rules,input,{eventAdapters});
   const excluded=new Map();
   const just=row.justDurationMs?justSeed(rules,input,row.justDurationMs):null;
-  const focus=focusFor(rules,input,tasks,excluded,just);
+  const focus=focusFor(rules,input,tasks,excluded,just,row);
   const life=tasks.some(t=>t.kind===156);
   const requireHeal=allHeal&&life;
   const seeds=[];
   const priority=1+5*models.reduce((bound,m)=>m.edges.reduce((max,e)=>Math.max(max,e.weight),bound),0);
   const goals=['value','power'];
+  if(tasks.some(t=>t.kind===123))goals.push('coverage');
   if(just)goals.push('boost');
   if(life)goals.push('recovery');
   if(life&&!requireHeal)goals.push('guard');
@@ -145,7 +150,7 @@ async function candidates(rules,request,row,eventAdapters){
 
 export async function evaluateTrialChart(rules,request,row,chart){
   const {mode,tasks,profile='steady'}=request;
-  const scoreReference=tasks.length===1&&tasks[0].kind===123;
+  const estimateScore=tasks.some(t=>t.kind===123);
   const eventAdapters=mode==='trial'?[createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:tasks[0].eventId}).challengeAdapter(rules)]:[];
   const {teams,excluded}=await candidates(rules,request,row,eventAdapters);
   const players=Array.from({length:5},(_,i)=>{
@@ -154,12 +159,12 @@ export async function evaluateTrialChart(rules,request,row,chart){
     if(mode==='gekisou'){
       const rank=request.sectionRank??3;
       const calc=createGekisouSongCalculator(rules,chart,{performance,scenario:{ranks:[rank,rank,rank]}});
-      if(scoreReference){
+      if(estimateScore){
         const free=createPerformanceSongCalculator(rules,chart,{performance});
         return team=>{
           const sample=calc.replaySample(team,{seed:gekisouOrderSeed(i)});
           const ordinary=free.calculate(team);
-          return {contribution:sample.score,freeScore:ordinary.expectedScore,cleared:sample.performance.life>0};
+          return {...sample,freeScore:ordinary.expectedScore};
         };
       }
       return team=>calc.replaySample(team,{seed:gekisouOrderSeed(i)});
@@ -172,14 +177,13 @@ export async function evaluateTrialChart(rules,request,row,chart){
   for(const team of teams){
     try{
       const samples=players.map(play=>play(team));
-      if(scoreReference){
-        const cleared=samples.filter(s=>s.cleared);
-        const average=key=>cleared.length?Math.round(cleared.reduce((sum,s)=>sum+s[key],0)/cleared.length):null;
-        results.push({team,count:samples.length,reference:{cleared:cleared.length,free:average('freeScore'),
-          contribution:average('contribution'),rank:request.sectionRank??3}});
-        continue;
-      }
       const summary=summarizeTrials(tasks,samples);
+      if(estimateScore){
+        const cleared=samples.filter(s=>s.performance.life>0);
+        const average=key=>cleared.length?Math.round(cleared.reduce((sum,s)=>sum+s[key],0)/cleared.length):null;
+        summary.reference={cleared:cleared.length,free:average('freeScore'),
+          contribution:average('score'),rank:request.sectionRank??3};
+      }
       results.push({team,...summary});
     }catch(error){
       if(!(error instanceof UnsupportedSkillMechanismError))throw error;
@@ -191,7 +195,11 @@ export async function evaluateTrialChart(rules,request,row,chart){
   return {row,results:results.sort(compareTrial),omitted,excluded};
 }
 export function compareTrial(a,b){
-  if(a.reference)return b.reference.cleared-a.reference.cleared||b.reference.free-a.reference.free||
-    b.reference.contribution-a.reference.contribution;
-  return b.joint-a.joint||b.passed-a.passed||a.shortfall-b.shortfall||b.margin-a.margin;
+  const hits=b.joint-a.joint||b.passed-a.passed;
+  if(hits)return hits;
+  if(a.reference){
+    const score=b.reference.cleared-a.reference.cleared||b.reference.contribution-a.reference.contribution;
+    if(score)return score;
+  }
+  return a.shortfall-b.shortfall||b.margin-a.margin;
 }

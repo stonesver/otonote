@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeArenaSkillPreferences, createArenaSkillPolicy, matchArenaSkills, arenaPreferredCandidate } from '../src/lib/arena-skill-policy.mjs';
-import { generateJustCandidates, searchArenaTeams } from '../src/lib/arena-team-search.mjs';
+import { generateSectionCandidates, searchArenaTeams } from '../src/lib/arena-team-search.mjs';
 import { resolveSearchInput } from '../src/lib/scoring-rules/formation-input.mjs';
 import { fixture } from './fixtures/gekisou-skill-fixture.mjs';
 
@@ -25,7 +25,7 @@ test('reference search works without an inventory, retains maximum growth and re
   }
   const profile = { account: { characterRanks: { 1: 3 }, tgwCardRank: 2 } };
   const before = structuredClone(profile);
-  const candidates = await generateJustCandidates(rules, profile, stage, songsOf(chart), { cardScope: 'reference' });
+  const candidates = await generateSectionCandidates(rules, profile, stage, songsOf(chart), { cardScope: 'reference' });
   assert.equal(candidates[0].draft.modifiers.tgwCardRank, 2);
   assert.deepEqual(candidates[0].draft.modifiers.characterRanks, { 1: 3 });
   assert.deepEqual(profile, before);
@@ -51,11 +51,11 @@ test('skill constraints and preference seeds reach lower-power eligible cards an
   assert.ok(constrained.candidates.every(c => c.skillCounts.member.count === 1 && c.skillCounts.support.window === 1));
   assert.ok(constrained.candidates.every(c => c.skillCounts.support.conversion === 1));
   assert.ok(constrained.preferredCandidateId);
-  const excluded = await generateJustCandidates(rules, null, stage, songsOf(chart), { cardScope: 'reference',
+  const excluded = await generateSectionCandidates(rules, null, stage, songsOf(chart), { cardScope: 'reference',
     skillPreferences: { preference: 'count', limits: { member: { count: { max: 0 } } } } });
   assert.ok(excluded.length); assert.ok(excluded.every(c => c.skillCounts.member.count === 0));
   assert.equal(arenaPreferredCandidate(excluded, 'count'), null);
-  const preferred = await generateJustCandidates(rules, null, stage, songsOf(chart), { cardScope: 'reference', skillPreferences: { preference: 'count' } });
+  const preferred = await generateSectionCandidates(rules, null, stage, songsOf(chart), { cardScope: 'reference', skillPreferences: { preference: 'count' } });
   assert.ok(preferred.some(c => c.skillCounts.member.count === 1));
   await assert.rejects(searchArenaTeams({ rules, stage, songs: songsOf(chart), cardScope: 'reference',
     skillPreferences: { limits: { member: { count: { min: 2 } } } } }), /无法组成符合技能数量限制/);

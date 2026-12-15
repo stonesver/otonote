@@ -9,9 +9,12 @@ export function activeTrial(tables,now=Date.now()){
     tables.TryMission?.some(t=>t._eventId===event._id))?._id;
 }
 
+export const isGekisouGoal=task=>Boolean(task.section)||task.kind===123;
+
 export function stageTrialTarget(task,stage){
-  return task.supported&&[2,3].includes(task.section)&&!task.band&&!task.trialOnly&&!task.levelFloor&&!task.difficulty&&
-    stage?.status==='current'&&stage.stage.missions.every(m=>m===task.section);
+  if(!task.supported||!isGekisouGoal(task)||task.band||task.trialOnly||task.levelFloor||task.difficulty||stage?.status!=='current')return false;
+  const missions=stage.stage.missions;
+  return [1,2,3].includes(missions[0])&&missions.every(m=>m===(task.section??missions[0]));
 }
 
 export function trialTasks(tables,eventId) {
@@ -89,8 +92,6 @@ export function planTrials(data,tasks,{mode='auto',strategy='stable',allowed=dif
       const charts=[...pool.values()].filter(c=>(c.mask&mask)===mask)
         .sort((a,b)=>a.level-b.level||a.id.localeCompare(b.id));
       if(!charts.length)continue;
-      // Keep an unverified score condition from disabling simulation of other tasks.
-      if(selected.length>1&&selected.some(t=>t.kind===123))continue;
       const count=selected.filter(t=>t.section).length;
       const mixed=count>0&&selected.some(t=>t.group<=4);
       const cost=strategy==='easy'?1+charts[0].level/10:strategy==='stable'?
@@ -151,6 +152,7 @@ export function taskValue(task,sample){
   const p=sample.performance;
   switch(task.kind){
     case 99:return sample.expectedScore??null;
+    case 123:return sample.score??null;
     case 156:return p.life;
     case 157:return Object.entries(p.judgementCounts).reduce((sum,[key,value])=>sum+(+key<=task.judgement?value:0),0);
     case 77:return Number(p.fullCombo);
@@ -185,8 +187,9 @@ export function summarizeTrials(tasks,samples){
   }
   const metrics=values.map((rows,i)=>({id:tasks[i].id,met:rows.filter(r=>r.met).length,
     best:(tasks[i].kind===157?Math.min:Math.max)(...rows.map(r=>r.value))}));
-  const life=tasks.some(t=>t.kind===156);
+  const life=tasks.some(t=>t.kind===156),score=tasks.some(t=>t.kind===123);
   const rounds=samples.map((s,i)=>({cleared:s.performance.life>0,
+    ...(score?{score:s.score}:{}),
     ...(life?{life:s.performance.life,lowestLife:s.performance.lowestLife}:{}),
     missed:tasks.filter((_,j)=>!values[j][i].met).map(t=>t.id)}));
   return {count:samples.length,joint,passed,shortfall,margin,metrics,rounds};

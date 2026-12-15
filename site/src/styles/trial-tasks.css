@@ -49,7 +49,7 @@ event-efficiency-tool[data-trial-active] {
   & .tt-pages button{border:0!important;box-shadow:none;background:none!important}
   & .tt-pages button[aria-pressed=true]{box-shadow:inset 0 -2px currentColor}
   & .tt-task b:before{content:"";display:inline-block;background:var(--marker,var(--theme-accent));width:7px;height:7px;border-radius:50%;margin-right:6px}
-  & .tt-task strong{color:var(--theme-accent);font-size:12px}
+  & .tt-task strong{white-space:nowrap;color:var(--theme-accent);font-size:12px}
   & .tt-task:after{content:"";position:absolute;right:9px;top:11px;width:16px;height:16px;border:1px solid var(--theme-border);border-radius:5px}
   & .tt-task[aria-pressed=true]:after{background:var(--theme-accent);border-color:var(--theme-accent)}
   & .tt-task[aria-pressed=true]:before{content:"";position:absolute;right:12px;top:15px;width:9px;height:5px;border:solid var(--theme-surface);border-width:0 0 1.5px 1.5px;transform:rotate(-45deg);z-index:1}

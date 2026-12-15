@@ -12,33 +12,34 @@ import { arenaSavedCandidate } from './arena-luck-candidates.mjs';
 import { createArenaLuckSearch } from './arena-luck-search.mjs';
 import { normalizeArenaSkillPreferences, createArenaSkillPolicy, matchArenaSkills, arenaPreferredCandidate } from './arena-skill-policy.mjs';
 
-/** Power seeds under different JUST requirements preserve count, conversion,
+/** Power seeds under different section requirements preserve count, conversion,
  * window and score cards. They generate candidates; power never ranks the
  * final results. This bounded search has no global optimality certificate. */
-export async function generateJustCandidates(rules, profile, context, songs, { onProgress, yieldControl = async () => {}, cardScope = 'owned', skillPreferences } = {}) {
-  const settings = normalizeArenaSkillPreferences(skillPreferences);
+export async function generateSectionCandidates(rules, profile, context, songs, { onProgress, yieldControl = async () => {}, cardScope = 'owned', mission = 3, skillPreferences } = {}) {
+  const label = mission === 1 ? 'COMBO' : 'JUST';
+  const settings = normalizeArenaSkillPreferences(mission === 1 ? {preference:'count'} : skillPreferences);
   if (!['owned', 'reference'].includes(cardScope)) throw Error('未知的卡库范围');
   const base = createTeamDraft({ selectedSongId: songs[0].trackId, selectedDifficulty: songs[0].difficulty,
     modifiers: { ...structuredClone(profile?.account ?? {}), growth: structuredClone(profile?.inventory?.growth ?? {}) } });
   const input = resolveSearchInput(rules, base, { scope: cardScope, inventory: profile?.inventory,
     constraints: { bandId: context.bandId } });
-  const policy = createArenaSkillPolicy(rules, input, settings);
+  const policy = createArenaSkillPolicy(rules, input, settings, mission);
   const power = createFormationCalculator(rules), t = rules.tables;
-  const justMembers = new Set(t.GekisouSkill.filter(s => s._gekisouMissionType === 3).map(s => s._id));
-  const justSupports = new Set(t.GekisouSupportSkill.filter(s => s._gekisouMissionType === 3).map(s => s._id));
-  const members = input.inventory.memberCardIds.filter(id => justMembers.has(power.card(id, 'member')._gekisouSkillID));
+  const missionMembers = new Set(t.GekisouSkill.filter(s => s._gekisouMissionType === mission).map(s => s._id));
+  const missionSupports = new Set(t.GekisouSupportSkill.filter(s => s._gekisouMissionType === mission).map(s => s._id));
+  const members = input.inventory.memberCardIds.filter(id => missionMembers.has(power.card(id, 'member')._gekisouSkillID));
   const supports = input.inventory.supportCardIds.filter(id => {
     const card = power.card(id, 'support');
-    return [card._gekisouSupportSkillId01, card._gekisouSupportSkillId02].some(id => justSupports.has(id));
+    return [card._gekisouSupportSkillId01, card._gekisouSupportSkillId02].some(id => missionSupports.has(id));
   });
   const withEffect = type => supports.filter(id => {
     const card = power.card(id, 'support'), skills = [card._gekisouSupportSkillId01, card._gekisouSupportSkillId02];
     return t.GekisouSupportSkillEffect.some(e => skills.includes(e._gekisouSupportSkillID) && e._skillEffectType === type);
   });
   const tasks = [ { name: '综合力起点', members: [], supports: [] },
-    ...(settings.preference === 'none' ? [] : [{ name: '技能偏好起点', members: [], supports: [], preferred: true }]),
-    ...members.map(id => ({ name: 'JUST 成员组合', members: [id], supports: [] })),
-    ...supports.map(id => ({ name: 'JUST 留影组合', members: [], supports: [id] })),
+    ...(settings.preference === 'none' ? [] : [{ name: mission===1?'COMBO 计数起点':'技能偏好起点', members: [], supports: [], preferred: true }]),
+    ...members.map(id => ({ name: label+' 成员组合', members: [id], supports: [] })),
+    ...supports.map(id => ({ name: label+' 留影组合', members: [], supports: [id] })),
     ...withEffect(13005).flatMap(a => withEffect(4004).filter(b => b !== a).map(b => ({ name: '转换与扩窗组合', members: [], supports: [a, b] }))) ];
   const focusedCharacters = new Set(members.map(id => power.card(id, 'member')._characterID));
   const focused = new Set(input.inventory.memberCardIds.filter(id => members.includes(id) || !focusedCharacters.has(power.card(id, 'member')._characterID)));
@@ -70,11 +71,11 @@ export async function generateJustCandidates(rules, profile, context, songs, { o
         const skillCounts = policy?.counts(match.edges);
         const preferenceCount = task.preferred ? skillCounts.member[settings.preference] + skillCounts.support[settings.preference] : 0;
         if (!best || preferenceCount > best.preferenceCount || preferenceCount === best.preferenceCount && value > best.value) best = { draft, value, skillCounts, preferenceCount };
-        // Keep every eligible leader for both unrestricted and JUST-focused
+        // Keep every eligible leader for both unrestricted and mission-focused
         // starting lineups; choosing a captain is not a power-only decision.
         if (!task.members.length && !task.supports.length) {
           const id = stableSnapshotHash(draft.slots);
-          if (!candidates.has(id)) candidates.set(id, { id, name: task.preferred ? '技能偏好 · 队长比较' : focus ? '计数侧重 · 队长比较' : '综合力起点 · 队长比较', draft, skillCounts });
+          if (!candidates.has(id)) candidates.set(id, { id, name: task.preferred ? label+' 技能侧重 · 队长比较' : focus ? '计数侧重 · 队长比较' : '综合力起点 · 队长比较', draft, skillCounts });
         }
       }
       if (best) {
@@ -102,7 +103,7 @@ export async function evaluateArenaCandidates({ rules, context, songs, performan
         const samples = []; let power;
         for (const calculator of calculators) {
           const result = calculator.calculateRankingSamples({ ...candidate.draft, selectedSongId: song.trackId, selectedDifficulty: song.difficulty });
-          if (result.randomSampling) throw Error('本版 JUST 比较暂不支持带随机效果的候选');
+          if (result.randomSampling) throw Error('当前舞台比较暂不支持带随机效果的候选');
           power = result.power;
           samples.push(...result.rankingSamples.map(sample => arenaRankingSample(rules, sample, sample.sections.map(section => section.missionType), context.participantCount)));
           await yieldControl();
@@ -132,7 +133,7 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
     if (!song.chart || song.chart.sourceReleaseId !== rules.sourceReleaseId || song.chart.trackId !== song.trackId || song.chart.difficulty !== song.difficulty) throw Error('谱面与内容版本不一致，请重新加载');
     const music = rules.tables.LiveMusic.find(m => `music-${m._id}` === song.trackId);
     const current = music?._gekisouMission1;
-    if (![2, 3].includes(current) || [1, 2, 3].some(i => music?.[`_gekisouMission${i}`] !== current) || (mission && mission !== current)) throw Error('所选场次含 COMBO 或混段，请选择三段 JUST 或三段 LUCK 场次');
+    if (![1, 2, 3].includes(current) || [1, 2, 3].some(i => music?.[`_gekisouMission${i}`] !== current) || (mission && mission !== current)) throw Error('不支持混段，请选择三段相同的 COMBO、JUST 或 LUCK 场次');
     mission = current;
   }
   let fixedCandidate;
@@ -149,8 +150,8 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
     onLuckSession?.(session);
     try { return await session.run(); } finally { if (!onLuckSession) session.close(); }
   }
-  const settings = normalizeArenaSkillPreferences(fixedTeam ? undefined : skillPreferences);
-  const candidates = fixedTeam ? [fixedCandidate] : await generateJustCandidates(rules, profile, context, songs, { onProgress, yieldControl, cardScope, skillPreferences: settings });
+  const settings = normalizeArenaSkillPreferences(fixedTeam || mission !== 3 ? undefined : skillPreferences);
+  const candidates = fixedTeam ? [fixedCandidate] : await generateSectionCandidates(rules, profile, context, songs, { onProgress, yieldControl, cardScope, mission, skillPreferences: settings });
   if (!candidates.length) throw Error('当前卡库无法组成符合技能数量限制的队伍，请调整限制或切换卡库范围。');
   const { evaluated, omitted } = await evaluateCandidates({ rules, context, songs, performance, candidates }, { onProgress, yieldControl });
   if (!evaluated.length) throw Error('候选队伍的技能暂不能完整计算，未生成推荐。');

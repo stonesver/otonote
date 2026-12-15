@@ -32,7 +32,7 @@ self.onmessage=async({data})=>{
           const peaks=sections.map(t=>({...mostNotes(timeline,row.segments[t.id]),group:t.group}));
           const opportunity=peaks.length?Math.min(...peaks.map((peak,i)=>peak.notes/sections[i].target)):0;
           const entry={...row,peaks,judgements:timeline.events.length,
-            opportunity:scoreTask?row.level:fewerNotes?-timeline.events.length:opportunity};
+            opportunity:peaks.length?opportunity:scoreTask?row.level:fewerNotes?-timeline.events.length:0};
           const just=peaks.find(peak=>peak.group===6);
           if(just){
             const range=timeline.gekisouRanges[just.index-1];

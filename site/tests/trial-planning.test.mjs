@@ -63,20 +63,25 @@ test('stage targets require an active trial and a compatible current schedule',(
  assert.equal(activeTrial(schedule,Date.parse('2026-12-18T06:00:00Z')),undefined);
  const stage={status:'current',stage:{missions:[3,3,3]}};
  const just=tasks[75];
+ const combo={status:'current',stage:{missions:[1,1,1]}};
+ assert.equal(stageTrialTarget(tasks[90],combo),true);
+ assert.equal(stageTrialTarget(tasks[60],combo),true);
+ assert.equal(stageTrialTarget(just,combo),false);
+ assert.equal(stageTrialTarget(tasks[60],{...combo,status:'past'}),false);
  assert.equal(stageTrialTarget(just,stage),true);
  assert.equal(stageTrialTarget({...just,band:2},stage),false);
  assert.equal(stageTrialTarget(just,{...stage,status:'past'}),false);
  assert.equal(stageTrialTarget(just,{...stage,stage:{missions:[3,1,2]}}),false);
 });
-test('unverified score is separated from playable section tasks',()=>{
+test('estimated score shares a compatible multiplayer run with a section goal',()=>{
  const plan=planTrials(data,[tasks[60],tasks[75]],{strategy:'together'});
- assert.deepEqual(plan.groups.map(g=>g.tasks.map(t=>t.kind)),[[123],[160]]);
- assert.deepEqual(plan.groups.map(g=>g.mode),['gekisou','gekisou']);
+ assert.deepEqual(plan.groups.map(g=>g.tasks.map(t=>t.kind)),[[123,160]]);
+ assert.deepEqual(plan.groups.map(g=>g.mode),['gekisou']);
  const future=planTrials(data,[tasks[0]],{trackId:'music-2'});
  assert.deepEqual(future.blocked,[tasks[0]]);
 });
 
-test('trial score previews compare two scoring modes without claiming task success',async()=>{
+test('rank affects individual multiplayer estimates and never changes the free-live reference',async()=>{
  const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
  const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
  const {rules,chart,draft}=fixture();
@@ -87,7 +92,13 @@ test('trial score previews compare two scoring modes without claiming task succe
  assert.equal(a.reference.cleared,5);
  assert.equal(a.reference.free,b.reference.free);
  assert.ok(a.reference.free>0&&a.reference.contribution>b.reference.contribution);
- assert.ok(!('joint' in a)&&!('metrics' in a));
+ const threshold=Math.floor((a.reference.contribution+b.reference.contribution)/2);
+ const mixed={...request,tasks:[{...tasks[60],target:threshold},{...tasks[105],target:0}]};
+ const high=(await evaluateTrialChart(rules,{...mixed,sectionRank:1},chart,chart)).results[0];
+ const low=(await evaluateTrialChart(rules,{...mixed,sectionRank:5},chart,chart)).results[0];
+ assert.ok(high.joint>low.joint);
+ assert.equal(high.joint,high.rounds.filter(r=>r.cleared&&r.score>=threshold).length);
+ assert.equal(high.metrics[1].met,5);
 });
 test('saving a new inventory can retain same-account trial data without changing its timestamp',async()=>{
  const {retainTrialRecords,trialSummary}=await import('../src/lib/trial-progress.mjs');
@@ -295,4 +306,12 @@ test('a converted MISS leaves the guard for the next damaging judgement',async()
  const protectedRun=play();
  assert.equal(protectedRun.performance.life,950);
  assert.deepEqual(visible(protectedRun).map(e=>e.traced.timeMs),[performance.judgements[6].timeMs]);
+});
+
+test('personal score breaks ties without using free-play score or offsetting failed joint runs',async()=>{
+ const {compareTrial}=await import('../src/lib/trial-search.mjs');
+ const report=(joint,contribution,free)=>({joint,passed:2,reference:{cleared:5,contribution,free},shortfall:0,margin:0});
+ assert.ok(compareTrial(report(1,150,0),report(1,149,9000))<0);
+ assert.equal(compareTrial(report(1,150,0),report(1,150,9000)),0);
+ assert.ok(compareTrial(report(2,100,0),report(1,150,9000))<0);
 });

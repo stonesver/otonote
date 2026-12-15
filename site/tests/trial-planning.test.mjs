@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {activeTrial,stageTrialTarget,trialTasks,trialCharts,planTrials,summarizeTrials} from '../src/lib/trial-tasks.mjs';
-import {completedLevels,availableTasks,recordTasks,validateLevels} from '../src/lib/trial-progress.mjs';
+import {activeTrial,stageTrialTarget,trialTasks,trialCharts,planTrials,splitTrialGroup,summarizeTrials} from '../src/lib/trial-tasks.mjs';
+import {pendingTrialSelection,trialSongProgress,completedLevels,availableTasks,recordTasks,validateLevels} from '../src/lib/trial-progress.mjs';
 
 const types=[99,156,157,77,123,160,161,162];
 const tables={
@@ -97,4 +97,72 @@ test('saving a new inventory can retain same-account trial data without changing
  assert.deepEqual(retainTrialRecords(incoming,local),{...local,inventory:incoming.inventory});
  assert.deepEqual(incoming.trialEvents,[]);
  assert.throws(()=>retainTrialRecords(incoming,null),/重新导入/);
+});
+
+test('split on observed joint clears without pooling distinct rounds, teams or failed runs',()=>{
+ const active=tasks.filter(t=>t.level===1&&[2,3,6,7,8].includes(t.group));
+ const [a,b,c,d,e]=active.map(t=>t.id);
+ const round=(...passed)=>({cleared:true,missed:[a,b,c,d,e].filter(id=>!passed.includes(id))});
+ const first={rounds:[round(a,b),round(a,b),round(c,d),{cleared:false,missed:[]}]};
+ const second={rounds:[round(a,c),round(c,d),round(c,d),round(c,d)]};
+ const parts=splitTrialGroup(active,[{results:[first,second]}]);
+ assert.deepEqual(parts.map(p=>[p.tasks.map(t=>t.id),p.count]),[[[c,d],3],[[a,b],2],[[e],0]]);
+ const plan=planTrials(data,active,{strategy:'together',partitions:parts.map(p=>p.tasks.map(t=>t.id))});
+ assert.deepEqual(plan.groups.map(g=>g.tasks.map(t=>t.id)),[[a,b],[c,d],[e]]);
+ assert.equal(plan.groups[0].mode,'ordinary');
+ assert.deepEqual(splitTrialGroup(active,[{results:[{rounds:[round(a,b,c,d,e)]}]}]),[]);
+});
+
+test('sync removes only finished targets and never picks the following level in their place',()=>{
+ const before=availableTasks(tasks,levels([15,12,12,12,15,14,13,13]));
+ const after=availableTasks(tasks,levels([15,13,12,12,15,14,13,13]));
+ const opts={how:'multiple',ids:before.map(t=>t.id)};
+ assert.deepEqual(pendingTrialSelection(opts,after).ids,opts.ids.slice(1));
+ assert.equal(pendingTrialSelection({how:'single',ids:[opts.ids[0]]},after).how,'smart');
+ assert.equal(pendingTrialSelection({how:'multiple',ids:[]},after).how,'multiple');
+});
+
+test('a complete same-event song record is required before computing the next score gap',()=>{
+ const rules={TryMusic:[1,2,3,4].map(_id=>({_id,_eventId:_id===4?9:8,_liveMusicId:100+_id})),
+   TryMusicTotalScoreReward:[{_eventId:9,_totalScore:125},{_eventId:8,_totalScore:200},{_eventId:8,_totalScore:100}]};
+ const musicScores=[{tryMusicId:1,highScore:100},{tryMusicId:2,highScore:0},{tryMusicId:4,highScore:300}];
+ const incomplete=trialSongProgress(rules,8,{musicScores});
+ assert.equal(incomplete.complete,false);
+ assert.equal(incomplete.next,undefined);
+ assert.equal(incomplete.songs[2].score,null);
+ musicScores.push({tryMusicId:3,highScore:0});
+ const complete=trialSongProgress(rules,8,{musicScores});
+ assert.equal(complete.complete,true);
+ assert.equal(complete.total,100);
+ assert.equal(complete.next,200);
+});
+
+test('converters have to move a targeted judgement past the actual cutoff',async()=>{
+ const {helpsTrialJudgement}=await import('../src/lib/trial-search.mjs');
+ const rescue={type:12006,active:true,value:3,targets:[1,2]};
+ const great={type:12006,active:true,value:5,targets:[4]};
+ assert.equal(helpsTrialJudgement({kind:77},rescue),true);
+ assert.equal(helpsTrialJudgement({kind:158},great),false);
+ assert.equal(helpsTrialJudgement({kind:157,judgement:4},rescue),false);
+ assert.equal(helpsTrialJudgement({kind:157,judgement:3},great),false);
+ assert.equal(helpsTrialJudgement({kind:157,judgement:4},great),true);
+ assert.equal(helpsTrialJudgement({kind:157,judgement:4},{...great,active:false}),false);
+});
+test('overflow on a completed goal cannot hide a larger shortfall on another goal',async()=>{
+ const {compareTrial}=await import('../src/lib/trial-search.mjs');
+ const active=[tasks[15],tasks[75]];
+ const report=(life,just)=>summarizeTrials(active,[{performance:{life},sections:[{missionType:3,just}]}]);
+ assert.ok(compareTrial(report(1000,349),report(3000,200))<0);
+});
+
+test('manual timing inputs change judgement outcomes for the same fixed team and chart',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ const {rules,chart,draft}=fixture();
+ const task={...tasks[30],target:0,judgement:4};
+ const request={tasks:[task],mode:'ordinary',draft,scope:'fixed'};
+ const exact=await evaluateTrialChart(rules,{...request,custom:{timingSpreadMs:0,missRate:0}},chart,chart);
+ const loose=await evaluateTrialChart(rules,{...request,custom:{timingSpreadMs:150,missRate:0.1}},chart,chart);
+ assert.equal(exact.results[0].joint,5);
+ assert.ok(loose.results[0].joint<5);
 });

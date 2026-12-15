@@ -35,7 +35,11 @@ event-efficiency-tool[data-trial-active] {
   & .tt-pages button{border-radius:0;min-height:40px}
   & .tt-pages button[aria-pressed=true]{color:var(--theme-accent);border-bottom:2px solid}
   & .tt-groups{overflow:auto}
-  & .tt-groups button{min-width:86px}
+  & .tt-groups button{min-width:56px}
+  & .tt-groups button:has(small){padding-inline:2px}
+  & label input[type=range]{accent-color:var(--theme-accent);padding:0}
+  & .tt-groups button[aria-pressed=true] small{color:inherit}
+  & .tt-groups .tt-text{gap:1px}
   & .tt-cards,& .tt-grid,& .tt-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
   & .tt-cards{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
   & .tt-task,& .tt-picker{position:relative;background:var(--theme-surface);color:var(--theme-text);border:1px solid var(--edge);border-radius:9px;display:grid;width:100%;align-content:start;gap:6px;padding:11px;text-align:left}

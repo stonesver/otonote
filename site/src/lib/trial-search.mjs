@@ -11,6 +11,14 @@ import {createEventEfficiency} from './scoring-rules/event-efficiency.mjs';
 import {fixedTeamDraft} from './fixed-team-score.mjs';
 import {summarizeTrials} from './trial-tasks.mjs';
 
+// FC and max combo break below GOOD. A judgement cap counts the named
+// grade and every lower grade, so only crossing its cutoff reduces misses.
+export function helpsTrialJudgement(task,effect){
+  const cutoff=task.kind===157?task.judgement:[77,158].includes(task.kind)?2:null;
+  return cutoff!=null&&effect.active&&effect.type===12006&&effect.value>cutoff&&
+    effect.targets.some(grade=>grade<=cutoff);
+}
+
 function focusFor(rules,input,tasks){
   const power=createFormationCalculator(rules);
   const resolve=createFormalSkillResolver(rules,{dynamic:true});
@@ -25,8 +33,8 @@ function focusFor(rules,input,tasks){
     const slot={memberCardId:edge.member,supportCardId:edge.support};
     const effects=resolve({slots:[slot],modifiers:input.draft.modifiers})[0].supportEffects;
     const heal=effects.some(e=>e.type===3001&&e.active);
-    const convert=effects.some(e=>e.type===12006&&e.active);
-    const value=Number(tasks.some(t=>t.kind===156)&&heal)+Number(tasks.some(t=>[77,157,158].includes(t.kind))&&convert)
+    const convert=tasks.filter(task=>effects.some(e=>helpsTrialJudgement(task,e))).length;
+    const value=Number(tasks.some(t=>t.kind===156)&&heal)+convert
       +skills.filter(m=>focus.includes(m)).length;
     const stats={value,heal};
     cache.set(edge.key,stats);
@@ -87,7 +95,7 @@ export async function evaluateTrialChart(rules,request,row,chart){
   const eventAdapters=mode==='trial'?[createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:tasks[0].eventId}).challengeAdapter(rules)]:[];
   const teams=await candidates(rules,request,row,eventAdapters);
   const players=Array.from({length:5},(_,i)=>{
-    const performance=createPerformanceScenario(rules,chart,{profile},i);
+    const performance=createPerformanceScenario(rules,chart,{profile,...request.custom},i);
     performance.skillOrder=performance.skillOrder.map(j=>(j+i)%5);
     if(mode==='gekisou'){
       const rank=request.sectionRank??3;
@@ -118,11 +126,7 @@ export async function evaluateTrialChart(rules,request,row,chart){
         continue;
       }
       const summary=summarizeTrials(tasks,samples);
-      const margin=summary.metrics.reduce((total,m,i)=>{
-        const task=tasks[i];
-        return total+(task.kind===157?task.target-m.best:m.best-task.target)/Math.max(1,task.target);
-      },0);
-      results.push({team,...summary,margin});
+      results.push({team,...summary});
     }catch(error){
       if(!(error instanceof UnsupportedSkillMechanismError))throw error;
       omitted++;
@@ -134,5 +138,5 @@ export async function evaluateTrialChart(rules,request,row,chart){
 export function compareTrial(a,b){
   if(a.reference)return b.reference.cleared-a.reference.cleared||b.reference.free-a.reference.free||
     b.reference.contribution-a.reference.contribution;
-  return b.joint-a.joint||b.passed-a.passed||b.margin-a.margin;
+  return b.joint-a.joint||b.passed-a.passed||a.shortfall-b.shortfall||b.margin-a.margin;
 }

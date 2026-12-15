@@ -65,8 +65,9 @@ export function mostNotes(timeline,sections) {
 }
 
 // One bit per current category. A plan never advances two levels of a category.
-export function planTrials(data,tasks,{mode='auto',strategy='stable',allowed=difficulties,trackId='',cap=Infinity}={}){
+export function planTrials(data,tasks,{mode='auto',strategy='stable',allowed=difficulties,trackId='',cap=Infinity,partitions=[]}={}){
   const modes=mode==='auto'?['ordinary','trial','gekisou']:[mode];
+  const partition=new Map(partitions.flatMap((ids,i)=>ids.map(id=>[id,i])));
   const options=[];
   let available=0;
   for(const live of modes){
@@ -82,6 +83,7 @@ export function planTrials(data,tasks,{mode='auto',strategy='stable',allowed=dif
     });
     for(let mask=1;mask<1<<tasks.length;mask++){
       const selected=tasks.filter((_,i)=>mask&(1<<i));
+      if(partition.size&&selected.some(t=>partition.get(t.id)!==partition.get(selected[0].id)))continue;
       if(live==='trial'&&mode==='auto'&&!selected.some(t=>t.trialOnly))continue;
       if(live==='gekisou'&&mode==='auto'&&!selected.some(t=>t.section||t.kind===123))continue;
       const charts=[...pool.values()].filter(c=>(c.mask&mask)===mask)
@@ -97,6 +99,12 @@ export function planTrials(data,tasks,{mode='auto',strategy='stable',allowed=dif
       options.push({mask,mode:live,tasks:selected,charts,cost});
     }
   }
+  const groups=minimumGroups(options,available);
+  return {groups:groups.sort((a,b)=>a.tasks[0].group-b.tasks[0].group),
+    blocked:tasks.filter((_,i)=>!(available&(1<<i)))};
+}
+
+function minimumGroups(options,available){
   const plans=new Map([[0,{cost:0,groups:[]}]]);
   for(let mask=1;mask<=available;mask++){
     for(const item of options){
@@ -106,9 +114,37 @@ export function planTrials(data,tasks,{mode='auto',strategy='stable',allowed=dif
         plans.set(mask,{cost:item.cost+rest.cost,groups:[item,...rest.groups]});
     }
   }
-  const groups=plans.get(available)?.groups??[];
-  return {groups:groups.sort((a,b)=>a.tasks[0].group-b.tasks[0].group),
-    blocked:tasks.filter((_,i)=>!(available&(1<<i)))};
+  return plans.get(available)?.groups??[];
+}
+
+// A subset counts only when one team on one chart cleared it in a single run.
+// Never combine different teams' successes into a higher sample count.
+export function splitTrialGroup(tasks,evaluations){
+  const all=(1<<tasks.length)-1;
+  const subsets=new Map();
+  for(const chart of evaluations)for(const result of chart.results){
+    if(!result.rounds)continue;
+    const hits=new Map();
+    for(const round of result.rounds){
+      if(!round.cleared)continue;
+      const passed=tasks.reduce((mask,t,i)=>round.missed.includes(t.id)?mask:mask|(1<<i),0);
+      if(passed===all)return [];
+      for(let mask=passed;mask;mask=(mask-1)&passed)hits.set(mask,(hits.get(mask)??0)+1);
+    }
+    for(const [mask,count] of hits){
+      if(count>(subsets.get(mask)?.count??0))subsets.set(mask,{mask,count,total:result.rounds.length});
+    }
+  }
+  // Reopen the full compatible pool for goals that never passed on the narrow
+  // shared shortlist. Keep them visible even if there was no successful run.
+  tasks.forEach((_,i)=>{
+    const mask=1<<i;
+    if(!subsets.has(mask))subsets.set(mask,{mask,count:0,total:0});
+  });
+  const choices=[...subsets.values()].map(item=>({...item,
+    tasks:tasks.filter((_,i)=>item.mask&(1<<i)),
+    cost:tasks.length+1-(item.total?item.count/item.total:0)}));
+  return minimumGroups(choices,all).sort((a,b)=>b.count-a.count||a.tasks[0].group-b.tasks[0].group);
 }
 
 export function taskValue(task,sample){
@@ -130,13 +166,17 @@ export function taskValue(task,sample){
 
 export function summarizeTrials(tasks,samples){
   const values=tasks.map(()=>[]);
-  let joint=0,passed=0;
+  let joint=0,passed=0,shortfall=0,margin=0;
   for(const sample of samples){
     let all=true;
     tasks.forEach((task,i)=>{
       const value=taskValue(task,sample);
       if(!Number.isFinite(value))throw Error('当前演出不能核实该任务条件。');
       const met=sample.performance.life>0&&(task.kind===157?value<=task.target:value>=task.target);
+      const difference=(task.kind===157?task.target-value:value-task.target)/Math.max(1,task.target);
+      // Do not let excess LIFE or points erase a missed condition.
+      shortfall+=sample.performance.life>0?Math.max(0,-difference):1;
+      margin+=met?Math.min(1,difference):0;
       values[i].push({value,met});
       passed+=Number(met);
       all&&=met;
@@ -147,5 +187,5 @@ export function summarizeTrials(tasks,samples){
     best:(tasks[i].kind===157?Math.min:Math.max)(...rows.map(r=>r.value))}));
   const rounds=samples.map((s,i)=>({cleared:s.performance.life>0,
     missed:tasks.filter((_,j)=>!values[j][i].met).map(t=>t.id)}));
-  return {count:samples.length,joint,passed,metrics,rounds};
+  return {count:samples.length,joint,passed,shortfall,margin,metrics,rounds};
 }

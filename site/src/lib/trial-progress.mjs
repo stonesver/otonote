@@ -69,6 +69,27 @@ export function availableTasks(tasks,levels){
   return tasks.filter(t=>t.level===levels.find(p=>p.group===t.group)?.level+1&&
     (t.level===1||lowest>=1)&&(!t.ex||lowest>=10));
 }
+// Synchronization can advance any number of levels. Keep outstanding choices
+// by mission ID so a completed task never silently selects its successor.
+export function pendingTrialSelection(opts,open){
+  if(opts.how==='smart')return {how:'smart',ids:[]};
+  const ids=open.filter(t=>opts.ids.includes(t.id)).map(t=>t.id);
+  return opts.ids.length&&!ids.length?{how:'smart',ids:[],partitions:[],trackId:'',mode:'auto'}:{how:opts.how,ids};
+}
+
+export function trialSongProgress(tables,eventId,record){
+  const songs=(tables.TryMusic??[]).filter(m=>m._eventId===eventId).map(song=>({
+    trackId:'music-'+song._liveMusicId,
+    score:record?.musicScores.find(s=>s.tryMusicId===song._id)?.highScore??null
+  }));
+  const total=songs.reduce((n,s)=>n+(s.score??0),0);
+  const complete=!!songs.length&&songs.every(s=>s.score!=null);
+  const goals=(tables.TryMusicTotalScoreReward??[]).filter(t=>t._eventId===eventId)
+    .map(t=>t._totalScore).sort((a,b)=>a-b);
+  const next=complete?goals.find(goal=>goal>total):undefined;
+  return {songs,total,complete,next,highest:goals.at(-1)};
+}
+
 export function updateTrial(profile,eventId,progresses){
   const previous=readTrial(profile,eventId);
   return {...profile,trialEvents:[...(profile.trialEvents??[]).filter(e=>e.eventId!==eventId),

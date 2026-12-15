@@ -8,6 +8,7 @@ self.onmessage=async({data})=>{
   const sections=tasks.filter(t=>t.section);
   const pool=[],evaluations=[],retained=new Map();
   const scoreTask=tasks.some(t=>[99,123].includes(t.kind));
+  const fewerNotes=!scoreTask&&!sections.length&&tasks.some(t=>t.kind===157||t.kind===77);
   let index=0,done=0,failed=0;
   const limit=settings.complete?charts.length:6;
   // Retain only the lightweight chart ranking plus the shortlist.
@@ -28,9 +29,10 @@ self.onmessage=async({data})=>{
           const chart=await load(row);
           const timeline=prepareFormalChart(rules,chart);
           if(tasks.some(t=>t.kind===158&&timeline.events.length<t.target))continue;
-          const peaks=sections.map(t=>mostNotes(timeline,row.segments[t.id]));
+          const peaks=sections.map(t=>({...mostNotes(timeline,row.segments[t.id]),group:t.group}));
           const opportunity=peaks.length?Math.min(...peaks.map((peak,i)=>peak.notes/sections[i].target)):0;
-          const entry={...row,peaks,opportunity:scoreTask?row.level:opportunity};
+          const entry={...row,peaks,judgements:timeline.events.length,
+            opportunity:scoreTask?row.level:fewerNotes?-timeline.events.length:opportunity};
           pool.push(entry);
           if(!settings.complete&&settings.scope!=='charts'){
             retained.set(entry,chart);
@@ -54,6 +56,6 @@ self.onmessage=async({data})=>{
     }
     evaluations.sort((a,b)=>settings.strategy==='easy'&&a.results[0].joint&&b.results[0].joint?
       a.row.level-b.row.level||compareTrial(a.results[0],b.results[0]):compareTrial(a.results[0],b.results[0]));
-    postMessage({report:{evaluations,pool,failed,invalid,issue}});
+    postMessage({report:{evaluations,pool,failed,invalid,issue,complete:settings.complete}});
   }catch(error){postMessage({error:error.message});}
 };

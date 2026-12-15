@@ -69,7 +69,10 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  });
  eventField.className='tc-switch';
  eventField.replaceChildren(eventType,document.createTextNode(' ⇄ 切换活动'),eventSelect);
- bannerLead.append(cover,logo,eventField,eventName,schedule);
+ const eventTools=el('div',null,'tc-event-tools'),eventTitle=el('div',null,'tc-event-title');
+ eventTools.append(eventField);
+ eventTitle.append(eventName);
+ bannerLead.append(cover,logo,eventTools,eventTitle,schedule);
  const eventInfo=el('details',null,'tc-event-info'),infoLabel=el('summary','活动筛选与加成');
  eventInfo.append(infoLabel,eventFilterRow,bonusRibbon);
 
@@ -123,10 +126,12 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  filters.append(filtersHeading,field('[data-yield-level]'),q('[data-yield-song-filters]'));
  context.querySelector('.task-event-song-footer').hidden=true;
  const sharedScope=q('[data-event-calculation-scope]');
- const continuationFold=el('details',null,'event-subfold ui-subfold'),continuationSummary=el('summary',null,'event-subfold-summary');
+ const continuationFold=el('details',null,'event-subfold ui-subfold tc-phase'),continuationSummary=el('summary',null,'event-subfold-summary');
  const phaseFields=el('div',null,'event-default-fields');
  phaseFields.append(field('[data-yield-stages]'),field('[data-yield-starting]'),field('[data-yield-basis]'));
- continuationSummary.append(el('span','判档与后续挑战'),el('small'));
+ const phaseAction=el('span',null,'tc-phase-action');
+ phaseAction.append(el('span','展开'),el('span','收起'),svgIcon('m4 6 4 4 4-4'));
+ continuationSummary.append(el('span','判档与后续挑战'),el('small'),phaseAction);
  continuationFold.append(continuationSummary,phaseFields,continuation);
  colLeft.append(continuationFold);
  challengeConditions.classList.add('event-rush-options');
@@ -243,6 +248,27 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  quickAction.textContent='收益速算';
  quickAction.className='ui-btn-outline';
  planHeader.append(quickAction);
+
+ // Reuse the same inputs at both sizes; a breakpoint change must not reset the calculation.
+ const desktop=matchMedia('(min-width:980px)');
+ function layoutSettings(){
+  const wide=desktop.matches;
+  continuationFold.open=growth.open=cardBandFold.open=filters.open=wide;
+  if(wide){
+   eventTools.append(eventFilterRow);
+   eventTitle.append(bonusRibbon);
+   context.after(filters);
+   planHeader.append(collapseBtn);
+  }else{
+   eventInfo.append(eventFilterRow,bonusRibbon);
+   if(sharedScope)sharedScope.parentElement.append(filters);
+   footer.append(collapseBtn);
+  }
+  collapseBtn.querySelector('span').textContent=wide?'收起设置':'收起';
+  footer.hidden=wide;
+ }
+ layoutSettings();
+ on(desktop,'change',layoutSettings);
  const resume=button('返回收益配队','ui-btn-soft');
  resume.addEventListener('click',()=>q('[data-event-task="team"]').click());
  quick.append(resume);
@@ -358,7 +384,6 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   missionAction.hidden=!trial;
   field('[data-yield-budget]').hidden=!ordinary;
   field('[data-yield-stages]').hidden=trial||isQuick||isRush||!ordinary;
-  field('[data-yield-starting]').hidden=trial||isQuick||isRush||!ordinary;
   field('[data-yield-basis]').hidden=isQuick||isRush;
   teamExtra.hidden=isQuick||isRush;
   rushExtras.hidden=!isRush;
@@ -373,6 +398,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   field('[data-yield-level]').hidden=!ordinary||q('[data-yield-songs]').value==='selected';
   const songFilters=q('[data-yield-song-filters]');if(songFilters)songFilters.hidden=q('[data-mode]').value!=='ordinary'||q('[data-yield-songs]').value==='selected';
   const showCont=!trial&&!isQuick&&!isRush&&ordinary&&q('[data-yield-stages]').value==='cycle';
+  field('[data-yield-starting]').hidden=trial||isQuick||isRush||!ordinary;
   continuation.hidden=!showCont;continuationFold.hidden=isQuick||isRush;
   continuationSummary.firstElementChild.textContent=trial||!ordinary?'判档方式':'判档与后续挑战';
 

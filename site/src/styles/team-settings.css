@@ -87,11 +87,17 @@ team-center-nav {
     }
     @media(min-width:980px) {
       & .tc-fields > .team-primary-goals {
-        grid-template-columns:repeat(2,minmax(0,320px)); align-items:center; gap:10px 24px;
-        & > label:not([hidden]):not(:has([data-scoring-mode])) { display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:12px; }
-        & > p { margin:0; }
+        display:flex; flex-wrap:wrap; align-items:center; gap:12px 20px;
+        & > label:not([hidden]):not(:has([data-scoring-mode])) { display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:12px; width:min(235px,32%); }
+        & > p { margin:0; max-width:45%; }
         & .tc-rank-summary { width:fit-content; justify-self:start; grid-column:auto; }
-        & > label:has([data-score-performance-profile]) { grid-column:auto; width:min(100%,320px); }
+        & > label:not([hidden]):has([data-score-performance-profile]) { grid-column:auto; width:min(100%,342px); }
+      }
+      & .tc-lineup [data-search-card-bands] {
+        display:grid; gap:6px; margin:8px 0 0; padding:0; border:0;
+        & .selection-filter-row { display:grid; grid-template-columns:90px minmax(0,1fr); align-items:center; gap:6px; margin:0; font-size:12px; }
+        & .tool-options { display:flex; flex-wrap:wrap; gap:4px; }
+        & p { margin:0; font-size:12px; }
       }
       & .team-card-field > label { grid-template-columns:max-content minmax(0,240px); gap:14px; }
       & [data-playlist-task], & .tc-switcher { max-width:220px; }
@@ -239,6 +245,7 @@ team-center-nav {
   .tool-studio[data-tool-kind]:has(team-center-nav) .content-shell:has(team-center-nav) { margin-inline:10px; padding:0; width:auto; }
   .tool-studio[data-tool-kind]:has(team-center-nav) .task-workbench .tc-free-sheet {
     & .team-setup-actions { justify-content:space-between; }
+    & .team-setup-actions button.task-account-entry { width:max-content; min-width:max-content; }
     & .team-setup-actions .task-account-entry svg { display:none; }
   }
 }
@@ -279,5 +286,38 @@ team-center-nav {
   .tool-studio.task-studio.tool-design-system[data-tool-kind]:has(team-center-nav) .task-workbench:is(.team-builder-view,.score-builder-view) .event-action-dock {
     & .event-dock-actions { gap:5px; }
     & .event-dock-actions button { padding-inline:9px; }
+  }
+}
+
+/* Only the two navigation rows stick. The intervening artwork scrolls away. */
+html[data-shell]:has(team-center-nav) {
+  --tc-nav-height:44px;
+  scroll-padding-top:calc(var(--header-height) + var(--tc-nav-height) + 48px);
+  & :is(main,.arena-studio) > .content-shell:has(> team-center-nav),
+  & team-center-nav:has([data-free-nav]) > .tc-primary-nav {
+    position:sticky; top:var(--header-height); z-index:22;
+    background:var(--theme-canvas); box-shadow:0 1px 0 var(--theme-border-soft);
+  }
+  & team-center-nav .tc-primary-nav { height:var(--tc-nav-height); align-items:stretch; }
+  & team-center-nav .tc-primary-nav a { padding-block:0; }
+  & team-center-nav, & team-center-nav [data-free-nav]:not([hidden]),
+  & team-center-nav .tc-performance, & .tc-play-header, & [data-arena-form] { display:contents; }
+  & :is(.tc-performance, .tc-play-header) > :is(.tc-banner,.tc-play-banner) {
+    border-radius:var(--ds-radius-md) var(--ds-radius-md) 0 0;
+    border:1px solid var(--theme-border-soft); overflow:clip;
+  }
+  & team-center-nav .tc-banner { margin-top:10px; }
+  & :is(.tc-performance, .tc-play-header) > .tc-modes {
+    position:sticky; top:calc(var(--header-height) + var(--tc-nav-height)); z-index:21;
+    margin:0 0 10px; background:var(--theme-surface); border:1px solid var(--theme-border-soft);
+    border-top:0; border-radius:0 0 var(--ds-radius-md) var(--ds-radius-md);
+    box-shadow:0 3px 8px color-mix(in srgb,var(--theme-shadow-color) 5%,transparent);
+  }
+  & team-center-nav .tc-methods:not([hidden]) { margin-block:0 10px; }
+  & .arena-studio > .content-shell:has(> team-center-nav) { margin-inline:0; padding-inline:0; width:100%; max-width:none; }
+  & .arena-studio [data-arena-threshold] { margin-bottom:10px; }
+  @media(max-width:760px) {
+    --tc-nav-height:38px;
+    & team-center-nav .tc-performance .tc-modes { padding-inline:5px; }
   }
 }

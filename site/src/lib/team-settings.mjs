@@ -119,6 +119,15 @@ export function mountTeamSettings({host,context,grid,goals,profile,song,cards,gr
   options.dialog.append(done);
   cards.append(trigger);
   team.append(top,cards);
+  const desktop=matchMedia('(min-width:980px)');
+  const limitsTitle=limits.querySelector('summary');
+  function layoutLimits(){
+    if(desktop.matches)trigger.before(bands);
+    else direction.before(bands);
+    limitsTitle.textContent=desktop.matches?label('推荐方向','Priorities'):label('乐队限制与推荐方向','Band limits and priorities');
+  }
+  layoutLimits();
+  listen(desktop,'change',layoutLimits);
   const cover=button(label('多队覆盖','Coverage'),'tc-coverage');
   listen(cover,'click',()=>{
     footer.querySelector('[data-method=compare]').click();

@@ -82,6 +82,44 @@ async function checkAccount(page) {
   await dialog.getByRole('button', {name:'取消',exact:true}).click();
 }
 
+async function checkEventSettings(page, width) {
+  const desktop=width>=980;
+  const phase=page.locator('.tc-phase');
+  const disclosure=phase.locator('summary').first();
+  const challenge=page.locator('[data-yield-challenge-settings]');
+  assert.equal(await challenge.isVisible(),desktop);
+  assert.equal(await page.locator('[data-yield-level]').isVisible(),desktop);
+  assert.equal(await page.locator('[data-yield-card-bands]').isVisible(),desktop);
+  assert.equal(await page.locator('.event-status-filter').isVisible(),desktop);
+  if (!desktop) await disclosure.click();
+  await phase.locator('[data-yield-basis]').selectOption('expectedScore');
+  await disclosure.click();
+  assert.ok(await challenge.isHidden());
+  assert.match(await disclosure.innerText(),/平均分/);
+  await disclosure.click();
+  assert.equal(await phase.locator('[data-yield-basis]').inputValue(),'expectedScore');
+  await phase.getByRole('button',{name:'只比较当前阶段'}).click();
+  assert.ok(await challenge.isHidden());
+  await phase.getByRole('button',{name:'普通＋后续挑战'}).click();
+  assert.ok(await challenge.isVisible());
+
+  const viewport=page.viewportSize();
+  await page.setViewportSize({width,height:540});
+  await page.evaluate(()=>window.scrollTo({top:300,behavior:'instant'}));
+  const primary=await page.locator('.tc-primary-nav').boundingBox();
+  const secondary=await page.locator('.tc-play-header .tc-modes').boundingBox();
+  assert.ok(await page.evaluate(()=>scrollY>200));
+  assert.equal(primary.y,await page.evaluate(()=>document.querySelector('.site-header').getBoundingClientRect().bottom));
+  assert.ok(Math.abs(secondary.y-primary.y-primary.height)<1,'both navigation rows stay below the site header');
+  // Locator.click scrolls the sticky row back to its original position before the click.
+  const tab=await page.locator('[data-event-task=challenge]').boundingBox();
+  await page.mouse.click(tab.x+tab.width/2,tab.y+tab.height/2);
+  assert.ok(await page.locator('.task-event-rush-songs').isVisible());
+  assert.equal(await page.evaluate(()=>scrollY),0);
+  await page.locator('[data-event-task=team]').click();
+  await page.setViewportSize(viewport);
+}
+
 async function checkPerformanceTabs(page, screen) {
   const host=page.locator('team-center-nav');
   const initial=await host.elementHandle();
@@ -303,6 +341,7 @@ async function main() {
       await page.goto(new URL('/global/zh-CN/tools/deck-builder/?server=global-en',base).href);
       await page.locator('.team-builder-view:not([data-tool-pending])').waitFor();
       await checkPerformanceTabs(page,'auto');
+      assert.equal(await page.locator('[data-search-card-bands]').isVisible(),width>=980);
       const settings=page.locator('.tc-free-sheet');
       const sections=await settings.locator('.tc-section-title').allTextContents();
       assert.deepEqual(sections,['演出目标','歌曲','队伍']);
@@ -361,6 +400,7 @@ async function main() {
       await page.locator('.task-workbench:not([data-tool-pending])').waitFor();
       if (route==='song-calculator') await checkPerformanceTabs(page,'single');
       else {
+        await checkEventSettings(page,width);
         const field=page.locator('select[data-event]');
         await field.click();
         const menu=page.locator('.ui-select-menu');

@@ -18,7 +18,16 @@ class TeamCenterNav extends HTMLElement {
     this.events=new AbortController();
     const {signal}=this.events;
     this.shell=this.closest('.content-shell');
-    installSiteSelects(this.closest('main'),{signal});
+    const main=this.closest('main');
+    installSiteSelects(main,{signal});
+    // A secondary tab can be activated far below the settings it changes.
+    main.addEventListener('click',event=>{
+      if (modified(event) || !event.target.closest('[data-performance], [data-stage-target], .tc-modes [data-event-task]')) return;
+      const banner=main.querySelector('.tc-play-banner,.tc-banner');
+      if (banner && banner.getBoundingClientRect().bottom < this.querySelector('.tc-primary-nav').getBoundingClientRect().bottom) {
+        window.scrollTo({top:0,behavior:'instant'});
+      }
+    },{signal});
     for (const link of this.querySelectorAll('[data-section]')) {
       const section=link.dataset.section;
       if (this.section===section) {

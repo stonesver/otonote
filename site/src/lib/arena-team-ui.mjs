@@ -39,6 +39,10 @@ class ArenaTeamWorkbench extends HTMLElement {
       this.q('settings').open = true;
       const details = event.target.closest('details'); if (details) details.open = true;
     }, { capture: true, signal: this.events.signal });
+    const desktop = matchMedia('(min-width:980px)');
+    const showSkills = () => { this.q('skills').open=desktop.matches; };
+    showSkills();
+    listen(desktop,'change',showSkills);
     const performanceControl = this.querySelector('.arena-performance');
     listen(document, 'click', event => { if (!performanceControl.contains(event.target)) performanceControl.open = false; });
     listen(performanceControl, 'keydown', event => { if (event.key === 'Escape') { performanceControl.open = false; performanceControl.querySelector('summary').focus(); } });

@@ -61,7 +61,7 @@ export function openTrialTasks(host){
   let profile,event,levels,open,selected=[],plan,undo,worker,group=0,page='top',song=0,variant=0;
   let results=new Map(),saving=false;
   const opts={how:'smart',ids:[],mode:'auto',strategy:'stable',allowed:['hard','expert'],scope:'owned',
-    profile:'steady',trackId:'',bandId:0,allHeal:false,complete:false,team:''};
+    profile:'steady',sectionRank:3,trackId:'',bandId:0,allHeal:false,complete:false,team:''};
   function read(){
     profile=currentServerContext().serverId?store.read():null;
     event=readTrial(profile,eventId);
@@ -114,6 +114,13 @@ export function openTrialTasks(host){
       const presets=line(...[0,5,10,15].map(n=>btn(['未开始','全类 Lv.5','已开 EX','全部完成'][[0,5,10,15].indexOf(n)],()=>{
         values.forEach(p=>p.level=Math.min(n,Math.max(...tasks.filter(t=>t.group===p.group).map(t=>t.level))));paint();
       },'ui-btn-outline')));
+      if(values.some(p=>p.level==null)&&values.some(p=>p.level!=null)){
+        presets.classList.add('tt-presets');
+        presets.prepend(btn('仅将未读取项设为未开始',()=>{
+          for(const p of values)if(p.level==null)p.level=0;
+          paint();
+        },'ui-btn-outline'));
+      }
       const fields=values.map(row=>{
         const options=Object.fromEntries(tasks.filter(t=>t.group===row.group).map(t=>[t.level,trialLevel(t.level)]));
         return select(trialNames[row.group-1],{'':'未读取',0:'未开始',...options},row.level??'',v=>row.level=v===''?null:+v);
@@ -242,6 +249,10 @@ export function openTrialTasks(host){
         change({mode:v,trackId:''});
       }),
       select('推荐偏好',preferences,opts.strategy,strategy=>change({strategy}))));
+    if(selected.some(t=>t.kind===123)&&opts.scope!=='charts'){
+      config.append(box('tt-grid',text('激奏分数 · 独立估算','比较个人分数，暂不判断任务达标。'),
+        select('各段假定名次',{1:'第 1 名',2:'第 2 名',3:'第 3 名',4:'第 4 名',5:'第 5 名'},opts.sectionRank,v=>change({sectionRank:+v}))));
+    }
     if(stageTargets.length)config.append(line(node('small','按场次筛选兼容目标'),btn('带入激奏舞台',()=>stagePicker(stageTargets))));
     if(plan.blocked.length)config.append(line(node('p',summary(plan.blocked)+' 暂无匹配谱面，请调整演出方式或难度。'),btn('重设选曲',()=>change({mode:'auto',trackId:'',allowed:difficulties}))));
     const ids=new Set(plan.groups.flatMap(p=>p.charts.map(c=>c.id)));
@@ -329,7 +340,7 @@ export function openTrialTasks(host){
       check();
       const draft=opts.scope==='fixed'&&opts.team?teams.read().teams.find(t=>t.id===opts.team)?.draft:host.draft;
       if(!draft)throw Error('保存的队伍已移除，请重新选择。');
-      if(opts.scope==='owned'&&!profile?.inventory?.memberCardIds.length&&!active.tasks.some(t=>t.kind===123))throw Error('请先同步卡库或选择全卡库参考。');
+      if(opts.scope==='owned'&&!profile?.inventory?.memberCardIds.length)throw Error('请先同步卡库或选择全卡库参考。');
       worker=new Worker(new URL('./trial-worker.mjs',import.meta.url),{type:'module'});
       worker.onmessage=({data:msg})=>{
         if(msg.progress){root.querySelector('[role=status]').textContent=msg.progress;return;}
@@ -370,7 +381,8 @@ export function openTrialTasks(host){
     }
     result.append(tabs({top:'推荐方案',songs:'逐曲结果',analysis:'详细分析'},page,v=>{page=v;render();scrollTop();},'tt-pages'));
     const pool=report.pool;
-    const note=report.issue|| (p.tasks.some(t=>t.kind===123)?'激奏分数的结算口径待核实，暂只展示可选谱面。':'本次仅筛选谱面。');
+    const note=report.issue||(report.pool.length?'本次仅筛选谱面。':'没有可回放的匹配谱面，请更换难度或歌曲。');
+    const summaryValue=v=>v.reference?(v.reference.free?.toLocaleString()??'未通关'):v.joint+'/'+v.count;
     if(!item)result.append(node('p',note));
     if(!item&&p.tasks.some(t=>[2,3].includes(t.section)))result.append(btn('带入激奏舞台',()=>stagePicker(p.tasks.filter(t=>[2,3].includes(t.section)))));
     if(!item&&page==='analysis'){
@@ -386,30 +398,55 @@ export function openTrialTasks(host){
           if(v){song=i;variant=0;page='top';render();scrollTop();}
           else location.href=teamHref('single',{draft:fixedTeamDraft(host.draft,c),params:{scoreMode:p.mode==='gekisou'?'gekisou':'ordinary'}});
         },'tt-picker');
-        row.append(songArtwork(tracks.get(c.trackId)),text(c.title,c.difficulty.toUpperCase()+' '+c.level+' · '+c.peaks.map(x=>'第'+x.index+'段 '+x.notes+' 判定').join(' / ')),v?v.joint+'/'+v.count:'单曲估分');
+        row.append(songArtwork(tracks.get(c.trackId)),text(c.title,c.difficulty.toUpperCase()+' '+c.level+' · '+c.peaks.map(x=>'第'+x.index+'段 '+x.notes+' 判定').join(' / ')),v?summaryValue(v):'单曲估分');
         list.append(row);
       }
       result.append(list);return result;
     }
-    const z=item.row;
+    const z=item.row,ref=best.reference;
     const info=box('tt-column',line(text(summary(p.tasks),names[p.mode]+' · '+preferences[opts.strategy]),
-      text(best.joint+' / '+best.count,p.tasks.length>1?'同局达标样本':'达标样本')));
+      ref?text('仅供参考','暂不判定达标'):text(best.joint+' / '+best.count,p.tasks.length>1?'同局达标样本':'达标样本')));
     const track=box('tt-track',songArtwork(tracks.get(z.trackId)),text(z.title,z.difficulty.toUpperCase()+' '+(z.displayLevel??z.level)),btn('换一首',()=>{page='songs';render();}));
     info.append(track);
-    p.tasks.forEach((t,i)=>{
+    if(ref){
+      const format=n=>n==null?'无通关样本':n.toLocaleString();
+      info.append(node('b',trialLevel(p.tasks[0].level)+' · 任务门槛 '+format(p.tasks[0].target)),
+        line(node('span','个人自由演出分'),node('b',format(ref.free))),
+        line(node('span','个人激奏贡献'),node('b',format(ref.contribution))),
+        node('small','各段假定第 '+ref.rank+' 名 · '+ref.cleared+'/'+best.count+' 局通关，显示通关样本均值。'));
+      if(ref.cleared){
+        const input=node('input'),label=node('label','其他玩家激奏贡献合计（可选）'),room=node('b','待填写');
+        input.type='text';input.inputMode='numeric';input.placeholder='填写其他玩家合计分';
+        input.maxLength=12;input.className='ui-input';
+        input.oninput=()=>{
+          room.textContent=!input.value?'待填写':/^\d+$/.test(input.value)?format(ref.contribution+Number(input.value)):'请填写非负整数';
+        };
+        label.append(input);info.append(label,line(node('span','房间估算总分'),room));
+      }
+      info.append(node('p','任务使用哪一种分数仍待核实。房间合计仅供比较，完成后请以游戏结算为准。'));
+    }else p.tasks.forEach((t,i)=>{
       const m=best.metrics[i],value=t.kind===77?(m.best?'FC':'未全连'):m.best.toLocaleString();
       const gap=t.kind===157?m.best-t.target:t.target-m.best;
       const note=gap>0&&t.kind!==77?(t.kind===157?' · 超出 ':' · 差 ')+gap.toLocaleString():'';
       const row=line(text(title(t)+' · '+trialLevel(t.level),details(t)),text(value,m.met+'/'+best.count+' 达标'+note));
       row.dataset.group=t.group;info.append(row);
     });
-    info.append(node('small','各项显示单项最佳值，同局达标按同一次回放统计。'));
+    if(!ref)info.append(node('small','各项显示单项最佳值，同局达标按同一次回放统计。'));
     if(z.peaks.length)info.append(node('p',z.peaks.map(peak=>'第 '+peak.index+' 段 · '+peak.notes+' 个基础判定').join(' / ')));
     if(p.tasks.some(t=>[2,3].includes(t.section)))info.append(btn('带入激奏舞台',()=>stagePicker(p.tasks.filter(t=>[2,3].includes(t.section))),'ui-btn-outline'));
     if(page==='analysis'){
+      if(ref){
+        result.append(info,node('p','同一组操作分别回放自由演出和激奏演出，按通关样本数、个人自由演出均分、个人激奏贡献依次排序。房间分需另填其余玩家贡献。'));
+        return result;
+      }
+      if(p.tasks.length>1){
+        info.append(node('h3','同局回放明细'));
+        best.rounds.forEach((r,i)=>info.append(text('样本 '+(i+1),!r.cleared?'未通关':r.missed.length?
+          '未通过 · '+summary(p.tasks.filter(t=>r.missed.includes(t.id))):'全部达标')));
+      }
       result.append(info,node('p','在 '+pool.length+' 张可选谱面中，对 '+report.evaluations.length+' 张进行了回放。未能评估 '+report.invalid+' 张，读取失败 '+report.failed+' 张。'+(report.issue||'')),
         node('p','比较当前候选的同局达标样本数，再比较通过项数和门槛余量。每项取同类型单段最高计数。使用无辅助参考操作，LUCK 有随机性，结果不代表个人成功率。'),
-        node('p','按综合力和任务技能生成有限候选。含 COMBO 持续门槛偏差的配对在相关区间不参与比较。'+(best.joint?'':'当前已搜索方案未在同一局达标，可尝试拆组。')));
+        node('p','按综合力和任务技能生成有限候选。COMBO 跌破技能门槛时撤销加成，重新达标后恢复。'+(best.joint?'':'当前已搜索方案未在同一局达标，可尝试拆组。')));
       return result;
     }
     const team=box('tt-column',line(node('h3',opts.scope==='fixed'?'固定队伍':'推荐队伍'),btn('保存队伍',()=>{
@@ -418,13 +455,18 @@ export function openTrialTasks(host){
         try{teams.saveTeam({name:input.value,draft:best.team});d.close();showWorkbenchToast('已保存至卡库与队伍');}catch(e){d.body.append(node('p',e.message));}
       }));d.open();
     })));
-    if(item.results.length>1)team.append(box('tt-tabs',...item.results.slice(0,3).map((v,i)=>btn((i?'备选 '+i:'推荐')+' '+v.joint+'/'+v.count,()=>{variant=i;render();},'',i===variant))));
+    if(item.results.length>1)team.append(box('tt-tabs',...item.results.slice(0,3).map((v,i)=>btn((i?'备选 '+i:'推荐')+(ref?'':' '+summaryValue(v)),()=>{variant=i;render();},'',i===variant))));
     team.append(box('tt-team',...best.team.slots.map((slot,i)=>{
       const member=cards.get(slot.memberCardId),snap=cards.get(slot.supportCardId);
       const card=(c,kind)=>createTeamCardView(c,{kind,compact:true,data,growth:best.team.modifiers.growth?.[c.id]});
       return box('tt-slot',card(member,'member'),node('small',(i===2?'队长 · ':'')+(member.relationLabel||member.shortLabel)),card(snap,'support'));
     })));
-    team.append(node('p',(opts.scope==='reference'?'全卡库满养成参考 · ':'')+(p.tasks.some(t=>t.kind===156)&&opts.allHeal&&opts.scope!=='fixed'?'五张恢复留影 · ':'')+'本曲比较 '+item.results.length+' 队'+(best.joint?'':' · 未找到同局达标样本')));
+    team.append(node('p',(opts.scope==='reference'?'全卡库满养成参考 · ':'')+(p.tasks.some(t=>t.kind===156)&&opts.allHeal&&opts.scope!=='fixed'?'五张恢复留影 · ':'')+'本曲比较 '+item.results.length+' 队'+(ref||best.joint?'':' · 未找到同局达标样本')));
+    if(!ref&&!best.joint&&p.tasks.length>1){
+      info.append(btn('查看未通过项',()=>{page='analysis';render();scrollTop();},'ui-btn-outline'));
+      if(opts.strategy!=='stable'&&planTrials(data,selected,{...opts,strategy:'stable'}).groups.length>plan.groups.length)
+        info.append(main('改用稳定分组',()=>{change({strategy:'stable'});run();}));
+    }
     result.append(box('tt-split',info,team));return result;
   }
   function render(){

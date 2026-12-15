@@ -11,9 +11,7 @@ import {createEventEfficiency} from './scoring-rules/event-efficiency.mjs';
 import {fixedTeamDraft} from './fixed-team-score.mjs';
 import {summarizeTrials} from './trial-tasks.mjs';
 
-// The source score executor does not yet revoke 7005 effects after a break.
-const unsupportedCombo=new Set([12,13,18,19]);
-function focusFor(rules,input,tasks,missions){
+function focusFor(rules,input,tasks){
   const power=createFormationCalculator(rules);
   const resolve=createFormalSkillResolver(rules,{dynamic:true});
   const byId=rows=>new Map(rows.map(row=>[row._id,row._gekisouMissionType]));
@@ -30,7 +28,7 @@ function focusFor(rules,input,tasks,missions){
     const convert=effects.some(e=>e.type===12006&&e.active);
     const value=Number(tasks.some(t=>t.kind===156)&&heal)+Number(tasks.some(t=>[77,157,158].includes(t.kind))&&convert)
       +skills.filter(m=>focus.includes(m)).length;
-    const stats={value,heal,blocked:missions.includes(1)&&unsupportedCombo.has(member._gekisouSkillID)};
+    const stats={value,heal};
     cache.set(edge.key,stats);
     return stats;
   };
@@ -45,26 +43,18 @@ async function candidates(rules,request,row,eventAdapters){
     delete next.modifiers.planningResult;
   }
   if(mode==='trial')next.modifiers.event={id:tasks[0].eventId,sourceReleaseId:rules.sourceReleaseId};
-  const song=rules.tables.LiveMusic.find(m=>'music-'+m._id===row.trackId);
-  const missions=mode==='gekisou'?[1,2,3].map(i=>song['_gekisouMission'+i]):[];
   if(scope==='fixed'){
     if(next.slots.some(s=>!s.memberCardId||!s.supportCardId))throw Error('请选择完整的固定队伍。');
-    const power=createFormationCalculator(rules);
-    if(missions.includes(1)&&next.slots.some(s=>unsupportedCombo.has(power.card(s.memberCardId,'member')._gekisouSkillID)))
-      throw Error('固定队伍含尚未支持的 COMBO 持续门槛技能。');
     return [next];
   }
   const input=resolveSearchInput(rules,next,{scope,inventory,constraints:bandId?{bandId}:{}});
   const models=await compilePairingModels(rules,input,{eventAdapters});
-  const focus=focusFor(rules,input,tasks,missions);
+  const focus=focusFor(rules,input,tasks);
   const requireHeal=allHeal&&tasks.some(t=>t.kind===156);
   const seeds=[];
   const priority=1+5*models.reduce((bound,m)=>m.edges.reduce((max,e)=>Math.max(max,e.weight),bound),0);
   for(const model of models){
-    const edges=model.edges.filter(edge=>{
-      const info=focus(edge);
-      return !info.blocked&&(!requireHeal||info.heal);
-    });
+    const edges=requireHeal?model.edges.filter(edge=>focus(edge).heal):model.edges;
     for(const specialized of [true,false]){
       const match=maximumPairing({edges,requiredMembers:[model.leader],
         weight:edge=>edge.weight+(specialized?priority*focus(edge).value:0)});
@@ -93,14 +83,23 @@ async function candidates(rules,request,row,eventAdapters){
 
 export async function evaluateTrialChart(rules,request,row,chart){
   const {mode,tasks,profile='steady'}=request;
-  if(tasks.some(t=>t.kind===123))throw Error('激奏分数结算口径待核实，暂只支持选曲。');
+  const scoreReference=tasks.length===1&&tasks[0].kind===123;
   const eventAdapters=mode==='trial'?[createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:tasks[0].eventId}).challengeAdapter(rules)]:[];
   const teams=await candidates(rules,request,row,eventAdapters);
   const players=Array.from({length:5},(_,i)=>{
     const performance=createPerformanceScenario(rules,chart,{profile},i);
     performance.skillOrder=performance.skillOrder.map(j=>(j+i)%5);
     if(mode==='gekisou'){
-      const calc=createGekisouSongCalculator(rules,chart,{performance});
+      const rank=request.sectionRank??3;
+      const calc=createGekisouSongCalculator(rules,chart,{performance,scenario:{ranks:[rank,rank,rank]}});
+      if(scoreReference){
+        const free=createPerformanceSongCalculator(rules,chart,{performance});
+        return team=>{
+          const sample=calc.replaySample(team,{seed:gekisouOrderSeed(i)});
+          const ordinary=free.calculate(team);
+          return {contribution:sample.score,freeScore:ordinary.expectedScore,cleared:sample.performance.life>0};
+        };
+      }
       return team=>calc.replaySample(team,{seed:gekisouOrderSeed(i)});
     }
     const calc=createPerformanceSongCalculator(rules,chart,{performance,eventAdapters});
@@ -111,6 +110,13 @@ export async function evaluateTrialChart(rules,request,row,chart){
   for(const team of teams){
     try{
       const samples=players.map(play=>play(team));
+      if(scoreReference){
+        const cleared=samples.filter(s=>s.cleared);
+        const average=key=>cleared.length?Math.round(cleared.reduce((sum,s)=>sum+s[key],0)/cleared.length):null;
+        results.push({team,count:samples.length,reference:{cleared:cleared.length,free:average('freeScore'),
+          contribution:average('contribution'),rank:request.sectionRank??3}});
+        continue;
+      }
       const summary=summarizeTrials(tasks,samples);
       const margin=summary.metrics.reduce((total,m,i)=>{
         const task=tasks[i];
@@ -125,4 +131,8 @@ export async function evaluateTrialChart(rules,request,row,chart){
   if(!results.length)throw Error('候选含未支持技能，无法可靠评估。');
   return {row,results:results.sort(compareTrial),omitted};
 }
-export const compareTrial=(a,b)=>b.joint-a.joint||b.passed-a.passed||b.margin-a.margin;
+export function compareTrial(a,b){
+  if(a.reference)return b.reference.cleared-a.reference.cleared||b.reference.free-a.reference.free||
+    b.reference.contribution-a.reference.contribution;
+  return b.joint-a.joint||b.passed-a.passed||b.margin-a.margin;
+}

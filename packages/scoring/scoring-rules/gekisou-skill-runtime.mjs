@@ -27,6 +27,11 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
       if (effect.phase !== 2) unsupported('phase', effect.phase);
       const programs = Object.fromEntries(Object.entries(effect.conditions).map(([key, sets]) =>
         [key, compileSkillConditions(sets, rules.tables, unsupported)]));
+      const sustainedCombo = programs._skillTriggerConditionGroup.comboThreshold &&
+        definition._skillTriggerType === 2 && !definition._activationTimeSecond &&
+        !definition._effectExecuteLimitCount && !definition._effectLimitCount &&
+        programs._skillConditionGroup.empty && programs._skillReleaseConditionGroup.empty &&
+        programs._effectExecuteLimitResetConditionGroup.empty;
       const cumulativeProgram = compileGekisouCumulative(effect.cumulative, definition, rules.tables, unsupported);
       if (operator.needsCumulative && !cumulativeProgram) throw new Error(`Missing cumulative condition for effect ${definition._id}`);
       if (cumulativeProgram && !operator.needsCumulative) unsupported('cumulative effect combination', definition._skillEffectType);
@@ -40,7 +45,7 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
       if (operator.windowExpansion && targets.some(t => t !== 6)) unsupported('window target', targets.join(','));
       const chanceConditions = Object.values(effect.conditions).flatMap(sets => sets.flatMap(s => s.conditions)).filter(c => c._conditionType === 4011);
       return { ...effect, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
-        kind: skill.kind, slotIndex: skill.slotIndex, sourceCardId: skill.sourceCardId, band, operator, targets, programs, cumulativeProgram,
+        kind: skill.kind, slotIndex: skill.slotIndex, sourceCardId: skill.sourceCardId, band, operator, targets, programs, cumulativeProgram, sustainedCombo,
         hasIntervals: Object.values(programs).some(p => p.intervals.length),
         eventDriven: [11001, 11002, 11003, 11005, 2000, 3004].includes(definition._skillEffectType) &&
           !programs._skillTriggerConditionGroup.idleEventful &&
@@ -88,9 +93,22 @@ function consumeEvent(program, e, ctx) {
   return false;
 }
 
+// Capture current LIFE and the previous Gekisou.Update counter once before
+// applying any handle. A high/low pair must observe the same snapshot.
+export function advanceGekisouEffects(effects, ctx, maximumLife) {
+  ctx.life = ctx.lifeReplay?.at(ctx.timeMs) ?? maximumLife;
+  for (const e of effects) {
+    if (e.sustainedCombo) e.triggerSnapshot = e.programs._skillTriggerConditionGroup.match(ctx);
+  }
+  for (const e of effects) {
+    if (e !== effects[0] && !e.sustainedCombo) ctx.life = ctx.lifeReplay?.at(ctx.timeMs) ?? maximumLife;
+    advanceGekisouEffect(e, ctx, e.triggerSnapshot);
+  }
+}
+
 /** The sole activation/lifetime controller. Context holds current inputs and
  * previous Gekisou.Update counters/lots; operators only change game state. */
-export function advanceGekisouEffect(e, ctx) {
+export function advanceGekisouEffect(e, ctx, snapshot) {
   const r = e.definition, p = e.programs, trigger = p._skillTriggerConditionGroup;
   ctx.band = e.band; ctx.counters = e.counters;
   if (e.executing && (ctx.closing || ctx.frame >= e.endFrame || e.operator.exhausted?.(e))) {
@@ -111,10 +129,9 @@ export function advanceGekisouEffect(e, ctx) {
   }
   if (ctx.closing || release) return;
   const eligible = p._skillConditionGroup.match(ctx);
-  const matched = trigger.empty ? (ctx.entering ? [] : null) : trigger.match(ctx);
-  // RUSH is a sustained state; threshold conditions are reached events and
-  // retain their handle until duration/release. Neither depends on effect ID.
-  if (e.executing && r._skillTriggerType === 2 && trigger.sustained(e.activationBranch) &&
+  const matched = snapshot !== undefined ? snapshot : trigger.empty ? (ctx.entering ? [] : null) : trigger.match(ctx);
+  if (e.executing && e.sustainedCombo && !matched) endEffect(e, ctx, ctx.timeMs);
+  else if (e.executing && r._skillTriggerType === 2 && trigger.sustained(e.activationBranch) &&
     (!trigger.stillMatches(e.activationBranch, ctx) || !eligible)) endEffect(e, ctx, ctx.timeMs);
   const lotCount = trigger.lottery || p._skillConditionGroup.lottery ? ctx.section.previousLots.length : 0;
   for (let i = -1; i < lotCount; i++) {
@@ -125,7 +142,7 @@ export function advanceGekisouEffect(e, ctx) {
     const branch = trigger.empty ? (event.entering && !event.lot ? [] : null) : i < 0 ? matched : trigger.match(event);
     if (!branch || !(e.operator.ready?.(e, event) ?? true) ||
       (!trigger.eventful(branch) && e.wasMatched) || !p._skillConditionGroup.match(event)) continue;
-    const successful = trigger.match(event, ctx.random);
+    const successful = e.sustainedCombo ? branch : trigger.match(event, ctx.random);
     const activationCondition = successful && p._skillConditionGroup.match(event, ctx.random);
     if (!activationCondition) continue;
     // Preserve the established section-entry random stream even for a 100%

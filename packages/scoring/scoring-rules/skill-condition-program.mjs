@@ -53,6 +53,8 @@ export function compileSkillConditions(sets, tables, unsupported) {
   }
   return {
     empty: !groups.length,
+    comboThreshold: groups.length === 1 && conditions.some(c => c.type === 7005 && c.positive) &&
+      conditions.every(c => c.type === 7005 || c.type === 2001),
     random: conditions.some(c => c.type === 4011),
     intervals: [...new Map(conditions.filter(c => c.type === 1030).map(c => [c.id, c])).values()],
     lottery: conditions.some(c => c.type === 7000),
@@ -89,7 +91,7 @@ export function compileSkillConditions(sets, tables, unsupported) {
     stillMatches: (branch, ctx) => branch.every(c => matches(c, ctx)),
     timestamp(branch, ctx) {
       if (branch.some(c => c.type === 7010) || (ctx.entering && branch.some(c => c.type === 7020))) return ctx.section.startMs;
-      if (branch.some(c => c.type === 7005)) return ctx.section.history.at(-1)?.timeMs ?? ctx.timeMs;
+      if (groups.length === 1 && branch.length === 1 && branch[0].type === 7005) return ctx.section.history.at(-1)?.timeMs ?? ctx.timeMs;
       return ctx.timeMs;
     },
     consume(branch, counters) {

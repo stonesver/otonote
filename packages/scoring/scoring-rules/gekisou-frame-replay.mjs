@@ -1,7 +1,7 @@
 import { createFrameClock, gekisouReleaseFrames, skillEndFrame } from './formal-frame-clock.mjs';
 import { createGekisouLuckMachine, createScoringRandom } from './gekisou-luck.mjs';
 import { formalJudgementType } from './formal-judgement.mjs';
-import { createGekisouEffectState, advanceGekisouEffect } from './gekisou-skill-runtime.mjs';
+import { createGekisouEffectState, advanceGekisouEffects } from './gekisou-skill-runtime.mjs';
 import { createTimingJudgementResolver } from './performance-scenarios.mjs';
 import { createLifeReplay, createComboReplay, createOrdinarySkillLifecycle } from './formal-performance-state.mjs';
 
@@ -284,10 +284,7 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
       // Skill phase: previous-frame counters/lots, current judgement results.
       const ctx = contexts[s.index - 1];
       ctx.notes = notes; ctx.entering = entering; ctx.closing = closing; ctx.frame = frame; ctx.timeMs = timeMs;
-      for (const e of s.effects) {
-        ctx.life = life?.at(timeMs) ?? maximumLife;
-        advanceGekisouEffect(e, ctx);
-      }
+      if (s.effects.length) advanceGekisouEffects(s.effects, ctx, maximumLife);
       if (closing) {
         continue;
       }

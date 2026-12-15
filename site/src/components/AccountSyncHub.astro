@@ -110,6 +110,13 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
             <span class="ui-pill">{en ? 'Pending save' : '待确认写入'}</span>
           </header>
           <p data-hub-growth-summary></p>
+          <label data-hub-trial-policy hidden>
+            {en ? 'Trial progress on save' : '保存时的试炼进度'}
+            <select class="ui-select" data-hub-trial-choice>
+              <option value="replace">{en ? 'Use incoming records' : '使用本次读取的记录'}</option>
+              <option value="retain">{en ? 'Same account, keep local records' : '同一账号，保留本地试炼记录'}</option>
+            </select>
+          </label>
           <div class="account-hub-result-actions">
             <button type="button" class="ui-btn-primary" data-hub-growth-save>{en ? 'Save as current growth' : '保存为当前养成'}</button>
             <button type="button" class="ui-btn-soft" data-hub-growth-download>{en ? 'Download JSON' : '下载备份 JSON'}</button>
@@ -174,7 +181,7 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
   } from '../lib/account-sync-hub.mjs';
   import { loadTeamWorkspaceData } from '../lib/shared-team-loader.mjs';
   import { getActiveToolTeamContext } from '../lib/shared-team-context.mjs';
-  import { trialSummary } from '../lib/trial-progress.mjs';
+  import { retainTrialRecords, trialSummary } from '../lib/trial-progress.mjs';
   import { createPersonalGrowthStore } from '../lib/personal-growth-store.mjs';
 
   const dialog = document.querySelector<HTMLDialogElement>('[data-account-hub-dialog]');
@@ -252,7 +259,12 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
       const preview = store.fromImport(snapshot);
       pendingGrowthStore = store;
       pendingGrowthPreview = preview;
-      q('[data-hub-growth-summary]').textContent = describeGrowth(preview) + trialSummary(preview, store.read(), en);
+      let local;
+      try { local = store.read(); } catch { local = null; }
+      q('[data-hub-growth-summary]').textContent = describeGrowth(preview) + trialSummary(preview, local, en);
+      q('[data-hub-trial-policy]').hidden = !local?.trialEvents?.length;
+      q<HTMLSelectElement>('[data-hub-trial-choice]').value = 'replace';
+      q<HTMLSelectElement>('[data-hub-trial-choice]').disabled = false;
       q<HTMLButtonElement>('[data-hub-growth-save]').disabled = false;
       q('[data-hub-result-growth]').hidden = false;
       syncEmptyPlaceholder();
@@ -454,7 +466,10 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
       if (!pendingGrowthPreview || !pendingGrowthStore) return;
       try {
         growthUndoCheckpoint = pendingGrowthStore.checkpoint();
-        pendingGrowthStore.save(pendingGrowthPreview);
+        const choice = q<HTMLSelectElement>('[data-hub-trial-choice]');
+        const retain = !q('[data-hub-trial-policy]').hidden && choice.value === 'retain';
+        pendingGrowthStore.save(retain ? retainTrialRecords(pendingGrowthPreview, pendingGrowthStore.read()) : pendingGrowthPreview);
+        choice.disabled = true;
         q<HTMLButtonElement>('[data-hub-growth-save]').disabled = true;
         q('[data-hub-growth-undo]').hidden = !growthUndoCheckpoint;
         setStatus(en ? 'Saved personal growth for all tools in this region.' : '已保存为当前区服的个人养成，全站配队与算分工具可直接读取。', 'success');
@@ -468,6 +483,7 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
       try {
         pendingGrowthStore.restore(growthUndoCheckpoint);
         growthUndoCheckpoint = null;
+        q<HTMLSelectElement>('[data-hub-trial-choice]').disabled = false;
         q('[data-hub-growth-undo]').hidden = true;
         q<HTMLButtonElement>('[data-hub-growth-save]').disabled = false;
         setStatus(en ? 'Restored previous personal growth.' : '已撤销本次保存并恢复原养成档案。', 'info');

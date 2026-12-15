@@ -35,14 +35,14 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
         self.assertEqual(self.inventory['coverage']['completeDefinitions'], 214)
         self.assertEqual(sum(len(s['effects']) for s in self.skills.values()), 1800)
 
-    def test_known_combo_difference_blocks_calculation_not_summary(self):
-        blocked = [s for s in self.skills.values() if s['consumers']['score']['status'] == 'blocked']
-        self.assertEqual({s['key'] for s in blocked}, {f'GekisouSkill:{n}' for n in [12, 13, 18, 19]})
-        self.assertEqual(sum(len(s['effects']) for s in blocked), 30)
-        for s in blocked:
+    def test_combo_runtime_covers_the_audited_lifetimes_and_root_timestamps(self):
+        skills = [self.skills[f'GekisouSkill:{n}'] for n in [12, 13, 18, 19]]
+        self.assertEqual(sum(len(s['effects']) for s in skills), 30)
+        for s in skills:
+            self.assertEqual(s['consumers']['score']['status'], 'conditional')
             self.assertEqual(s['expressionStatus'], 'complete')
             self.assertEqual(s['consumers']['summary']['status'], 'derivable')
-            self.assertEqual(s['consumers']['team']['status'], 'blocked')
+            self.assertEqual(s['consumers']['team']['status'], 'conditional')
             self.assertFalse(s['consumers']['summary']['integrated'])
         single = self.skills['GekisouSkill:13']['effects'][-1]
         self.assertEqual(single['timing']['installTime'], 'last_combo_judgement')

@@ -14,6 +14,7 @@ event-efficiency-tool[data-trial-active] {
   & .tt-panel{background:var(--theme-surface);border:1px solid var(--edge);border-radius:12px;padding:16px 20px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
   & .tt-progress{gap:5px;padding-block:8px}
   & :is(.tt-line,.tt-buttons,.tt-bar,.tt-dock,.tt-track){display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+  & .tt-presets{flex-wrap:wrap}
   & .tt-text{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
   & .tt-line .tt-text:last-child{text-align:right;flex:none;color:var(--theme-accent)}
   & .tt-line .tt-text:last-child b{font-size:18px}
@@ -49,6 +50,7 @@ event-efficiency-tool[data-trial-active] {
   & .tt-task[aria-pressed=true]:after{background:var(--theme-accent);border-color:var(--theme-accent)}
   & .tt-task[aria-pressed=true]:before{content:"";position:absolute;right:12px;top:15px;width:9px;height:5px;border:solid var(--theme-surface);border-width:0 0 1.5px 1.5px;transform:rotate(-45deg);z-index:1}
   & label{display:grid;gap:5px;font-size:13px;font-weight:600;min-width:0}
+  & label input{width:100%;min-width:0;min-height:40px;padding-inline:10px}
   & label select{width:100%;min-width:0;height:38px;font-weight:400;font-size:14px}
   & .tt-split{border-top:1px solid var(--edge);padding-top:12px;gap:0}
   & .tt-column{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-content:start;padding-right:18px}

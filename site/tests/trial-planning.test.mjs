@@ -49,6 +49,9 @@ test('joint completion uses the same clear, after-skill peak and judgement cutof
    sections:[{missionType:3,just,rawJust:1},{missionType:3,just:160},{missionType:1,maxCombo:250,combo:1},{missionType:2,luckPoints:110}]});
  const result=summarizeTrials(active,[sample(1000,true,350,0),sample(1000,false,350,0),sample(1000,true,200,1),sample(0,true,350,0)]);
  assert.equal(result.joint,1);
+ assert.deepEqual(result.rounds[0].missed,[]);
+ assert.deepEqual(result.rounds[1].missed,[active[2].id]);
+ assert.equal(result.rounds[3].cleared,false);
  assert.deepEqual(result.metrics.map(r=>r.met),[3,2,2,2,3,3]);
  assert.throws(()=>summarizeTrials([tasks[60]],[sample(1000,true,350,0)]),/核实/);
 });
@@ -71,4 +74,27 @@ test('unverified score is separated from playable section tasks',()=>{
  assert.deepEqual(plan.groups.map(g=>g.mode),['gekisou','gekisou']);
  const future=planTrials(data,[tasks[0]],{trackId:'music-2'});
  assert.deepEqual(future.blocked,[tasks[0]]);
+});
+
+test('trial score previews compare two scoring modes without claiming task success',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ const {rules,chart,draft}=fixture();
+ const request={tasks:[tasks[60]],mode:'gekisou',draft,scope:'fixed',profile:'ideal'};
+ const first=await evaluateTrialChart(rules,{...request,sectionRank:1},chart,chart);
+ const last=await evaluateTrialChart(rules,{...request,sectionRank:5},chart,chart);
+ const a=first.results[0],b=last.results[0];
+ assert.equal(a.reference.cleared,5);
+ assert.equal(a.reference.free,b.reference.free);
+ assert.ok(a.reference.free>0&&a.reference.contribution>b.reference.contribution);
+ assert.ok(!('joint' in a)&&!('metrics' in a));
+});
+test('saving a new inventory can retain same-account trial data without changing its timestamp',async()=>{
+ const {retainTrialRecords,trialSummary}=await import('../src/lib/trial-progress.mjs');
+ const local={trialReadAt:'2026-12-11',trialEvents:[{eventId:8,manual:true,progresses:[{tryType:6,level:12}],musicScores:[]}]};
+ const incoming={inventory:{new:true},trialReadAt:'2026-12-12',trialEvents:[]};
+ assert.match(trialSummary(incoming,local,false),/清空/);
+ assert.deepEqual(retainTrialRecords(incoming,local),{...local,inventory:incoming.inventory});
+ assert.deepEqual(incoming.trialEvents,[]);
+ assert.throws(()=>retainTrialRecords(incoming,null),/重新导入/);
 });

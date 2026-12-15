@@ -6,7 +6,8 @@ self.onmessage=async({data})=>{
   const {rules,group,settings}=data;
   const {tasks,mode,charts}=group;
   const sections=tasks.filter(t=>t.section);
-  const pool=[],evaluations=[];
+  const pool=[],evaluations=[],retained=new Map();
+  const scoreTask=tasks.some(t=>[99,123].includes(t.kind));
   let index=0,done=0,failed=0;
   const limit=settings.complete?charts.length:6;
   // Retain only the lightweight chart ranking plus the shortlist.
@@ -29,7 +30,12 @@ self.onmessage=async({data})=>{
           if(tasks.some(t=>t.kind===158&&timeline.events.length<t.target))continue;
           const peaks=sections.map(t=>mostNotes(timeline,row.segments[t.id]));
           const opportunity=peaks.length?Math.min(...peaks.map((peak,i)=>peak.notes/sections[i].target)):0;
-          pool.push({...row,peaks,opportunity});
+          const entry={...row,peaks,opportunity:scoreTask?row.level:opportunity};
+          pool.push(entry);
+          if(!settings.complete&&settings.scope!=='charts'){
+            retained.set(entry,chart);
+            if(retained.size>limit)retained.delete([...retained.keys()].sort(compare).pop());
+          }
         }catch{failed++;}
         finally{postMessage({progress:'检查谱面 '+(++done)+' / '+charts.length});}
       }
@@ -37,11 +43,11 @@ self.onmessage=async({data})=>{
     pool.sort(compare);
     const candidates=pool.slice(0,limit);
     let issue='',invalid=0;
-    if(!tasks.some(t=>t.kind===123)&&settings.scope!=='charts'){
+    if(settings.scope!=='charts'){
       for(const row of candidates){
         postMessage({progress:'回放候选队伍 '+(evaluations.length+invalid+1)+' / '+candidates.length});
         try{
-          const report=await evaluateTrialChart(rules,{...settings,tasks,mode},row,await load(row));
+          const report=await evaluateTrialChart(rules,{...settings,tasks,mode},row,retained.get(row)??await load(row));
           evaluations.push(report);
         }catch(e){issue=e.message;invalid++;}
       }

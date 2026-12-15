@@ -27,7 +27,6 @@ export function trialFields(value){
 }
 export function trialSummary(next,previous,en){
   const events=next.trialEvents??[];
-  const manual=previous?.trialEvents?.some(e=>e.manual);
   if(!events.length&&!previous?.trialEvents?.length)return '';
   const summary=events.map(e=>en?'Trial #'+e.eventId+' · '+e.progresses.length+' categories, '+e.musicScores.length+' scores':
     '试炼 #'+e.eventId+' · '+e.progresses.map(r=>(trialNames[r.tryType-1]??r.tryType)+' '+trialLevel(r.level)).join('、')+' · '+e.musicScores.length+' 首纪录');
@@ -41,8 +40,18 @@ export function trialSummary(next,previous,en){
     });
     if(changes.length)summary.push((en?'Local changes · ':'本地与同步差异 · ')+changes.join('、'));
   }
-  if(manual||(!events.length&&previous?.trialEvents?.length))summary.push(en?'Saving will replace local trial records.':'保存将替换当前区服的试炼记录，包括手动进度。');
+  if(previous?.trialEvents?.length)summary.push(events.length?
+    (en?'Incoming progress replaces local trial records by default.':'默认用本次进度替换当前区服的试炼记录。'):
+    (en?'No trial records found. Replacing will clear local progress.':'本次未读取到试炼记录。使用本次记录会清空本地进度。'));
   return ' · '+summary.join(' / ');
+}
+
+export function retainTrialRecords(incoming,local){
+  if(!local?.trialEvents?.length)throw Error('本地试炼记录已变化，请重新导入。');
+  const next={...incoming,trialEvents:local.trialEvents};
+  if(local.trialReadAt)next.trialReadAt=local.trialReadAt;
+  else delete next.trialReadAt;
+  return next;
 }
 
 export function readTrial(profile,eventId){

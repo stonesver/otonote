@@ -33,6 +33,11 @@ self.onmessage=async({data})=>{
           const opportunity=peaks.length?Math.min(...peaks.map((peak,i)=>peak.notes/sections[i].target)):0;
           const entry={...row,peaks,judgements:timeline.events.length,
             opportunity:scoreTask?row.level:fewerNotes?-timeline.events.length:opportunity};
+          const just=peaks.find(peak=>peak.group===6);
+          if(just){
+            const range=timeline.gekisouRanges[just.index-1];
+            entry.justDurationMs=range.endMs-range.startMs;
+          }
           pool.push(entry);
           if(!settings.complete&&settings.scope!=='charts'){
             retained.set(entry,chart);

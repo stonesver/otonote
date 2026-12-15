@@ -503,6 +503,15 @@ export function openTrialTasks(host){
     if(plan.groups.length>results.size)result.append(btn('计算其余 '+(plan.groups.length-results.size)+' 组',runRemaining,'ui-btn-outline'));
     result.append(tabs({top:'推荐方案',songs:'逐曲结果',analysis:'详细分析'},page,v=>{page=v;render();scrollTop();},'tt-pages'));
     const pool=report.pool;
+    if(page!=='songs'&&(item?.excluded.length||item?.omitted)){
+      const coverage=node('details');
+      const pairs=item.excluded.reduce((n,row)=>n+row.pairs,0);
+      const message=[pairs&&pairs+' 个配对',item.omitted&&item.omitted+' 支候选队伍'].filter(Boolean).join('、');
+      coverage.append(node('summary','部分技能暂不支持 · 已跳过 '+message));
+      for(const row of item.excluded)coverage.append(node('p',(cards.get(row.supportId)?.displayName??row.supportId)+' · '+row.pairs+' 个配对'));
+      coverage.append(node('p','结果仅比较已支持的队伍，卡库和已保存队伍保持原样。'));
+      result.append(coverage);
+    }
     const note=report.issue||(report.pool.length?'本次仅筛选谱面。':'没有可回放的匹配谱面，请更换难度或歌曲。');
     const summaryValue=v=>v.reference?(v.reference.free?.toLocaleString()??'未通关'):v.joint+'/'+v.count;
     if(!item)result.append(node('p',note));

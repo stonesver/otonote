@@ -4,7 +4,7 @@ import {maximumPairing} from './scoring-rules/maximum-pairing.mjs';
 import {createFormationCalculator} from './scoring-rules/formation-power.mjs';
 import {createFormalSkillResolver} from './scoring-rules/formal-skills.mjs';
 import {createPerformanceSongCalculator} from './scoring-rules/formal-performance-replay.mjs';
-import {createGekisouSongCalculator,gekisouOrderSeed} from './scoring-rules/gekisou-song-score.mjs';
+import {compileGekisouEffects,createGekisouSongCalculator,gekisouOrderSeed} from './scoring-rules/gekisou-song-score.mjs';
 import {createPerformanceScenario} from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
 import {UnsupportedSkillMechanismError} from '../../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
 import {createEventEfficiency} from './scoring-rules/event-efficiency.mjs';
@@ -19,7 +19,32 @@ export function helpsTrialJudgement(task,effect){
     effect.targets.some(grade=>grade<=cutoff);
 }
 
-function focusFor(rules,input,tasks){
+// Additional JUST seed. Count a member's best eligible increase at its actual
+// level, weighted by the fraction of the target section its window can cover.
+// Full LIFE is only the seed assumption. Scoring still uses the player's replay.
+function justSeed(rules,input,durationMs){
+  const cache=new Map();
+  const bands=new Map(rules.tables.Character.map(c=>[c._id,c._bandID]));
+  return (slot,member)=>{
+    const a=slot.memberCardId,b=slot.supportCardId+':'+bands.get(member._characterID);
+    if(!cache.has(a)||!cache.has(b)){
+      const effects=compileGekisouEffects(rules,{slots:[slot],modifiers:input.draft.modifiers},false,[3]);
+      let count=0,utility=0;
+      for(const e of effects){
+        if(!e.active)continue;
+        const r=e.definition,ms=r._activationTimeSecond*1000;
+        const coverage=ms?Math.min(1,ms/durationMs):1;
+        if(e.kind==='member'&&e.operator.countChannel==='just')count=Math.max(count,r._effectValue*coverage);
+        if(e.kind==='support'&&(e.operator.windowExpansion||e.operator.convert))utility+=coverage;
+      }
+      cache.set(a,count);
+      cache.set(b,utility);
+    }
+    return Math.round(100*(cache.get(a)+cache.get(b)));
+  };
+}
+
+function focusFor(rules,input,tasks,excluded,just){
   const power=createFormationCalculator(rules);
   const resolve=createFormalSkillResolver(rules,{dynamic:true});
   const byId=rows=>new Map(rows.map(row=>[row._id,row._gekisouMissionType]));
@@ -31,12 +56,21 @@ function focusFor(rules,input,tasks){
     const member=power.card(edge.member,'member'),support=power.card(edge.support,'support');
     const skills=[members.get(member._gekisouSkillID),supports.get(support._gekisouSupportSkillId01),supports.get(support._gekisouSupportSkillId02)];
     const slot={memberCardId:edge.member,supportCardId:edge.support};
-    const effects=resolve({slots:[slot],modifiers:input.draft.modifiers})[0].supportEffects;
+    let effects,boost=0;
+    try{
+      effects=resolve({slots:[slot],modifiers:input.draft.modifiers})[0].supportEffects;
+      if(just)boost=just(slot,member);
+    }catch(error){
+      if(!(error instanceof UnsupportedSkillMechanismError))throw error;
+      cache.set(edge.key,null);
+      excluded.set(edge.support,(excluded.get(edge.support)??0)+1);
+      return null;
+    }
     const heal=effects.some(e=>e.type===3001&&e.active);
     const convert=tasks.filter(task=>effects.some(e=>helpsTrialJudgement(task,e))).length;
     const value=Number(tasks.some(t=>t.kind===156)&&heal)+convert
       +skills.filter(m=>focus.includes(m)).length;
-    const stats={value,heal};
+    const stats={value,heal,boost};
     cache.set(edge.key,stats);
     return stats;
   };
@@ -53,27 +87,35 @@ async function candidates(rules,request,row,eventAdapters){
   if(mode==='trial')next.modifiers.event={id:tasks[0].eventId,sourceReleaseId:rules.sourceReleaseId};
   if(scope==='fixed'){
     if(next.slots.some(s=>!s.memberCardId||!s.supportCardId))throw Error('请选择完整的固定队伍。');
-    return [next];
+    return {teams:[next],excluded:[]};
   }
   const input=resolveSearchInput(rules,next,{scope,inventory,constraints:bandId?{bandId}:{}});
   const models=await compilePairingModels(rules,input,{eventAdapters});
-  const focus=focusFor(rules,input,tasks);
+  const excluded=new Map();
+  const just=row.justDurationMs?justSeed(rules,input,row.justDurationMs):null;
+  const focus=focusFor(rules,input,tasks,excluded,just);
   const requireHeal=allHeal&&tasks.some(t=>t.kind===156);
   const seeds=[];
   const priority=1+5*models.reduce((bound,m)=>m.edges.reduce((max,e)=>Math.max(max,e.weight),bound),0);
+  const goals=just?['value','power','boost']:['value','power'];
   for(const model of models){
-    const edges=requireHeal?model.edges.filter(edge=>focus(edge).heal):model.edges;
-    for(const specialized of [true,false]){
+    // Neither the power seed nor the mission seed may use unresolved pairs.
+    const edges=model.edges.filter(edge=>{
+      const info=focus(edge);
+      return info&&(!requireHeal||info.heal);
+    });
+    for(const goal of goals){
       const match=maximumPairing({edges,requiredMembers:[model.leader],
-        weight:edge=>edge.weight+(specialized?priority*focus(edge).value:0)});
-      if(match)seeds.push({specialized,weight:match.weight,leader:model.leader,edges:match.edges});
+        weight:edge=>edge.weight+(goal==='power'?0:priority*focus(edge)[goal])});
+      if(match)seeds.push({goal,weight:match.weight,leader:model.leader,edges:match.edges});
     }
   }
+  if(!seeds.length&&excluded.size)throw Error('部分配对的技能暂不支持，剩余卡牌无法按当前条件组队。请调整卡库或筛选条件。');
   if(!seeds.length)throw Error(requireHeal?'无法组成五张生效的恢复留影，请取消全奶或调整卡库。':'未找到支持计算的配对，请调整卡库或乐队。');
   const teams=[];
   // Compare both mission-oriented and high-power pairings, with distinct captains.
-  for(const specialized of [true,false]){
-    const top=seeds.filter(v=>v.specialized===specialized).sort((a,b)=>b.weight-a.weight).slice(0,3);
+  for(const goal of goals){
+    const top=seeds.filter(v=>v.goal===goal).sort((a,b)=>b.weight-a.weight).slice(0,goal==='boost'?1:3);
     for(const {leader,edges} of top){
       const team=draftFromPairing(input,leader,edges);
       if(teams.some(t=>JSON.stringify(t.slots)===JSON.stringify(team.slots)))continue;
@@ -86,14 +128,14 @@ async function candidates(rules,request,row,eventAdapters){
       teams.push(team);
     }
   }
-  return teams;
+  return {teams,excluded:[...excluded].map(([supportId,pairs])=>({supportId,pairs}))};
 }
 
 export async function evaluateTrialChart(rules,request,row,chart){
   const {mode,tasks,profile='steady'}=request;
   const scoreReference=tasks.length===1&&tasks[0].kind===123;
   const eventAdapters=mode==='trial'?[createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:tasks[0].eventId}).challengeAdapter(rules)]:[];
-  const teams=await candidates(rules,request,row,eventAdapters);
+  const {teams,excluded}=await candidates(rules,request,row,eventAdapters);
   const players=Array.from({length:5},(_,i)=>{
     const performance=createPerformanceScenario(rules,chart,{profile,...request.custom},i);
     performance.skillOrder=performance.skillOrder.map(j=>(j+i)%5);
@@ -129,11 +171,12 @@ export async function evaluateTrialChart(rules,request,row,chart){
       results.push({team,...summary});
     }catch(error){
       if(!(error instanceof UnsupportedSkillMechanismError))throw error;
+      if(request.scope==='fixed')throw Error('固定队伍含暂未支持的技能，无法可靠评估。队伍未被替换。');
       omitted++;
     }
   }
   if(!results.length)throw Error('候选含未支持技能，无法可靠评估。');
-  return {row,results:results.sort(compareTrial),omitted};
+  return {row,results:results.sort(compareTrial),omitted,excluded};
 }
 export function compareTrial(a,b){
   if(a.reference)return b.reference.cleared-a.reference.cleared||b.reference.free-a.reference.free||

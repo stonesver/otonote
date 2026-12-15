@@ -49,6 +49,21 @@ EVENT_TABLES = ('LiveScoreRank', 'LiveChallengePoint', 'ChallengeMusic', 'TryMus
 CONTENT_TABLES = (*EVENT_TABLES, 'BandItemLevel')
 
 
+TRIAL_FIELDS = {
+    'TryMission': ('_id', '_eventId', '_missionType', '_level', '_tryType',
+                   '_achievementCount', '_value', '_isEx', '_isTryMusicOnly',
+                   '_isAssistDisallowed', '_liveMusicType', '_useMusicDifficulty',
+                   '_musicDifficulty', '_musicLevel', '_notesJudgement', '_bandId'),
+    'TryLevelReward': ('_eventId', '_level', '_rewardIds'),
+    'TryMusicTotalScoreReward': ('_eventId', '_totalScore', '_rewardIds'),
+}
+
+
+def project_trial_rows(name, rows):
+    fields = TRIAL_FIELDS[name]
+    return [{key: row[key] for key in fields} for row in rows]
+
+
 def bind_scoring_rules(master: Path, release: str, baseline=None):
     """Reuse the implemented model with current parameters, independently of releases.
 
@@ -81,35 +96,19 @@ def bind_scoring_rules(master: Path, release: str, baseline=None):
             tables[name] = rows
             hashes[f'Master{name}'] = hashlib.sha256(raw).hexdigest()
     # Mission availability is independent of score and event reward coverage.
-    mission_path = master / 'MasterTryMission.json'
-    if mission_path.is_file():
-        raw = mission_path.read_bytes()
-        try:
-            missions = json.loads(raw)['_allData']
-        except (ValueError, KeyError, TypeError):
-            missions = None
-        if isinstance(missions, list) and all(isinstance(row, dict) for row in missions):
-            fields = ('_id', '_eventId', '_missionType', '_level', '_tryType',
-                      '_achievementCount', '_value', '_isEx', '_isTryMusicOnly',
-                      '_isAssistDisallowed', '_liveMusicType', '_useMusicDifficulty',
-                      '_musicDifficulty', '_musicLevel', '_notesJudgement', '_bandId')
-            tables['TryMission'] = [{key: row[key] for key in fields} for row in missions
-                                    if all(key in row for key in fields)]
-            hashes['MasterTryMission'] = hashlib.sha256(raw).hexdigest()
-    for name, threshold in [('TryLevelReward', '_level'), ('TryMusicTotalScoreReward', '_totalScore')]:
-        reward_path = master / f'Master{name}.json'
-        if 'TryMission' not in tables or not reward_path.is_file():
+    for name in TRIAL_FIELDS:
+        path = master / f'Master{name}.json'
+        if not path.is_file() or (name != 'TryMission' and 'TryMission' not in tables):
             continue
-        raw = reward_path.read_bytes()
+        raw = path.read_bytes()
         try:
-            rewards = json.loads(raw)['_allData']
+            rows = json.loads(raw)['_allData']
+            if not isinstance(rows, list):
+                continue
+            tables[name] = project_trial_rows(name, rows)
         except (ValueError, KeyError, TypeError):
             continue
-        fields = ('_eventId', threshold, '_rewardIds')
-        if isinstance(rewards, list):
-            tables[name] = [{key: row[key] for key in fields} for row in rewards
-                            if isinstance(row, dict) and all(key in row for key in fields)]
-            hashes[f'Master{name}'] = hashlib.sha256(raw).hexdigest()
+        hashes[f'Master{name}'] = hashlib.sha256(raw).hexdigest()
     # The event threshold calculator needs the current song rank group too.
     music = {r['_id']: r for r in json.loads((master/'MasterLiveMusic.json').read_text())['_allData']}
     for song in tables['LiveMusic']:

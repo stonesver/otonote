@@ -166,3 +166,50 @@ test('manual timing inputs change judgement outcomes for the same fixed team and
  assert.equal(exact.results[0].joint,5);
  assert.ok(loose.results[0].joint<5);
 });
+
+test('unsupported ordinary skills exclude just their pairs, with an explicit fixed-team failure',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ const {rules,chart,draft}=fixture();
+ const t=rules.tables;
+ const support={...t.SupportCard[0],_id:90,_supportSkillId01:90077};
+ t.SupportCard.push(support);
+ for(let level=1;level<=5;level++)t.SupportSkillEffect.push({
+   ...t.SupportSkillEffect[0],_id:90000+level,_supportSkillID:90077,_level:level,
+   _skillEffectType:3003,_skillTriggerType:1,_skillTriggerConditionGroup:424,_skillConditionGroup:0,
+   _effectExecuteLimitCount:1,_skillReleaseConditionGroup:0,_skillCumulativeConditionID:0,_maxEffectValue:0
+ });
+ const request={mode:'ordinary',tasks:[tasks[15]],profile:'ideal',draft};
+ const report=await evaluateTrialChart(rules,{...request,scope:'reference'},chart,chart);
+ assert.deepEqual(report.excluded,[{supportId:'support-card-90',pairs:5}]);
+ for(const result of report.results)assert.ok(result.team.slots.every(s=>s.supportCardId!=='support-card-90'));
+ draft.slots[0].supportCardId='support-card-90';
+ await assert.rejects(evaluateTrialChart(rules,{...request,scope:'fixed'},chart,chart),/固定队伍含暂未支持/);
+ assert.equal(draft.slots[0].supportCardId,'support-card-90');
+ t.SupportCard.at(-1)._supportSkillId01=912345;
+ await assert.rejects(evaluateTrialChart(rules,{...request,scope:'reference'},chart,chart),/Missing skill/);
+});
+test('the published catalog start date applies when an older rule projection omits it',()=>{
+ const copied=structuredClone(data);
+ copied.tracks[1].startAt='2099/01/01 12:00:00';
+ delete copied.rules.tables.LiveMusic[1]._startAt;
+ assert.deepEqual(trialCharts(copied,tasks[0],'all','ordinary').map(c=>c.title),['a']);
+ assert.deepEqual(trialCharts(copied,tasks[0],'all','trial').map(c=>c.title),['b']);
+});
+
+test('JUST search keeps a long count bonus candidate even when it loses the power tie',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ const {rules,chart,draft}=fixture({missions:[3,3,3],copies:0});
+ const members=rules.tables.MemberCard;
+ for(const member of members)member._gekisouSkillID=1;
+ // Same character and power as the first card, but a full-section counter.
+ members.push({...members[0],_id:91,_gekisouSkillID:17});
+ const inventory={memberCardIds:members.map(m=>'member-card-'+m._id),
+   supportCardIds:rules.tables.SupportCard.map(s=>'support-card-'+s._id),growth:{}};
+ for(const id of [...inventory.memberCardIds,...inventory.supportCardIds])inventory.growth[id]={level:1,rank:1,awake:1};
+ const request={tasks:[tasks[75]],mode:'gekisou',draft,scope:'owned',inventory,profile:'ideal'};
+ const report=await evaluateTrialChart(rules,request,{...chart,justDurationMs:5000},chart);
+ assert.ok(report.results[0].team.slots.some(s=>s.memberCardId==='member-card-91'));
+ assert.ok(report.results[0].metrics[0].best>report.results.at(-1).metrics[0].best);
+});

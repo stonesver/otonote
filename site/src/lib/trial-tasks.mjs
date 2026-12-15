@@ -44,7 +44,7 @@ export function trialCharts(data,task,chosen='all',mode=null,now=Date.now()) {
     if(task.difficulty && difficulties.indexOf(chart.difficulty)<difficulties.indexOf(task.difficulty))return [];
     if(task.levelFloor && !(chart.level>=task.levelFloor))return [];
     if((mode==='trial'||task.trialOnly)&&!trial.has(chart.trackId))return [];
-    if(mode!=='trial'&&!task.trialOnly&&eventTimestamp(song._startAt,'global')>now)return [];
+    if(mode!=='trial'&&!task.trialOnly&&eventTimestamp(song._startAt||track.startAt,'global')>now)return [];
     if(task.kind===158&&chart.fullComboCount!=null&&chart.fullComboCount<task.target)return [];
     if(task.band && !track.bandIds?.includes('band-'+task.band))return [];
     const sections=[1,2,3].filter(i=>song['_gekisouMission'+i]===task.section);

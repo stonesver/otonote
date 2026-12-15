@@ -181,7 +181,7 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
   } from '../lib/account-sync-hub.mjs';
   import { loadTeamWorkspaceData } from '../lib/shared-team-loader.mjs';
   import { getActiveToolTeamContext } from '../lib/shared-team-context.mjs';
-  import { retainTrialRecords, trialSummary } from '../lib/trial-progress.mjs';
+  import { keepLocalTrialByDefault, retainTrialRecords, trialSummary } from '../lib/trial-progress.mjs';
   import { createPersonalGrowthStore } from '../lib/personal-growth-store.mjs';
 
   const dialog = document.querySelector<HTMLDialogElement>('[data-account-hub-dialog]');
@@ -196,6 +196,7 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
     let currentArenaScope: { serverId?: string; seasonId?: string; bandId?: string; label?: string } | null = null;
     let pendingGrowthPreview: ReturnType<ReturnType<typeof createPersonalGrowthStore>['fromImport']> | null = null;
     let pendingGrowthStore: ReturnType<typeof createPersonalGrowthStore> | null = null;
+    let growthCheckpoint: string | null = null;
     let growthUndoCheckpoint: string | null = null;
     let latestGachaSnapshot: unknown = null;
     let currentServerId: string | null = null;
@@ -261,9 +262,12 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
       pendingGrowthPreview = preview;
       let local;
       try { local = store.read(); } catch { local = null; }
-      q('[data-hub-growth-summary]').textContent = describeGrowth(preview) + trialSummary(preview, local, en);
+      growthCheckpoint = store.checkpoint();
+      growthUndoCheckpoint = null;
+      q('[data-hub-growth-undo]').hidden = true;
+      q('[data-hub-growth-summary]').textContent = [describeGrowth(preview), trialSummary(preview, local, en)].filter(Boolean).join(' · ');
       q('[data-hub-trial-policy]').hidden = !local?.trialEvents?.length;
-      q<HTMLSelectElement>('[data-hub-trial-choice]').value = 'replace';
+      q<HTMLSelectElement>('[data-hub-trial-choice]').value = keepLocalTrialByDefault(preview, local) ? 'retain' : 'replace';
       q<HTMLSelectElement>('[data-hub-trial-choice]').disabled = false;
       q<HTMLButtonElement>('[data-hub-growth-save]').disabled = false;
       q('[data-hub-result-growth]').hidden = false;
@@ -465,10 +469,12 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
     q('[data-hub-growth-save]').addEventListener('click', () => {
       if (!pendingGrowthPreview || !pendingGrowthStore) return;
       try {
-        growthUndoCheckpoint = pendingGrowthStore.checkpoint();
+        if (growthCheckpoint !== pendingGrowthStore.checkpoint()) throw Error(en ? 'Your profile changed. Preview it again before saving.' : '预览后资料已变化，请重新读取后保存。');
         const choice = q<HTMLSelectElement>('[data-hub-trial-choice]');
         const retain = !q('[data-hub-trial-policy]').hidden && choice.value === 'retain';
         pendingGrowthStore.save(retain ? retainTrialRecords(pendingGrowthPreview, pendingGrowthStore.read()) : pendingGrowthPreview);
+        growthUndoCheckpoint = growthCheckpoint;
+        growthCheckpoint = pendingGrowthStore.checkpoint();
         choice.disabled = true;
         q<HTMLButtonElement>('[data-hub-growth-save]').disabled = true;
         q('[data-hub-growth-undo]').hidden = !growthUndoCheckpoint;
@@ -481,7 +487,9 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
     q('[data-hub-growth-undo]').addEventListener('click', () => {
       if (!growthUndoCheckpoint || !pendingGrowthStore) return;
       try {
+        if (growthCheckpoint !== pendingGrowthStore.checkpoint()) throw Error(en ? 'Your profile changed after saving. Undo would overwrite it.' : '保存后资料已变化，无法撤销覆盖新记录。');
         pendingGrowthStore.restore(growthUndoCheckpoint);
+        growthCheckpoint = growthUndoCheckpoint;
         growthUndoCheckpoint = null;
         q<HTMLSelectElement>('[data-hub-trial-choice]').disabled = false;
         q('[data-hub-growth-undo]').hidden = true;

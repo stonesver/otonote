@@ -119,10 +119,16 @@ test('rank affects individual multiplayer estimates and never changes the free-l
  assert.equal(high.metrics[1].met,5);
 });
 test('saving a new inventory can retain same-account trial data without changing its timestamp',async()=>{
- const {retainTrialRecords,trialSummary}=await import('../src/lib/trial-progress.mjs');
+ const {keepLocalTrialByDefault,retainTrialRecords,trialSummary}=await import('../src/lib/trial-progress.mjs');
  const local={trialReadAt:'2026-12-11',trialEvents:[{eventId:8,manual:true,progresses:[{tryType:6,level:12}],musicScores:[]}]};
  const incoming={inventory:{new:true},trialReadAt:'2026-12-12',trialEvents:[]};
- assert.match(trialSummary(incoming,local,false),/清空/);
+ assert.match(trialSummary(incoming,local,false),/默认保留.*清空/);
+ for(const backup of [{},incoming,{trialEvents:[{eventId:8,progresses:[],musicScores:[]}]}]){
+   assert.equal(keepLocalTrialByDefault(backup,local),true);
+ }
+ assert.equal(keepLocalTrialByDefault(incoming,null),false);
+ assert.equal(keepLocalTrialByDefault(local,local),false);
+ assert.equal(keepLocalTrialByDefault({trialEvents:[{progresses:[{tryType:1,level:0}],musicScores:[]}]},local),false);
  assert.deepEqual(retainTrialRecords(incoming,local),{...local,inventory:incoming.inventory});
  assert.deepEqual(incoming.trialEvents,[]);
  assert.throws(()=>retainTrialRecords(incoming,null),/重新导入/);

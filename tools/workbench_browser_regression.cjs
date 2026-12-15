@@ -329,11 +329,103 @@ async function checkTeamCenter(browser,base) {
   console.log('PASS team center: chart identity, event handoff, history and responsive drawers');
 }
 
+// Run with --trial against the Global HMT event 8 snapshot (mixed Lv.1 and trial-only EX LIFE).
+async function checkTrial(browser,base) {
+  const context=await browser.newContext({viewport:{width:360,height:812},isMobile:true,hasTouch:true});
+  const url=new URL('/global/zh-CN/tools/event-efficiency/?server=global-hmt&eventTask=trial&eventId=8',base);
+  const errors=[];
+  const visit=async()=>{
+    const page=await context.newPage();
+    page.on('pageerror',error=>errors.push(error.message));
+    await page.goto(url.href);
+    await page.locator('.tt-title').waitFor();
+    return page;
+  };
+  const page=await visit(),root=page.locator('.tt-workspace');
+  const press=(scope,name)=>scope.getByRole('button',{name,exact:true}).click();
+  const dialog=page.locator('dialog[open]');
+  const preset=async(name)=>{
+    await press(root,'编辑');await press(dialog,name);await press(dialog,'保存进度');
+  };
+  await preset('未开始');
+  const other=await visit();
+  await press(other.locator('.tt-workspace'),'编辑');
+  await preset('全类 Lv.5');
+  await other.locator('.tt-title').filter({hasText:'40 / 120'}).waitFor({state:'attached'});
+  await press(other.locator('dialog[open]'),'保存进度');
+  await other.locator('dialog[open]').getByText(/进度已变化/).waitFor();
+  await other.close();
+  await page.reload();
+  await root.getByText('试炼进度 40 / 120').waitFor();
+  const backup=await page.evaluate(()=>{
+    const value=JSON.parse(localStorage.getItem('ournotes:personal-growth:global:global-hmt'));
+    delete value.trialEvents;delete value.trialReadAt;
+    return JSON.stringify(value);
+  });
+  await press(root,'本地记录');
+  await page.locator('[data-hub-json-file]').setInputFiles({name:'legacy.json',mimeType:'application/json',buffer:Buffer.from(backup)});
+  await page.locator('[data-hub-trial-choice]').waitFor();
+  assert.equal(await page.locator('[data-hub-trial-choice]').inputValue(),'retain');
+  await page.locator('[data-hub-growth-save]').click();
+  await dialog.getByText('养成与队伍',{exact:true}).first().click();
+  await page.locator('#tw-tab-inventory').click();
+  const imports=page.locator('.tw-inventory-import');
+  await imports.locator('summary').click();
+  await imports.locator('textarea').fill(backup);
+  await press(imports,'预览导入');
+  assert.ok(await imports.getByRole('checkbox',{name:/保留本地试炼/}).isChecked());
+  await press(imports,'确认替换卡库与养成');
+  await page.locator('[data-team-workspace-close]').click();
+  await root.getByText('试炼进度 40 / 120').waitFor();
+
+  await preset('未开始');
+  assert.equal(await root.getByRole('progressbar').count(),8);
+  assert.equal(await root.getByLabel('演出方式').locator('option[value=stage]').count(),0);
+  await root.getByLabel('卡库范围').selectOption('reference');
+  await press(root,'指定歌曲');await dialog.locator('.tt-picker').first().click();
+  await press(root,'推荐完成计划');await root.locator('.team-search-placeholder').waitFor();
+  await press(root,'停止计算');await press(root,'推荐完成计划');
+  await root.getByText('8 项同时达标').waitFor();
+  assert.match(await root.innerText(),/模拟 5 局，5 局达标/);
+  await press(root,'详细分析');
+  for(const task of ['team','challenge']){
+    await page.locator('[data-event-task="'+task+'"]').click();
+    assert.equal(new URL(page.url()).searchParams.get('eventTask'),task);
+    await page.locator('.tc-trial-entry').click();
+    await root.locator('.tt-pages [aria-pressed=true]').filter({hasText:'详细分析'}).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('eventTask'),'trial');
+  }
+  await page.locator('[data-event-task=team]').click();await page.reload();
+  await page.locator('[data-event-task=team][aria-pressed=true]').waitFor();
+  assert.equal(await root.count(),0);
+  await page.locator('.tc-trial-entry').click();
+  await preset('已开 EX');
+  await press(root,'多项合做');await press(root,'清空');
+  for(const group of [2,6])await root.locator('.tt-task[data-group="'+group+'"]').click();
+  await root.getByLabel('卡库范围').selectOption('charts');
+  let workers=0;page.on('worker',()=>workers++);
+  await press(root,'推荐谱面');
+  await dialog.locator('.tt-picker').first().click();
+  assert.equal(workers,2);
+  await press(root,'记录本局结果');await dialog.locator('.tt-task').click();
+  await press(dialog,'确认记录 1 项');await press(dialog,'继续剩余 1 项');
+  await root.locator('.tt-list').waitFor();
+  assert.match(await root.innerText(),/JUST/);
+  assert.equal(workers,2,'continue uses the existing group report');
+  await press(root,'修改条件');await press(root,'撤销');
+  assert.equal(await root.locator('.tt-title').innerText(),'试炼进度 80 / 120');
+  assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+  assert.deepEqual(errors,[]);
+  await context.close();
+  console.log('PASS mobile trial progress, legacy backup, navigation, cancellation, batch reuse and undo');
+}
+
 async function main() {
   const base = new URL(process.argv[2] || 'http://127.0.0.1:4399');
   assert.ok(['localhost','127.0.0.1','[::1]'].includes(base.hostname), 'use a local preview');
   const browser = await playwright().chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL});
   try {
+    if(process.argv.includes('--trial'))return await checkTrial(browser,base);
     await checkTeamCenter(browser,base);
     for (const width of [1512,820,390,320]) {
       const page = await browser.newPage({viewport:{width,height:982}}), errors=[];

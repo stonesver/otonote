@@ -25,9 +25,14 @@ export function trialFields(value){
   const at=Date.parse(value.trialReadAt??value.exportedAt);
   return {trialEvents,...(Number.isFinite(at)?{trialReadAt:new Date(at).toISOString()}:{})};
 }
+export function keepLocalTrialByDefault(next,previous){
+  return !!previous?.trialEvents?.length&&!next.trialEvents?.some(e=>e.progresses.length||e.musicScores.length);
+}
+
 export function trialSummary(next,previous,en){
   const events=next.trialEvents??[];
   if(!events.length&&!previous?.trialEvents?.length)return '';
+  const missing=keepLocalTrialByDefault(next,previous);
   const summary=events.map(e=>en?'Trial #'+e.eventId+' · '+e.progresses.length+' categories, '+e.musicScores.length+' scores':
     '试炼 #'+e.eventId+' · '+e.progresses.map(r=>(trialNames[r.tryType-1]??r.tryType)+' '+trialLevel(r.level)).join('、')+' · '+e.musicScores.length+' 首纪录');
   for(const event of events){
@@ -40,10 +45,10 @@ export function trialSummary(next,previous,en){
     });
     if(changes.length)summary.push((en?'Local changes · ':'本地与同步差异 · ')+changes.join('、'));
   }
-  if(previous?.trialEvents?.length)summary.push(events.length?
+  if(previous?.trialEvents?.length)summary.push(!missing?
     (en?'Incoming progress replaces local trial records by default.':'默认用本次进度替换当前区服的试炼记录。'):
-    (en?'No trial records found. Replacing will clear local progress.':'本次未读取到试炼记录。使用本次记录会清空本地进度。'));
-  return ' · '+summary.join(' / ');
+    (en?'No trial records found. Local progress is kept by default. Replacing will clear it.':'本次没有试炼记录，默认保留本地进度。选择替换会清空本地进度。'));
+  return summary.join(' / ');
 }
 
 export function retainTrialRecords(incoming,local){

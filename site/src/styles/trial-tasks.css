@@ -26,6 +26,8 @@ event-efficiency-tool[data-trial-active] {
   & .tt-line .tt-text:last-child{text-align:right;flex:none;color:var(--theme-accent)}
   & .tt-line .tt-text:last-child b{font-size:18px}
   & .tt-meter{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px;min-width:0}
+  & .tt-category{display:grid;gap:2px;text-align:center;min-width:0}
+  & .tt-category small{font-size:12px;white-space:nowrap}
   & progress{width:100%;min-width:0;height:5px;border:0;border-radius:5px;background:var(--theme-surface-deep)}
   & progress::-webkit-progress-bar{background:var(--theme-surface-deep);border-radius:5px}
   & progress::-webkit-progress-value{background:var(--marker,var(--theme-accent));border-radius:5px}
@@ -148,12 +150,19 @@ event-efficiency-tool[data-trial-active] {
     & .task-dialog-body>button:not(.tt-task,.tt-picker){width:fit-content}
   }
 }
-@media(min-width:761px) and (max-width:920px){
-  .task-studio .task-workbench .tt-workspace {
-    & .tt-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-    & .tt-controls .tt-performance{grid-row:auto;grid-column:span 2;width:fit-content}
-    & .tt-metrics:has(>:nth-child(4)){grid-template-columns:1fr}
+@media(min-width:761px) and (max-width:1280px){
+  .task-studio .task-workbench .tt-workspace .tt-progress{
+    display:grid;grid-template-columns:1fr auto;
+    & .tt-meter{grid-column:1/-1;grid-row:2}
+    row-gap:4px;
   }
+  .task-studio .task-workbench .tt-workspace .tt-controls:has(>label:nth-child(3)){
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;
+    & .tt-performance{grid-row:auto;grid-column:span 2;width:fit-content}
+  }
+}
+@media(min-width:761px) and (max-width:920px){
+  .task-studio .task-workbench .tt-workspace .tt-metrics:has(>:nth-child(4)){grid-template-columns:1fr}
 }
 @media(min-width:1100px){
   html[data-shell=sidebar] .task-studio .task-workbench .tt-workspace .tt-dock{
@@ -167,6 +176,8 @@ event-efficiency-tool[data-trial-active] {
   .task-studio .task-workbench :is(.tt-workspace,.tt-dialog){
     & .tt-panel{padding:12px;gap:9px}
     & .tt-progress{padding-block:6px;gap:3px}
+    & .tt-progress .tt-line:first-child{flex-wrap:wrap}
+    & .tt-meter{grid-template-columns:repeat(4,minmax(0,1fr));gap:5px 8px}
     & .tt-target>.tt-line:first-child h2{display:none}
     & .tt-target>.tt-line:first-child .tt-tabs{width:100%}
     & .tt-title{font-size:13px}
@@ -175,7 +186,6 @@ event-efficiency-tool[data-trial-active] {
     & .tt-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
     & .tt-task{padding:8px;font-size:12px;min-height:64px}
     & .tt-task .tt-line{padding-right:17px}
-    & .tt-task strong{font-size:11px}
     & .tt-task:after{right:5px;top:8px;width:14px;height:14px}
     & .tt-task[aria-pressed=true]:before{right:8px;top:11px;width:8px}
     & .tt-split{grid-template-columns:minmax(0,1fr)}

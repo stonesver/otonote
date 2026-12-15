@@ -240,15 +240,28 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  q('[data-event-task="challenge"]').textContent='活动曲冲分';
  const missionAction=button('试炼任务','tc-trial-entry');
  let trialActive=false;
- const closeTrial=()=>{
+ const rememberTask=()=>{
+   const url=new URL(location.href);
+   url.searchParams.set('eventId',eventSelect.value);
+   url.searchParams.set('eventTask',trialActive?'trial':host.dataset.task);
+   history.replaceState(history.state,'',url);
+ };
+ const leaveTrial=()=>{
    trialActive=false;
-   host.trialView?.close();
+   host.trialView?.suspend();
    host.removeAttribute('data-trial-active');
    missionAction.setAttribute('aria-pressed','false');
    for(const b of tabs.querySelectorAll('[data-event-task]'))b.setAttribute('aria-pressed',String(b.dataset.eventTask===host.dataset.task));
  };
- on(tabs,'click',e=>{if(e.target.closest('[data-event-task]'))closeTrial();});
- on(eventSelect,'change',closeTrial);
+ on(tabs,'click',e=>{
+   if(!e.target.closest('[data-event-task]'))return;
+   leaveTrial();rememberTask();
+ });
+ on(quickAction,'click',rememberTask);
+ on(eventSelect,'change',()=>{
+   host.trialView?.close();leaveTrial();
+   queueMicrotask(rememberTask);
+ });
  on(missionAction,'click',async()=>{
    trialActive=true;
    const {openTrialTasks}=await import('./trial-tasks-ui.mjs');
@@ -256,7 +269,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
    host.dataset.trialActive='true';
    for(const b of tabs.querySelectorAll('[data-event-task]'))b.setAttribute('aria-pressed','false');
    missionAction.setAttribute('aria-pressed','true');
-   openTrialTasks(host);
+   openTrialTasks(host);rememberTask();
  });
  tabs.prepend(missionAction);
  if(new URLSearchParams(location.search).get('eventTask')==='trial'&&host.isTrial())queueMicrotask(()=>missionAction.click());

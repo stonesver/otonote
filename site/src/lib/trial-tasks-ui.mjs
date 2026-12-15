@@ -496,13 +496,14 @@ export function openTrialTasks(host){
     const p=plan.groups[group],item=report.evaluations[song],best=item?.results[variant];
     const result=box('tt-panel');
     if(plan.groups.length>1||opts.how==='multiple'){
-      result.append(line(node('h3','完成计划 · '+plan.groups.length+' 组'),box('tt-buttons',plan.groups.length>1&&btn('总览',overview),btn('比较分组',strategies))),
-        plan.groups.length>1?box('tt-tabs tt-groups',...plan.groups.map((g,i)=>{
+      result.append(line(node('h3','完成计划 · '+plan.groups.length+' 组'),box('tt-buttons',plan.groups.length>1&&btn('总览',overview),btn('比较分组',strategies))));
+      if(plan.groups.length>1)result.append(box('tt-tabs tt-groups',...plan.groups.map((g,i)=>{
           const b=btn(null,()=>pickGroup(i),'',group===i);
           const status=groupStatus(results.get(i));
           b.setAttribute('aria-label','第 '+(i+1)+' 组 · '+summary(g.tasks)+' · '+status);
           b.append(text('第 '+(i+1)+' 组',status.replace(' 同局达标','')));return b;
-        })):node('small',summary(p.tasks)));
+        })));
+      else if(!item||page==='songs')result.append(node('small',summary(p.tasks)));
     }
     if(plan.groups.length>results.size)result.append(btn('计算其余 '+(plan.groups.length-results.size)+' 组',runRemaining,'ui-btn-outline'));
     result.append(tabs({top:'推荐方案',songs:'逐曲结果',analysis:'详细分析'},page,v=>{page=v;render();scrollTop();},'tt-pages'));
@@ -544,15 +545,19 @@ export function openTrialTasks(host){
     const track=box('tt-track',songArtwork(tracks.get(z.trackId)),text(z.title,z.difficulty.toUpperCase()+' '+(z.displayLevel??z.level)),btn('换一首',()=>{page='songs';render();}));
     info.append(track,performanceLine(true));
     const format=n=>n==null?'无通关样本':n.toLocaleString();
-    if(ref)info.append(line(text('个人激奏均分 · 估算','各段假定第 '+ref.rank+' 名 · '+ref.cleared+'/'+best.count+' 局通关'),node('b',format(ref.contribution))));
+    const jointScore=ref&&p.tasks.length>1;
+    if(ref&&!jointScore)info.append(line(text('个人激奏均分 · 估算','各段假定第 '+ref.rank+' 名 · '+ref.cleared+'/'+best.count+' 局通关'),node('b',format(ref.contribution))));
     p.tasks.forEach((t,i)=>{
       const m=best.metrics[i],value=t.kind===77?(m.best?'FC':'未全连'):format(m.best);
       const gap=t.kind===157?m.best-t.target:t.target-m.best;
       const note=gap>0&&t.kind!==77?(t.kind===157?' · 超出 ':' · 差 ')+format(gap):'';
-      const row=line(text(title(t)+' · '+trialLevel(t.level)+(t.kind===123?' · 最佳':''),t.kind===123?'目标 ≥ '+format(t.target):details(t)),text(value,m.met+'/'+best.count+(t.kind===123?' 预估达标':' 达标')+note));
+      const score=t.kind===123;
+      const row=line(text(title(t)+' · '+trialLevel(t.level)+(score?' · 最佳':''),score?'目标 ≥ '+format(t.target):details(t)),
+        text(value,m.met+'/'+best.count+(score?' 预估达标':' 达标')+note));
       row.dataset.group=t.group;info.append(row);
     });
-    if(ref)info.append(node('small','按个人激奏最终分估算，含名次奖励。实际完成以游戏结算为准。'));
+    if(jointScore)info.append(node('small','各段假定第 '+ref.rank+' 名，含名次奖励。'+ref.cleared+'/'+best.count+' 局通关，个人均分 '+format(ref.contribution)+'。实际完成以游戏结算为准。'));
+    else if(ref)info.append(node('small','按个人激奏最终分估算，含名次奖励。实际完成以游戏结算为准。'));
     if(p.tasks.length>1)info.append(node('small','各项显示单项最佳值，同局达标按同一次回放统计。'));
     const life=p.tasks.some(t=>t.kind===156);
     if(life)info.append(node('small','最低结束 LIFE '+Math.min(...best.rounds.map(r=>r.life))+' · 局内最低 '+Math.min(...best.rounds.map(r=>r.lowestLife))));
@@ -574,13 +579,19 @@ export function openTrialTasks(host){
         }
         info.append(node('small','自由演出和房间分仅供对照，不参与任务排序。'));
       }
-      if(p.tasks.length>1||life||ref){
-        info.append(node('h3',p.tasks.length>1?'同局回放明细':ref?'个人激奏分明细':'LIFE 回放明细'));
+      if(p.tasks.length>1||life||ref||p.tasks.some(t=>t.section)){
+        info.append(node('h3',p.tasks.length>1?'同局回放明细':ref?'个人激奏分明细':life?'LIFE 回放明细':'单段回放明细'));
+        const goals=p.tasks.filter(t=>isGekisouGoal(t));
         best.rounds.forEach((r,i)=>{
           const outcome=!r.cleared?'未通关':r.missed.length?'未通过 · '+summary(p.tasks.filter(t=>r.missed.includes(t.id))):
             p.tasks.length>1?'全部达标':'达标';
           const name='样本 '+(i+1);
-          const stats=[ref&&'个人分 '+format(r.score),life&&('最低 LIFE '+r.lowestLife+' · 结束 LIFE '+r.life)].filter(Boolean).join(' · ');
+          const counts=goals.map(t=>{
+            const value=t.section?r.sections[t.id]:r.score;
+            return (t.section?title(t):'个人分')+' '+format(value)+(value<t.target?'（差 '+format(t.target-value)+'）':'');
+          });
+          if(life)counts.push('最低 LIFE '+format(r.lowestLife)+' · 结束 LIFE '+format(r.life));
+          const stats=counts.join(' · ');
           info.append(stats?text(name+' · '+outcome,stats):text(name,outcome));
         });
       }

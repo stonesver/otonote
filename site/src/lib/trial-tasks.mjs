@@ -190,6 +190,7 @@ export function summarizeTrials(tasks,samples){
   const life=tasks.some(t=>t.kind===156),score=tasks.some(t=>t.kind===123);
   const rounds=samples.map((s,i)=>({cleared:s.performance.life>0,
     ...(score?{score:s.score}:{}),
+    sections:Object.fromEntries(tasks.flatMap((t,j)=>t.section?[[t.id,values[j][i].value]]:[])),
     ...(life?{life:s.performance.life,lowestLife:s.performance.lowestLife}:{}),
     missed:tasks.filter((_,j)=>!values[j][i].met).map(t=>t.id)}));
   return {count:samples.length,joint,passed,shortfall,margin,metrics,rounds};

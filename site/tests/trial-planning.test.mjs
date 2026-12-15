@@ -49,6 +49,7 @@ test('joint completion uses the same clear, after-skill peak and judgement cutof
    sections:[{missionType:3,just,rawJust:1},{missionType:3,just:160},{missionType:1,maxCombo:250,combo:1},{missionType:2,luckPoints:110}]});
  const result=summarizeTrials(active,[sample(1000,true,350,0),sample(1000,false,350,0),sample(1000,true,200,1),sample(0,true,350,0)]);
  assert.equal(result.joint,1);
+ assert.deepEqual(result.rounds[0].sections,{[active[3].id]:350,[active[4].id]:250,[active[5].id]:110});
  assert.deepEqual(result.rounds[0].missed,[]);
  assert.deepEqual(result.rounds[1].missed,[active[2].id]);
  assert.equal(result.rounds[3].cleared,false);

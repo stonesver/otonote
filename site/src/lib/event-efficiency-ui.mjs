@@ -4,7 +4,8 @@ import {createEventTaskSelection,createEventPhaseSelection,defaultEventId} from 
 import {materializeTeamAssumptions} from './workbench-team-input.mjs';
 import {setupQuickOptions} from './tool-quick-options.mjs';
 import {currentEventDraft} from './event-team-view.mjs';
-import {teamHref} from './team-center-navigation.mjs';
+import {scopedStorageKey} from './game-servers.mjs';
+import {readTeamNavigation,teamEntryId,teamHref} from './team-center-navigation.mjs';
 import {setupEventYieldOptimizer} from './event-yield-ui.mjs';
 import {setupChallengeOptimizer} from './challenge-optimizer-ui.mjs';
 import {registerToolTeamContext, notifyToolTeamChanged, assertToolTeamCompatible} from './shared-team-context.mjs';
@@ -51,10 +52,31 @@ class EventEfficiencyTool extends HTMLElement {
   this.q('copy-bonus').addEventListener('click',()=>{if(this.rewardBP!=null){this.q('challenge-bonus').value=this.rewardBP/100;this.q('challenge-point-bonus').value=this.eventPointBP/100;this.render();}});
   this.q('save').addEventListener('click',()=>{if(this.current){this.saved={...this.current};this.render();}});
   const bonusPanel=this.querySelector('.event-quick-bonus');
+  const key=scopedStorageKey('team-center');
+  const entryId=teamEntryId();
+  const restoreId=new URLSearchParams(location.hash.slice(1)).get('event-state');
+  let restored=history.state.eventSelection;
+  const saved=readTeamNavigation('event:ordinary')?.eventSelection;
+  if(saved&&(saved.entryId===entryId||saved.entryId===restoreId))restored=saved;
+  if(restored?.key!==key||restored.eventId!==eventId||restored.release!==this.data.rules.sourceReleaseId)restored=null;
   const initialTask=['team','challenge','quick'].includes(linked.get('eventTask'))?linked.get('eventTask'):'team';
   const songState=()=>({selectedSongId:this.draft.selectedSongId,selectedDifficulty:this.draft.selectedDifficulty,mode:this.q('mode').value,songScope:this.q('yield-songs').value});
-  this.yieldPhases=createEventPhaseSelection(initialTask==='team'?songState():{selectedSongId:null,selectedDifficulty:null,mode:'ordinary',songScope:'all'});
-  const selections=createEventTaskSelection(initialTask,songState());
+  const initial=restored?.tasks[initialTask];
+  if(initial){
+   this.q('mode').value=initial.mode;
+   this.q('yield-songs').value=initial.songScope;
+   this.q('pool').value=restored.pool;
+   this.draft.selectedSongId=initial.selectedSongId;
+   this.draft.selectedDifficulty=initial.selectedDifficulty;
+  }
+  const selections=createEventTaskSelection(initialTask,songState(),restored?.tasks);
+  this.yieldPhases=createEventPhaseSelection(selections.snapshot(songState()).team,restored?.phases);
+  this.eventSelection=()=>{
+   // Progress is an overlay. Its return destination is yield, even after a rush shortcut.
+   const task=this.hasAttribute('data-trial-active')?'trial':this.dataset.task;
+   return {key,entryId,task,eventId:this.q('event').value,release:this.data.rules.sourceReleaseId,
+    pool:this.q('pool').value,tasks:selections.snapshot(songState()),phases:this.yieldPhases.snapshot()};
+  };
   const setTask=requested=>{
    const trial=this.isTrial(),task=trial&&requested==='quick'?'team':requested;
    const {mode,songScope,...selection}=selections.switchTo(task,songState());
@@ -94,17 +116,24 @@ class EventEfficiencyTool extends HTMLElement {
  disconnectedCallback(){this.taskWorkbench?.destroy();this.teamWorkspaceCleanup?.();this.shortcuts?.destroy();this.challengeOptimizer?.destroy();this.yieldOptimizer?.destroy();}
  rememberEventTask(){
   const url=new URL(location.href),params=url.searchParams;
-  const task=this.hasAttribute('data-trial-active')?'trial':this.dataset.task;
-  // Trial progress reopens over the yield tab. Never seed it with a rush chart.
-  if(task==='challenge'||params.get('eventTask')==='challenge'){
-   const chart=task==='trial'?null:this.draft;
-   for(const [key,value] of [['song',chart?.selectedSongId],['difficulty',chart?.selectedDifficulty]]){
-    if(value)params.set(key,value);else params.delete(key);
-   }
+  const selection=this.eventSelection();
+  const task=selection.task;
+  const chart=selection.tasks[task==='trial'?'team':task];
+  params.set('eventMode',chart.mode);
+  for(const [key,value] of [['song',chart.selectedSongId],['difficulty',chart.selectedDifficulty]]){
+   if(value&&task!=='trial')params.set(key,value);else params.delete(key);
+  }
+  // The fragment shares cards. A previous chart must not resurface when the query is empty.
+  const hash=new URLSearchParams(url.hash.slice(1));
+  if(hash.has('team-draft')){
+   const draft=new URLSearchParams(hash.get('team-draft'));
+   draft.delete('song');draft.delete('difficulty');
+   hash.set('team-draft','?'+draft);
+   url.hash=hash.toString();
   }
   params.set('eventId',this.q('event').value);
   params.set('eventTask',task);
-  history.replaceState(history.state,'',url);
+  history.replaceState({...history.state,eventSelection:selection},'',url);
  }
  isTrial(){return this.data.rules.tables.Event.find(row=>row._id===Number(this.q('event').value))?._eventType===2;}
  model(){return createEventEfficiency({tables:this.data.rules.tables,sourceReleaseId:this.data.rules.sourceReleaseId,eventId:Number(this.q('event').value)});}

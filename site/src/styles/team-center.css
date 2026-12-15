@@ -1,3 +1,9 @@
+/* Keep the shared header still between team tools. */
+@media (prefers-reduced-motion: no-preference) {
+  html[data-page-transition="stage"]:has(team-center-nav)::view-transition-old(root) { animation:none; }
+  html[data-page-transition="stage"]:has(team-center-nav)::view-transition-new(root) { animation:tc-arrive 90ms ease-out both; }
+  @keyframes tc-arrive { from { opacity:0; } }
+}
 team-center-nav { display:grid; gap:8px; margin:0 auto 12px; color:var(--theme-text); }
 .tc-modes { display:flex; gap:4px; align-items:stretch; }
 .tc-modes > a,team-center .tc-modes > button {

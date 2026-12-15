@@ -468,11 +468,164 @@ async function checkTrial(browser,base) {
   console.log('PASS mobile trial progress, legacy backup, navigation, cancellation, batch reuse and undo');
 }
 
+// Global HMT #8 has a current MyGO!!!!! COMBO stage at this instant.
+async function checkNavigation(browser,base,width) {
+  const page=await browser.newPage({viewport:{width,height:850},isMobile:width<600,hasTouch:width<600});
+  await page.clock.setFixedTime(new Date('2026-12-15T18:00:00+08:00'));
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const eventUrl=new URL('/global/zh-CN/tools/event-efficiency/?server=global-hmt&eventId=8',base);
+  const host=page.locator('event-efficiency-tool');
+  const stage=page.locator('arena-team-workbench');
+  const section=async name=>{
+    await page.locator('[data-section='+name+']').click();
+    await page.locator('[data-section='+name+'][aria-current]').waitFor();
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  };
+  const press=name=>page.getByRole('button',{name,exact:true}).click();
+  const trial=async()=>{
+    await page.locator('.tc-trial-entry').click();
+    await page.locator('.tt-title').waitFor();
+  };
+  const task=name=>page.locator('[data-event-task='+name+']').click();
+  const chart=()=>host.evaluate(h=>[h.q('mode').value,h.draft.selectedSongId,h.draft.selectedDifficulty,h.q('yield-songs').value]);
+  const pick=(selectedSongId,selectedDifficulty)=>host.evaluate((h,selection)=>{
+    h.q('yield-songs').value='selected';
+    h.songPicker.applySelection(selection);
+  },{selectedSongId,selectedDifficulty});
+  const ordinary=['ordinary',null,null,'all'];
+  const regular=new URL('../arena/?server=global-hmt&band=1',eventUrl);
+  await page.goto(regular.href);
+  await page.locator('[data-stage-source=manual]').click();
+  await page.locator('[data-arena-all-songs]').click();
+  await page.locator('[data-arena-levels] [data-level=hard]').click();
+  await page.goto(eventUrl.href);
+  await host.locator('[data-event-task=team][aria-pressed=true]').waitFor();
+  assert.deepEqual(await chart(),ordinary);
+  await trial();
+  const preset=async name=>{
+    await page.locator('.tt-workspace').getByRole('button',{name:'编辑',exact:true}).click();
+    await press(name);await press('保存进度');
+  };
+  await preset('未开始');
+  await page.locator('.tt-title').click();
+  await page.getByRole('link',{name:'去冲分'}).last().click();
+  const rush=await chart();
+  assert.deepEqual(rush.slice(1,3),['music-100105','expert']);
+  await trial();
+  await section('free');
+  const auto=await page.locator('team-draft-workbench:not([data-tool-pending])').elementHandle();
+  await page.locator('[data-method=compare]').click();
+  await page.locator('[data-method=auto]').click();
+  await checkPerformanceTabs(page,'auto');
+  assert.ok(await auto.evaluate(h=>h.isConnected));
+  assert.equal(await page.locator('link[rel=prefetch][href*="/tools/deck-builder/"]').count(),0);
+  await section('event');
+  await page.locator('.tt-title').waitFor();
+  await task('team');
+  assert.deepEqual(await chart(),ordinary);
+  await pick('music-100004','hard');
+  await task('challenge');
+  assert.deepEqual(await chart(),rush);
+  await trial();
+  await section('free');await section('event');
+  await page.locator('.tt-title').waitFor();
+  await task('team');
+  assert.deepEqual(await chart(),['ordinary','music-100004','hard','selected']);
+  await task('challenge');assert.deepEqual(await chart(),rush);
+  await trial();
+  await press('带入激奏舞台');
+  await page.locator('dialog[open] a.tt-picker').filter({hasText:'MyGO'}).click();
+  const record=page.getByRole('link',{name:'记录本局结果'});
+  await record.waitFor();
+  const recordUrl=new URL(await record.getAttribute('href'),base);
+  assert.equal(await stage.evaluate(h=>h.songs.length),28);
+  await page.locator('[data-arena-levels] [data-level=expert]').click();
+  await page.getByLabel('各段假定名次').selectOption('2');
+  const checkStage=async()=>{
+    await record.waitFor();
+    assert.equal(new URL(await record.getAttribute('href'),base).search,recordUrl.search);
+    assert.deepEqual(await stage.evaluate(h=>[h.songs.length,h.songs.every(s=>s.difficulty==='expert'),
+      h.trialMode,h.trialGoals.score.rank,h.trialGoals.section.section]),[28,true,true,2,1]);
+  };
+  await page.reload();await checkStage();
+  await section('free');await section('stage');
+  await checkStage();
+  await page.reload();await checkStage();
+  await page.goBack();await page.locator('[data-section=free][aria-current]').waitFor();
+  await page.goForward();await checkStage();
+  await page.getByRole('link',{name:'返回试炼计划'}).click();
+  await page.locator('.tt-title').waitFor();
+  await task('team');assert.deepEqual(await chart(),['ordinary','music-100004','hard','selected']);
+  await task('challenge');assert.deepEqual(await chart(),rush);
+  await trial();
+  await preset('全类 Lv.5');
+  await section('stage');
+  await stage.getByText(/进度与带入目标不匹配/).waitFor();
+  assert.equal(await record.count(),0);
+  assert.equal(await stage.evaluate(h=>h.songs.length),0);
+  await section('event');await page.locator('.tt-title').waitFor();
+  await preset('未开始');
+  await press('带入激奏舞台');
+  await page.locator('dialog[open] a.tt-picker').filter({hasText:'MyGO'}).click();
+  await record.waitFor();
+  const linkedStage=page.url();
+  await page.locator('[name=bandId]').selectOption('2');
+  assert.equal(await record.count(),0);
+  assert.equal(await stage.evaluate(h=>h.trialGoals),null);
+  regular.searchParams.set('restoreStage','1');
+  await page.goto(regular.href);
+  await stage.locator('[data-stage-source=manual][aria-pressed=true]').waitFor();
+  assert.deepEqual(await stage.evaluate(h=>[h.songs.length,h.songs.every(s=>s.difficulty==='hard')]),[28,true]);
+  await page.clock.setFixedTime(new Date('2027-01-15T18:00:00+08:00'));
+  await page.goto(linkedStage);
+  await stage.getByText(/进度与带入目标不匹配/).waitFor();
+  assert.equal(await record.count(),0);
+  await page.clock.setFixedTime(new Date('2026-12-15T18:00:00+08:00'));
+
+  await page.goto(eventUrl.href);
+  await host.locator('[data-event-task=team][aria-pressed=true]').waitFor();
+  assert.deepEqual(await chart(),ordinary,'a direct link ignores previous tab snapshots');
+  await selectChallengeEvent(page);
+  await pick('music-100004','hard');
+  await task('quick');await pick('music-100005','normal');
+  await task('challenge');
+  const song=await host.evaluate(h=>'music-'+h.data.rules.tables.ChallengeMusic.find(r=>r._eventId===Number(h.q('event').value))._liveMusicId);
+  await pick(song,'expert');
+  await section('free');await section('event');
+  await host.locator('[data-event-task=challenge][aria-pressed=true]').waitFor();
+  assert.deepEqual(await chart(),['challenge',song,'expert','selected']);
+  await task('team');assert.deepEqual(await chart(),['ordinary','music-100004','hard','selected']);
+  await task('quick');assert.deepEqual(await chart(),['ordinary','music-100005','normal','selected']);
+  const other=new URL(eventUrl);
+  other.searchParams.set('server','global-en');
+  await page.goto(other.href);
+  await host.locator('[data-event-task=team][aria-pressed=true]').waitFor();
+  assert.deepEqual(await chart(),ordinary);
+  const otherStage=new URL(await page.locator('[data-section=stage]').getAttribute('href'),base);
+  assert.equal(otherStage.searchParams.get('server'),'global-en');
+  assert.ok(!otherStage.searchParams.has('band')&&!otherStage.searchParams.has('trialTask'));
+  const [tab]=await Promise.all([
+    page.context().waitForEvent('page'),
+    page.locator('[data-section=free]').click({modifiers:['ControlOrMeta']})
+  ]);
+  await tab.locator('[data-section=free][aria-current]').waitFor();
+  await tab.close();
+  assert.deepEqual(await chart(),ordinary);
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('PASS navigation '+width+'px: isolated tasks, stage goals, reload, history and progress');
+}
+
 async function main() {
   const base = new URL(process.argv[2] || 'http://127.0.0.1:4399');
   assert.ok(['localhost','127.0.0.1','[::1]'].includes(base.hostname), 'use a local preview');
   const browser = await playwright().chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL});
   try {
+    if(process.argv.includes('--navigation')){
+      for(const width of [360,1440])await checkNavigation(browser,base,width);
+      return;
+    }
     if(process.argv.includes('--trial'))return await checkTrial(browser,base);
     await checkTeamCenter(browser,base);
     for (const width of [1512,820,390,320]) {

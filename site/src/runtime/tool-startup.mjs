@@ -1,13 +1,13 @@
 export const toolTags = ['personal-growth-workbench', 'team-draft-workbench',
   'scoring-research-workbench', 'live2d-workbench', 'song-ranking',
-  'event-efficiency-tool', 'team-center', 'gacha-history-tool'];
+  'event-efficiency-tool', 'team-center', 'arena-team-workbench', 'gacha-history-tool'];
 // Component display:grid/flex rules must not override the initial hidden state.
 export const toolPendingStyle = '[data-tool-pending] { display: none !important; }';
 
 // Bootstrap and interaction modules are separate bundles; share parsed data
 // through the owning DOM node without another stringify/parse of the rules.
 const toolJson = Symbol.for('ournotes.tool.json.v1');
-const directJson = '[data-team-draft-data],[data-scoring-research-data],[data-event-inputs],[data-ap-inputs],[data-personal-growth-data]';
+const directJson = '[data-team-draft-data],[data-scoring-research-data],[data-event-inputs],[data-ap-inputs],[data-arena-data],[data-personal-growth-data]';
 export function readToolJson(node) {
   return node[toolJson] ?? JSON.parse(node.textContent || '{}');
 }

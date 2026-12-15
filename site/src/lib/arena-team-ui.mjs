@@ -1,4 +1,6 @@
+import {readToolJson} from '../runtime/tool-startup.mjs';
 import { heading } from './team-settings.mjs';
+import {teamEntryId} from './team-center-navigation.mjs';
 import {bindStageTrials} from './trial-stage.mjs';
 import {arenaMissionFields,singleSectionResults} from './arena-section-target.mjs';
 import { createPersonalGrowthStore } from './personal-growth-store.mjs';
@@ -26,7 +28,7 @@ const mean = (samples, fn) => samples.reduce((sum, sample) => sum + fn(sample), 
 
 class ArenaTeamWorkbench extends HTMLElement {
   connectedCallback() {
-    this.data = JSON.parse(this.querySelector('[data-arena-data]').textContent);
+    this.data = readToolJson(this.querySelector('[data-arena-data]'));
     this.rules = this.data.formalRules;
     this.store = createPersonalGrowthStore({ rules: this.rules, vipRanks: this.data.vipRanks });
     this.teams = createTeamWorkspaceStore({ rules: this.rules });
@@ -146,9 +148,11 @@ class ArenaTeamWorkbench extends HTMLElement {
     for (const button of this.querySelectorAll('[data-stage-source]')) listen(button, 'click', () => {
       this.stageTouched = true; this.stageMode = button.dataset.stageSource; this.invalidate(); this.syncStage();
     });
-    const restored=params.get('restoreStage')==='1' && this.restoreStageSetup();
+    this.entryId=teamEntryId();
+    const restored=!params.has('trialTask') && this.restoreStageSetup(params);
     this.loadStage(params.has('band')||Boolean(restored)).then(()=>{if(this.isConnected)bindStageTrials(this,params);});
     listen(document, 'visibilitychange', () => { if (!document.hidden) this.syncStage(); });
+    listen(window,'pageshow',event=>{if(event.persisted)this.syncStage();});
     this.stageTimer = setInterval(() => { if (!document.hidden) this.syncStage(); }, 60000);
     listen(this.q('song-empty'), 'click', ()=>this.querySelector('[data-add-song]').click());
     listen(this.querySelector('[data-add-song]'), 'click', () => {
@@ -181,20 +185,40 @@ class ArenaTeamWorkbench extends HTMLElement {
   disconnectedCallback() { this.generation++; this.distribution?.destroy(); this.replayView?.destroy(); this.worker?.terminate(); this.resumeWorker?.terminate(); this.loading?.abort(); this.events?.abort(); this.stageOptions?.destroy(); this.songPicker?.element.remove(); this.songOptions?.destroy(); clearInterval(this.stageTimer); destroySkillPopover(this); }
   get missionType() { return this.report ? this.report.candidates[0].songs[0].samples[0].sections[0].missionType
     : this.stageMode === 'manual' ? Number(this.q('form').elements.missionType.value) : this.resolvedStage?.stage.missions.find(Boolean) ?? 3; }
-  saveStageSetup() {
-    if(new URLSearchParams(location.search).has('trialTask'))return;
+  saveStageSetup(params) {
+    const linked=new URLSearchParams(location.search);
+    const task=linked.get('trialTask');
+    if(task){
+      if(!this.trialGoals)return false;
+      params.trialTask=task;
+      params.trialEvent=linked.get('trialEvent');
+      params.trialRank=this.trialGoals.score?.rank;
+    }
     const values={};
     for(const field of this.q('form').elements) {
       if(field.name)values[field.name]=field.type==='checkbox'?field.checked:field.value;
     }
-    sessionStorage.setItem(this.teams.key+':stage',JSON.stringify({
-      release:this.rules.sourceReleaseId,values,songs:this.songs,source:this.stageMode,targets:this.targets,countMode:this.countMode
-    }));
+    const key=this.teams.key+(task?':stage:trial':':stage');
+    const entry={
+      entryId:this.entryId,release:this.rules.sourceReleaseId,values,songs:this.songs,source:this.stageMode,
+      targets:this.targets,countMode:this.countMode,trialMode:this.trialMode,trialTeam:this.trialTeam,
+      task,eventId:params.trialEvent,rank:params.trialRank,regulation:this.resolvedStage?.stage.regulationId
+    };
+    sessionStorage.setItem(key,JSON.stringify(entry));
+    return true;
   }
-  restoreStageSetup() {
+  restoreStageSetup(params) {
+    const task=params.get('trialTask');
+    const key=this.teams.key+(task?':stage:trial':':stage');
     let entry;
-    try {entry=JSON.parse(sessionStorage.getItem(this.teams.key+':stage'));} catch {return;}
+    try {entry=JSON.parse(sessionStorage.getItem(key));} catch {return;}
+    if(params.get('restoreStage')!=='1'&&entry?.entryId!==this.entryId)return;
     if (!entry || entry.release!==this.rules.sourceReleaseId || entry.values.bandId!==this.q('form').elements.bandId.value) return;
+    if(task){
+      if(entry.task!==task||entry.eventId!==params.get('trialEvent')||entry.regulation!==this.resolvedStage.stage.regulationId)return;
+      this.trialTeam=entry.trialTeam;
+      this.refreshComparisonTeams();
+    }
     for(const field of this.q('form').elements) {
       if(!field.name||!Object.hasOwn(entry.values,field.name))continue;
       if(field.type==='checkbox')field.checked=entry.values[field.name];
@@ -203,7 +227,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     this.songs=entry.songs;
     this.stageMode=entry.source;
     this.targets=entry.targets;
-    return {comparisonTeam:entry.values.comparisonTeam,countMode:entry.countMode};
+    return {comparisonTeam:entry.values.comparisonTeam,countMode:entry.countMode,trialMode:entry.trialMode,rank:entry.rank};
   }
   stageRequest() {
     return { ...currentServerContext(), sourceReleaseId: this.rules.sourceReleaseId,

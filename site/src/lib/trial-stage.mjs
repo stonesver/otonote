@@ -1,6 +1,6 @@
 import {activeTrial,stageTrialTarget,trialTasks} from './trial-tasks.mjs';
 import {availableTasks,completedLevels,readTrial,trialLevel,trialNames} from './trial-progress.mjs';
-import {teamHref} from './team-center-navigation.mjs';
+import {readTeamNavigation,teamHref,teamReturnHash} from './team-center-navigation.mjs';
 import {node} from './playlist-song-view.mjs';
 
 export function bindStageTrials(host,params){
@@ -14,7 +14,16 @@ export function bindStageTrials(host,params){
   if(!tasks.length)return;
   const bar=node('div',null,'tc-trial-return');
   const back=node('a','返回试炼计划','ui-btn-outline');
-  back.href=teamHref('event',{params:{eventId,eventTask:'trial'}});
+  const saved=readTeamNavigation('event:ordinary');
+  const selection=saved?.eventSelection;
+  function trialHref(recordTrial){
+    const url=new URL(teamHref('event',{params:{eventId,eventTask:'trial',recordTrial}}),location.href);
+    if(selection?.task==='trial'&&selection.eventId===String(eventId)&&selection.release===host.rules.sourceReleaseId){
+      url.hash=teamReturnHash(saved);
+    }
+    return url.href;
+  }
+  back.href=trialHref();
   const use=node('button',null,'ui-btn-soft');use.type='button';
   const record=node('a','记录本局结果','ui-btn-primary');
   const feedback=node('small');
@@ -43,13 +52,17 @@ export function bindStageTrials(host,params){
     try{profile=host.store.read();}catch{ /* No readable progress. */ }
     const stage=host.resolvedStage;
     const active=availableTasks(tasks,completedLevels(tasks,readTrial(profile,eventId)));
-    const matches=eventId===activeTrial(tables)?active.filter(t=>(!linked||ids.includes(t.id))&&stageTrialTarget(t,stage)):[];
+    const sameBand=!linked||!params.has('band')||params.get('band')===host.q('form').elements.bandId.value;
+    const matches=sameBand&&eventId===activeTrial(tables)?active.filter(t=>(!linked||ids.includes(t.id))&&stageTrialTarget(t,stage)):[];
     const valid=matches.length>0&&(!linked||matches.length===ids.length);
     const section=matches.find(t=>t.section);
     const score=valid&&matches.find(t=>t.kind===123);
     trialButton.hidden=!score;
+    const previous=host.trialGoals?.section;
     host.trialGoals=null;
-    if(!score&&host.trialMode){
+    const expiredCount=linked&&!valid&&previous&&Number(host.targets[previous.section])===previous.target;
+    if(expiredCount)delete host.targets[previous.section];
+    if((!score&&host.trialMode)||(expiredCount&&host.countMode)){
       host.querySelector('[data-stage-target="competition"]').click();
       return;
     }
@@ -69,7 +82,7 @@ export function bindStageTrials(host,params){
     const goals=host.trialMode?matches:section&&host.countMode&&host.q('target').valueAsNumber===section.target?[section]:[];
     if(goals.length){
       feedback.textContent='本期试炼 · '+goals.map(name).join(' ＋ ');
-      record.href=teamHref('event',{params:{eventId,eventTask:'trial',recordTrial:goals.map(t=>t.id).join(',')}});
+      record.href=trialHref(goals.map(t=>t.id).join(','));
       bar.append(feedback);
       if(host.trialMode){
         rank.replaceChildren(...Array.from({length:players},(_,i)=>new Option('各段假定第 '+(i+1)+' 名',String(i+1))));
@@ -86,6 +99,17 @@ export function bindStageTrials(host,params){
   host.refreshTrialTarget=refresh;
   refresh();
   if(linked&&host.trialGoals){
+    // Restore a temporary setup only after checking the live stage and outstanding tasks.
+    const restored=host.restoreStageSetup(params);
+    if(restored){
+      assumed=restored.rank??assumed;
+      host.refreshProfile();
+      host.syncStage();
+      host.renderSongs();
+      const mode=restored.trialMode?'trial':restored.countMode?'count':'competition';
+      host.querySelector('[data-stage-target="'+mode+'"]').click();
+      return;
+    }
     const key=host.store.key+':trial-stage';
     let entry;
     try{

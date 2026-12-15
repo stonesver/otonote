@@ -199,6 +199,7 @@ export function openTrialTasks(host){
           diffs.sort((a,b)=>b.level-a.level);
           const difficulty=(diffs.find(c=>opts.allowed.includes(c.difficulty))??diffs[0]).difficulty;
           const a=node('a','去冲分','ui-btn-outline');
+          a.dataset.astroPrefetch='false';
           a.href=teamHref('event',{params:{eventId,eventTask:'challenge',eventMode:'trial',song:trackId,difficulty}});
           a.onclick=e=>{
             if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;

@@ -1,5 +1,5 @@
 import {installSiteSelects} from './site-select.mjs';
-import {teamSection, teamHref} from './team-center-navigation.mjs';
+import {readTeamNavigation, teamReturnHash, teamSection, teamHref} from './team-center-navigation.mjs';
 import {scopedStorageKey} from './game-servers.mjs';
 import {serializeTeamDraftSearch} from './team-draft.mjs';
 
@@ -13,7 +13,7 @@ class TeamCenterNav extends HTMLElement {
     this.screen=this.dataset.screen;
     const params=new URLSearchParams(location.search);
     this.section=teamSection(this.screen,params);
-    this.mode=params.get('scoreMode')==='gekisou'?'gekisou':'ordinary';
+    this.mode=this.section==='free'&&params.get('scoreMode')==='gekisou'?'gekisou':'ordinary';
     this.key=scopedStorageKey('team-center');
     this.events=new AbortController();
     const {signal}=this.events;
@@ -28,19 +28,12 @@ class TeamCenterNav extends HTMLElement {
         window.scrollTo({top:0,behavior:'instant'});
       }
     },{signal});
-    for (const link of this.querySelectorAll('[data-section]')) {
-      const section=link.dataset.section;
-      if (this.section===section) {
-        link.setAttribute('aria-current','page');
-        if (this.screen==='batch' && section==='event') {
-          link.href=this.href('event');
-        } else link.removeAttribute('href');
-      } else {
-        const last=this.read(section);
-        const screen=section==='free' && freeScreens.includes(last?.screen)?last.screen:destinations[section];
-        link.href=this.href(screen,last?.mode,last?.compare);
-      }
-    }
+    this.updateSections();
+    window.addEventListener('pageshow',event=>{
+      if(!event.persisted)return;
+      this.updateSections();
+      if(this.section==='free')this.updateLinks(new URLSearchParams(location.search).get('compare')==='1');
+    },{signal});
     if (this.section==='free') {
       this.querySelector('[data-free-nav]').hidden=false;
       this.updateLinks(params.get('compare')==='1');
@@ -82,6 +75,7 @@ class TeamCenterNav extends HTMLElement {
         const method=link.dataset.method;
         const screen=method==='compare'?'auto':method;
         if (this.screen==='auto' && screen==='auto') {
+          link.dataset.astroPrefetch='false';
           link.addEventListener('click',event=>{
             const action=method==='compare'?'saved':'automatic';
             const button=document.querySelector(`[data-team-task="${action}"]`);
@@ -99,13 +93,28 @@ class TeamCenterNav extends HTMLElement {
       }
       this.activate(this.screen==='auto' && params.get('compare')==='1'?'compare':this.screen);
     }
-    document.addEventListener('click',event=>{
-      if (event.target.closest('a[href]')) this.remember();
-    },{signal,capture:true});
+    // Only a real departure needs a snapshot (including history and programmatic navigation).
+    window.addEventListener('pagehide',()=>this.remember(),{signal});
+  }
+  updateSections() {
+    for (const link of this.querySelectorAll('[data-section]')) {
+      const section=link.dataset.section;
+      if (this.section===section) {
+        link.setAttribute('aria-current','page');
+        if (this.screen==='batch' && section==='event') {
+          link.href=this.href('event');
+        } else link.removeAttribute('href');
+      } else {
+        const last=readTeamNavigation(section);
+        const screen=section==='free' && freeScreens.includes(last?.screen)?last.screen:destinations[section];
+        link.href=this.href(screen,last?.mode,last?.compare);
+      }
+    }
   }
   disconnectedCallback() {this.events?.abort();}
   updateLinks(compare) {
     for (const link of this.querySelectorAll('[data-performance]')) {
+      link.dataset.astroPrefetch='false';
       const mode=link.dataset.performance;
       if (mode===this.mode) {
         link.setAttribute('aria-current','page');
@@ -133,28 +142,28 @@ class TeamCenterNav extends HTMLElement {
       else link.removeAttribute('aria-current');
     }
   }
-  read(key) {
-    try {return JSON.parse(sessionStorage.getItem(this.key+key));}
-    catch {return null;}
-  }
   href(screen,mode='ordinary',compare=false) {
-    const saved=this.read(screen+':'+mode);
+    const saved=readTeamNavigation(screen+':'+mode);
     const params={...saved?.params};
     if (mode==='gekisou') params.scoreMode=mode;
     if (compare) params.compare='1';
     const url=new URL(teamHref(screen,{params}),location.href);
-    if (saved?.team) url.hash=new URLSearchParams({'team-draft':saved.team}).toString();
+    url.hash=teamReturnHash(saved);
     return url.pathname+url.search+url.hash;
   }
   remember() {
     const screen=this.screen, mode=this.mode, params={};
+    let eventSelection;
     if (screen==='batch' && this.section==='event') return;
     const host=document.querySelector('team-draft-workbench,scoring-research-workbench,team-center,event-efficiency-tool');
-    if (screen==='event' && host?.draft) {
-      params.eventId=host.q('event').value;
-      params.eventMode=host.q('mode').value;
-      params.eventTask=host.hasAttribute('data-trial-active')?'trial':host.dataset.task;
-      if(host.q('yield-songs').value==='selected' && host.q('pool').value==='selected') params.fromChart='1';
+    let draft=host?.draft;
+    if (screen==='event' && host?.eventSelection) {
+      eventSelection=host.eventSelection();
+      params.eventId=eventSelection.eventId;
+      params.eventTask=eventSelection.task;
+      const chart=eventSelection.tasks[params.eventTask==='trial'?'team':params.eventTask];
+      params.eventMode=chart.mode;
+      draft={...draft,...chart};
       params.boost=host.q('boost').value;
       params.cost=host.q('cost').value;
     }
@@ -163,7 +172,7 @@ class TeamCenterNav extends HTMLElement {
       if (form?.elements.bandId) params.band=form.elements.bandId.value;
       const arena=document.querySelector('arena-team-workbench');
       try {
-        if(arena?.saveStageSetup){arena.saveStageSetup();params.restoreStage='1';}
+        if(arena?.saveStageSetup(params))params.restoreStage='1';
       } catch { /* keep public stage identifiers when session storage is disabled */ }
       params.season=arena?.stageSeason;
       params.regulation=arena?.stagePeriod || null;
@@ -180,8 +189,8 @@ class TeamCenterNav extends HTMLElement {
       if (host?.querySelector('[data-planning-kind]')?.value==='selected') params.formation='selected';
     }
     try {
-      const team=host?.draft?serializeTeamDraftSearch(host.draft):null;
-      sessionStorage.setItem(this.key+screen+':'+mode,JSON.stringify({params,team}));
+      const team=draft?serializeTeamDraftSearch(draft):null;
+      sessionStorage.setItem(this.key+screen+':'+mode,JSON.stringify({params,team,eventSelection}));
       sessionStorage.setItem(this.key+this.section,JSON.stringify({screen,mode,compare:this.shell.querySelector('[data-method="compare"]')?.hasAttribute('aria-current')}));
     } catch { /* navigation also works with browser storage disabled */ }
   }

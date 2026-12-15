@@ -39,9 +39,17 @@ async function start() {
   resolvePageUrls(documentNext, context.base, root, content.root);
   // Download independent interaction modules together, preserving execution order.
   const preloads = [];
+  const modules = new Set();
+  const dependencies = documentNext.querySelector('team-center-nav') && app.modulePreloads;
   for (const script of documentNext.querySelectorAll('script[type="module"][src]')) {
+    // Match prerendered tools: fetch shared chunks once, without executing a second workbench.
+    const paths = dependencies && dependencies[script.src.slice(root.href.length)];
+    if (paths) for (const path of paths) modules.add(new URL(path, root).href);
+    else modules.add(script.src);
+  }
+  for (const href of modules) {
     const preload = document.createElement('link');
-    preload.rel = 'modulepreload'; preload.href = script.src;
+    preload.rel = 'modulepreload'; preload.href = href;
     document.head.append(preload);
     preloads.push(preload);
   }

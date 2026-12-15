@@ -1,3 +1,4 @@
+import {scopedStorageKey} from './game-servers.mjs';
 import {toolNavigationHref, toolRoute} from './tool-route.mjs';
 
 export const teamRoutes = {
@@ -7,6 +8,26 @@ export const teamRoutes = {
   batch: '/tools/team/',
   stage: '/tools/arena/',
 };
+
+// Allocate before departure. A reload may already have captured history.state at pagehide.
+export function teamEntryId() {
+  if (!history.state?.teamEntry) {
+    history.replaceState({...history.state,teamEntry:crypto.randomUUID()},'');
+  }
+  return history.state.teamEntry;
+}
+
+export function readTeamNavigation(key) {
+  try {return JSON.parse(sessionStorage.getItem(scopedStorageKey('team-center')+key));}
+  catch {return null;}
+}
+
+export function teamReturnHash(saved) {
+  const hash=new URLSearchParams();
+  if(saved?.team)hash.set('team-draft',saved.team);
+  if(saved?.eventSelection)hash.set('event-state',saved.eventSelection.entryId);
+  return hash.toString();
+}
 
 export function teamSection(screen, params) {
   if (screen === 'stage') return 'stage';

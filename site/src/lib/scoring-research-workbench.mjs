@@ -132,7 +132,7 @@ class ScoringResearchWorkbench extends HTMLElement {
     const request=++this.inputRequest;
     this.querySelector('[data-song-score]').textContent=this.labels.song.readingChart;
     this.scoreView?.renderResult(null);
-    if(chartSummary&&this.draft.slots.every(s=>s.memberCardId&&s.supportCardId))this.scoreView?.updateSingle?.({state:'running',label:'正在读取谱面…'});
+    if(chartSummary&&this.draft.slots.every(s=>s.memberCardId&&s.supportCardId))this.scoreView?.updateSingle?.({state:'running',label:this.labels.song.readingChart});
     if (chartSummary?.analysisDataUrl) {
       try {
         const response = await fetch(chartSummary.analysisDataUrl);
@@ -188,10 +188,10 @@ class ScoringResearchWorkbench extends HTMLElement {
     this.rejectScore?.(new Error('Cancelled'));this.rejectScore=null;
     this.scoreWorker?.terminate();this.scoreWorker=null;
     this.querySelector('[data-song-score]').textContent='—';
-    this.querySelector('[data-song-score-details]').textContent='已停止估分，可重新计算。';
+    this.querySelector('[data-song-score-details]').textContent=this.labels.song.stoppedDetail;
     this.querySelector('[data-scoring-snapshot-json]').textContent=JSON.stringify({status:'stopped'});
     this.scoreView?.renderResult(null);
-    this.scoreView?.updateSingle?.({state:'stopped',label:'已停止单曲估分。'});
+    this.scoreView?.updateSingle?.({state:'stopped',label:this.labels.song.stopped});
   }
 
   calculateInWorker(payload) {
@@ -231,7 +231,7 @@ class ScoringResearchWorkbench extends HTMLElement {
       if (!chart?.notes?.length) throw new Error(labels.chooseChart);
       if (this.draft.slots.some(s=>!s.memberCardId||!s.supportCardId)) throw new Error(labels.completeTeam);
       output.textContent=labels.calculating;details.textContent=labels.calculatingDetail;
-      this.scoreView?.updateSingle?.({state:'running',label:'正在计算单曲分数…'});
+      this.scoreView?.updateSingle?.({state:'running',label:this.labels.song.running});
       if (this.querySelector('[data-scoring-mode]')?.value === 'gekisou') {
         const scenario = readGekisouControls(this);
         const performance=this.performanceInput?.value??null;
@@ -254,7 +254,7 @@ class ScoringResearchWorkbench extends HTMLElement {
         for (const warning of result.warnings) { const item=document.createElement('li');item.textContent=warning;trace?.append(item); }
         this.querySelector('[data-scoring-input-hash]').textContent = result.inputHash;
         this.querySelector('[data-scoring-snapshot-json]').textContent = JSON.stringify({input:snapshot,result},null,2);
-        this.scoreView?.updateSingle?.({state:'complete',label:'单曲估分完成'});
+        this.scoreView?.updateSingle?.({state:'complete',label:this.labels.song.complete});
         return;
       }
       const performance=this.performanceInput?.value??null;
@@ -291,7 +291,7 @@ class ScoringResearchWorkbench extends HTMLElement {
       this.querySelector("[data-scoring-input-hash]").textContent = result.inputHash;
       this.querySelector("[data-scoring-snapshot-json]").textContent = JSON.stringify({ input: snapshot, ...(performance?{performance}:{}), result }, null, 2);
       this.scoreView?.refresh();
-      this.scoreView?.updateSingle?.({state:'complete',label:'单曲估分完成'});
+      this.scoreView?.updateSingle?.({state:'complete',label:this.labels.song.complete});
     } catch (error) {
       if(request!==this.scoreRequest)return;
       output.textContent = labels.unavailable;

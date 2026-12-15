@@ -83,7 +83,7 @@ team-center-nav {
     }
     & [data-playlist-task] .tool-options button[hidden] { display:none; }
     & .tc-switcher a[aria-current], & [data-playlist-task] .tool-options button[aria-pressed=true] {
-      color:var(--theme-accent); background:var(--theme-surface); box-shadow:0 1px 4px #401b321c;
+      color:var(--theme-accent); background:var(--theme-surface); box-shadow:0 1px 4px color-mix(in srgb,var(--theme-shadow-color) 11%,transparent);
     }
     @media(min-width:980px) {
       & .tc-fields > .team-primary-goals {
@@ -191,7 +191,7 @@ team-center-nav {
     padding:5px 2px; flex:1; min-height:30px; border-radius:6px; font-size:13px; font-weight:600;
     color:var(--theme-muted); background:transparent; border:0;
   }
-  & .tc-switcher > button[aria-pressed=true] { background:var(--theme-surface); color:var(--theme-accent); box-shadow:0 1px 4px #401b321c; }
+  & .tc-switcher > button[aria-pressed=true] { background:var(--theme-surface); color:var(--theme-accent); box-shadow:0 1px 4px color-mix(in srgb,var(--theme-shadow-color) 11%,transparent); }
   & .tc-music > label { display:flex; align-items:center; justify-content:space-between; font-size:13px; }
   & .tc-lineup > .tc-actions { margin:0; }
   & .tc-lineup > .tc-actions button { padding:4px; font-size:13px; min-height:34px; }

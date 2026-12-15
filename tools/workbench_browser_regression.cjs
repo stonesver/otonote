@@ -82,6 +82,36 @@ async function checkAccount(page) {
   await dialog.getByRole('button', {name:'取消',exact:true}).click();
 }
 
+async function checkPerformanceTabs(page, screen) {
+  const host=page.locator('team-center-nav');
+  const initial=await host.elementHandle();
+  const roster=()=>page.locator('team-draft-workbench, scoring-research-workbench, team-center').evaluate(h=>
+    [h.draft.selectedSongId,h.draft.selectedDifficulty,h.draft.slots.map(slot=>slot.memberCardId)]);
+  const before=await roster();
+  for (const mode of ['gekisou','ordinary']) {
+    await host.locator('[data-performance='+mode+']').click();
+    assert.ok(await initial.evaluate(nav=>nav.isConnected),'mode changes keep the current document');
+    assert.equal(new URL(page.url()).searchParams.get('scoreMode')??'ordinary',mode);
+    assert.equal(await host.locator('[data-performance][aria-current]').getAttribute('data-performance'),mode);
+    assert.deepEqual(await roster(),before);
+    if (screen==='batch') {
+      assert.equal(await page.locator('team-center').evaluate(h=>h.mode),mode);
+      const ap=page.locator('[data-tc-basis] [value=ap_timing]');
+      assert.deepEqual(await ap.evaluate(option=>[option.disabled,option.hidden]),[mode==='gekisou',mode==='gekisou']);
+      await page.locator('[data-tc-basis]').tap();
+      assert.equal(await page.locator('.ui-select-menu [role=option]').count(),mode==='gekisou'?3:4);
+      await page.keyboard.press('Escape');
+    } else if (screen==='single') {
+      assert.equal(await page.locator('[data-scoring-mode]').inputValue(),mode);
+    } else {
+      assert.equal(await page.locator('[data-preset-mode]').inputValue(),mode);
+      assert.equal(await page.locator('[data-pairing-mode]').inputValue(),mode);
+      if (mode==='gekisou') await page.locator('[data-playlist-task]').getByRole('button',{name:'卡池初筛'}).click();
+      else assert.equal(await page.locator('[data-playlist-task] select').inputValue(),'single');
+    }
+  }
+}
+
 async function checkTeamCenter(browser,base) {
   const options={viewport:{width:360,height:760},isMobile:true,hasTouch:true};
   let page=await browser.newPage(options);
@@ -111,12 +141,16 @@ async function checkTeamCenter(browser,base) {
   }
   await page.goto(url.href);
   const field=name=>page.locator('[data-tc-'+name+']');
+  await page.locator('team-center[data-panel="settings"]').waitFor();
+  await checkPerformanceTabs(page,'batch');
   await page.locator('[data-tc-difficulty][value=hard]').check();
   await field('run').click();
   await field('query').waitFor();
   assert.match(await field('status').textContent(),/计算完成.*失败 0 张/);
   await field('query').fill('影色舞');
-  await field('sort').selectOption('score');
+  await field('sort').tap();
+  await page.locator('.ui-select-menu [role=option]').last().tap();
+  assert.equal(await field('sort').inputValue(),'score');
   const expert=page.locator('[data-chart="music-100004:expert"]');
   const hard=page.locator('[data-chart="music-100004:hard"]');
   assert.equal(await hard.count(),1);
@@ -268,6 +302,7 @@ async function main() {
       page.on('pageerror', error => errors.push(error.message));
       await page.goto(new URL('/global/zh-CN/tools/deck-builder/?server=global-en',base).href);
       await page.locator('.team-builder-view:not([data-tool-pending])').waitFor();
+      await checkPerformanceTabs(page,'auto');
       const settings=page.locator('.tc-free-sheet');
       const sections=await settings.locator('.tc-section-title').allTextContents();
       assert.deepEqual(sections,['演出目标','歌曲','队伍']);
@@ -301,6 +336,16 @@ async function main() {
       assert.equal(await dialog.evaluate(n=>n.open),false,'left-panel growth settings do not open an empty advanced dialog');
       assert.ok(await page.locator('[data-planning-training-scope]').locator('..').isVisible());
       await page.locator('.tc-growth-dialog > button').click();
+      await page.locator('[data-method=compare]').click();
+      const song=page.locator('[data-preset-song]');
+      await song.click();
+      const filter=page.locator('.ui-select-menu input');
+      await filter.fill('no-such-song-000');
+      assert.ok(await page.locator('.ui-select-empty').isVisible());
+      await filter.fill('影色舞');
+      await filter.press('Enter');
+      assert.equal(await song.inputValue(),'music-100004');
+      await page.locator('[data-method=auto]').click();
       await page.locator('.tc-coverage').click();
       assert.ok(await page.locator('[data-preset-use-list]').isChecked());
       await page.locator('[data-method=auto]').click();
@@ -314,6 +359,21 @@ async function main() {
       page.on('pageerror',error=>errors.push(error.message));
       await page.goto(new URL(`/global/zh-CN/tools/${route}/?server=global-en`,base).href);
       await page.locator('.task-workbench:not([data-tool-pending])').waitFor();
+      if (route==='song-calculator') await checkPerformanceTabs(page,'single');
+      else {
+        const field=page.locator('select[data-event]');
+        await field.click();
+        const menu=page.locator('.ui-select-menu');
+        const box=await menu.boundingBox();
+        assert.ok(box.x>=0 && box.x+box.width<=width);
+        await page.keyboard.press('Escape');
+        assert.ok(await field.evaluate(n=>n===document.activeElement));
+        await field.press('Space');
+        await page.keyboard.press('Home');
+        await page.keyboard.press('Enter');
+        assert.equal(await field.inputValue(),await field.locator('option').first().getAttribute('value'));
+        assert.ok(await menu.isHidden());
+      }
       if(!await page.locator('.task-account-entry').isVisible()) {
         const advanced=page.getByRole('button',{name:'高级设置',exact:true});
         if(route==='event-efficiency')await page.locator('.tc-event-growth > summary').click();

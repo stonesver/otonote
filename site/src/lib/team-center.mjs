@@ -52,26 +52,13 @@ class TeamCenter extends HTMLElement {
     } catch (error) { this.status('个人养成未载入。'+error.message); }
     this.mode = params.get('eventMode') === 'challenge' ? 'challenge' : 'ordinary';
     if (this.mode==='ordinary' && params.get('scoreMode')==='gekisou') {
-      this.mode='gekisou';
       try {
-        this.scenario=readScoringScenarioSearch(location.search).scenario;
+        this.applyPerformance('gekisou');
       } catch(error) {
         this.status('激奏条件不可用。'+error.message);
         this.q('run').disabled=true;
         return;
       }
-      this.q('basis').querySelector('[value=ap_timing]').remove();
-      this.q('basis-label').textContent='比较依据';
-      this.q('basis').options[0].textContent='平均分';
-      this.q('basis').options[1].textContent='样本最低分';
-      this.q('basis').options[2].textContent='样本最高分';
-      this.q('sort').querySelector('[value=grade]').remove();
-      this.q('sort').value='score';
-      this.q('rank').hidden=true;
-      this.q('run').textContent='为队伍选曲';
-      const s=this.scenario;
-      this.q('goal').textContent=`激奏演出 · ${s.opponents.length?s.opponents.length+' 名对手':'三段名次 '+s.ranks.join(' / ')} · ${s.frameRate} FPS · ${s.batches} 批。可在单曲估分中调整条件。`;
-      this.status('按同一队伍与激奏条件逐曲比较个人得分。团队结算档位取决于全队表现。');
     }
     if (this.mode === 'challenge') {
       this.q('range').hidden=true;
@@ -176,6 +163,31 @@ class TeamCenter extends HTMLElement {
     this.stop();
     this.cleanup?.();
     this.calculationScope?.destroy();
+  }
+  applyPerformance(mode) {
+    const gekisou=mode==='gekisou';
+    const s=readScoringScenarioSearch(location.search).scenario;
+    this.scenario=s;
+    this.mode=mode;
+    const basis=this.q('basis'), sort=this.q('sort');
+    if (gekisou && basis.value==='ap_timing') basis.value='expectedScore';
+    for (const option of [basis.querySelector('[value=ap_timing]'),sort.querySelector('[value=grade]')]) {
+      option.hidden=option.disabled=gekisou;
+    }
+    this.q('basis-label').textContent=gekisou?'比较依据':'判档依据';
+    const labels=gekisou?['平均分','样本最低分','样本最高分']:['正拍平均分','正拍最低分','正拍最高分'];
+    labels.forEach((label,index)=>basis.options[index].textContent=label);
+    sort.value=gekisou?'score':'grade';
+    this.q('rank').hidden=gekisou;
+    this.q('rank').value='0';
+    this.q('run').textContent=this.params.get('onlyChart')==='1'?'计算本曲档位':gekisou?'为队伍选曲':'开始判档';
+    this.q('goal').textContent=gekisou?`激奏演出 · ${s.opponents.length?s.opponents.length+' 名对手':'三段名次 '+s.ranks.join(' / ')} · ${s.frameRate} FPS · ${s.batches} 批。可在单曲估分中调整条件。`:'普通演出 · 固定队伍预测 AP 档位';
+    if (gekisou) this.status('按同一队伍与激奏条件逐曲比较个人得分。团队结算档位取决于全队表现。');
+  }
+  switchPerformance(mode) {
+    this.applyPerformance(mode);
+    this.invalidate();
+    translatePlanningSubtree(this.querySelector('.tc-settings'),this.data.locale);
   }
   scenarioParams() {
     return this.scenario?{scoreMode:'gekisou',gekisouScenario:JSON.stringify(this.scenario)}:{};

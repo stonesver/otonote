@@ -12,6 +12,10 @@ html[data-shell] .tool-studio[data-tool-kind] .task-workbench:is(.team-builder-v
     & button { flex:1; min-height:40px; background:none; font-size:13px; font-weight:600; color:var(--theme-muted); border:0; border-bottom:2px solid transparent; border-radius:0; }
     & button[aria-pressed=true] { color:var(--theme-accent); border-bottom-color:currentColor; }
   }
+  @media(min-width:980px) {
+    & .task-pairing[data-compact] > .tc-expand { justify-self:start; width:fit-content; padding-inline:12px; }
+    & .tc-filter { grid-template-columns:minmax(0,320px) auto auto; justify-content:start; }
+  }
   & .task-pairing[data-compact] > .tc-expand { display:block; grid-column:1/-1; min-height:30px; font-size:12px; }
   & .task-pairing[data-compact]:not([data-expanded]),
   & .event-full-team:not([data-mobile-layout=list]) .score-lineup.task-pairing {

@@ -1,3 +1,13 @@
+/* Single-choice controls outside the original .ui-select forms use the same chevron. */
+main:has(team-center-nav) :is(.task-workbench,arena-team-workbench) select:not(.ui-select,[multiple],[size]) {
+  appearance:none;
+  padding-right:26px;
+  background-image:linear-gradient(45deg,transparent 50%,var(--theme-muted) 50%),linear-gradient(135deg,var(--theme-muted) 50%,transparent 50%);
+  background-position:calc(100% - 14px) 50%,calc(100% - 9px) 50%;
+  background-size:5px 5px;
+  background-repeat:no-repeat;
+}
+
 /* Free play shares a single setup sheet across viewport sizes. */
 team-center-nav {
   margin-bottom:14px;
@@ -74,6 +84,22 @@ team-center-nav {
     & [data-playlist-task] .tool-options button[hidden] { display:none; }
     & .tc-switcher a[aria-current], & [data-playlist-task] .tool-options button[aria-pressed=true] {
       color:var(--theme-accent); background:var(--theme-surface); box-shadow:0 1px 4px #401b321c;
+    }
+    @media(min-width:980px) {
+      & .tc-fields > .team-primary-goals {
+        grid-template-columns:repeat(2,minmax(0,320px)); align-items:center; gap:10px 24px;
+        & > label:not([hidden]):not(:has([data-scoring-mode])) { display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:12px; }
+        & > p { margin:0; }
+        & .tc-rank-summary { width:fit-content; justify-self:start; grid-column:auto; }
+        & > label:has([data-score-performance-profile]) { grid-column:auto; width:min(100%,320px); }
+      }
+      & .team-card-field > label { grid-template-columns:max-content minmax(0,240px); gap:14px; }
+      & [data-playlist-task], & .tc-switcher { max-width:220px; }
+      & .tc-music > label { justify-content:start; gap:12px; }
+      & .tc-music > label select { max-width:220px; }
+      & .tc-difficulties { max-width:362px; }
+      & .tc-lineup > .tc-actions { display:flex; flex-wrap:wrap; gap:6px; }
+      & .tc-lineup > .tc-actions button { padding-inline:12px; width:auto; }
     }
     & .team-field-label { display:none; }
     & .task-song-row, & .tc-range > summary {

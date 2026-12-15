@@ -167,12 +167,18 @@ export function setupPresetPortfolio(workbench) {
       const headline=el('div');headline.className='recommendation-score';headline.append(el('strong',Math.round(p.expectedScore).toLocaleString()),el('span','预计平均分 · 当前条件'));results.append(headline);
       const winnerIndex=result.matrix.candidates.findIndex(c=>c.id===p.rows[0].candidateId);
       const winner=result.matrix.candidates[winnerIndex];
-      if (result.matrix.songs.length > 1) results.append(el('h4', `首曲对比：${result.matrix.songs[0].title} · ${winner.name}`));
-      results.append(teamLineup(workbench,winner.draft));
-      if(result.mode==='gekisou')results.append(scoreComposition(result.matrix.scores[0][winnerIndex].sections,result.matrix.scores[0][winnerIndex].expectedScore));
-      results.append(scoreRanking(result.matrix.candidates.map((c,i)=>({name:c.name,score:result.matrix.scores[0][i].expectedScore}))));
-      results.append(el('p', '这些结果只比较当前保存的队伍。分差接近时，可以按自己的习惯选择。'));
-      if(result.matrix.songs.length>1)showAssignments(workbench,results,assignmentSnapshot(result,store),saveFile);
+      const multiple=result.matrix.songs.length>1;
+      const focus=el(multiple?'details':'section');
+      focus.className='tc-winning-team';
+      if(multiple){
+        showAssignments(workbench,results,assignmentSnapshot(result,store),saveFile);
+        focus.append(el('summary',`首曲对比：${result.matrix.songs[0].title} · ${winner.name}`));
+      }
+      results.append(focus);
+      focus.append(teamLineup(workbench,winner.draft));
+      if(result.mode==='gekisou')focus.append(scoreComposition(result.matrix.scores[0][winnerIndex].sections,result.matrix.scores[0][winnerIndex].expectedScore));
+      focus.append(scoreRanking(result.matrix.candidates.map((c,i)=>({name:c.name,score:result.matrix.scores[0][i].expectedScore}))));
+      focus.append(el('p', '这些结果只比较当前保存的队伍。分差接近时，可以按自己的习惯选择。'));
       for(const candidate of result.matrix.candidates)if(candidate.planning?.trainedCardCount)results.append(el('p',`${candidate.name}：还需要培养 ${candidate.planning.trainedCardCount} 张卡，结果按目标养成计算。`));
     }
     const sectionDetails = el('details'); sectionDetails.append(el('summary', '查看本曲各队的三段分值与任务数'));

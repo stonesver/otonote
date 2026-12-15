@@ -17,6 +17,31 @@ export function heading(type,text){
   return title;
 }
 
+// Jump to the shared rank inputs so the summary always reflects the actual scoring scenario.
+export function mountRankSummary(host,goals,adjust){
+  const mode=host.querySelector('[data-pairing-mode],[data-scoring-mode]');
+  const ranks=[...host.querySelectorAll('[data-gekisou-rank]')];
+  const entry=node('button',null,'tc-rank-summary');
+  entry.type='button';
+  entry.setAttribute('aria-haspopup','dialog');
+  entry.addEventListener('click',()=>{
+    adjust.click();
+    const row=ranks[0].closest('label');
+    const active=row.querySelector('button[aria-pressed=true]')??ranks[0];
+    active.focus({preventScroll:true});
+    row.scrollIntoView({block:'center',behavior:'instant'});
+  });
+  goals.append(entry);
+  return ()=>{
+    entry.hidden=mode.value!=='gekisou';
+    if(entry.hidden)return;
+    const count=host.querySelectorAll('[data-opponent-enabled]:checked').length;
+    const en=host.data.locale==='en';
+    const summary=count?(en?'Opponents: ':'已设对手 · ')+count:(en?'Section ranks: ':'三段名次 · ')+ranks.map(field=>field.value).join(' / ');
+    entry.textContent=summary+(en?'   Adjust →':'   调整 →');
+  };
+}
+
 // Reuse the existing fields. The optimizer and saved scenarios own their values.
 export function mountTeamSettings({host,context,grid,goals,profile,song,cards,growth,footer,adjust,cardActions,kind,button,listen}) {
   const q=selector=>host.querySelector(selector);
@@ -35,6 +60,7 @@ export function mountTeamSettings({host,context,grid,goals,profile,song,cards,gr
   goals.querySelector('h3').remove();
   goals.prepend(heading('goal',label('演出目标','Performance goals')));
   goals.append(performance);
+  const updateRanks=mountRankSummary(host,goals,adjust);
 
   const music=node('section',null,'tc-music');
   const task=q('[data-playlist-task]');
@@ -106,6 +132,7 @@ export function mountTeamSettings({host,context,grid,goals,profile,song,cards,gr
   listen(host,'calculator-edit-planning',()=>{if(!options.dialog.open)options.open();});
   return ({state,expanded,limited,songTask,isManual})=>{
     showMethods(state==='setup'||expanded);
+    updateRanks();
     if(footer.lastElementChild!==cover)footer.append(cover);
     training.setAttribute('aria-pressed',String(kind.value==='training'));
     trial.setAttribute('aria-pressed',String(kind.value==='trial'));

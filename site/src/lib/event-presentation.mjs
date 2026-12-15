@@ -135,7 +135,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  const growth=el('details',null,'tc-event-growth'),growthLabel=el('summary','编成与培养'),growthNote=el('span');
  growthLabel.append(growthNote);growth.append(growthLabel,teamExtra,rushExtras,challengeConditions);
  lineupHeader.append(heading('team','队伍'),poolRow);
- lineup.append(lineupHeader,poolField,rushPoolField,growth);
+ lineup.append(lineupHeader,poolField,rushPoolField,reference,growth);
  columns.append(colLeft,colRight,lineup);
  const footer=el('footer',null,'tc-event-footer');
  footer.append(eventInfo,collapseBtn);
@@ -178,6 +178,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  function resultPage(next){
    yieldResults.dataset.page=next;
    set(save,next==='songs'?'查看队伍':saveLabel);
+   updateSave();
    for(const [page,tab] of [['overview',overview],['songs',bySong],['analysis',analysis]])tab.setAttribute('aria-pressed',String(page===next));
    const alternatives=q('.event-alternatives');
    if(alternatives)alternatives.open=true;
@@ -194,16 +195,30 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
      overview.focus({preventScroll:true});
    }
  });
+ const activeSave=()=>[...main.querySelectorAll('.team-save-result')].find(b=>!b.closest('[hidden]'));
+ const updateSave=()=>{save.disabled=yieldResults.dataset.page!=='songs' && !activeSave();};
  const saveLabel=host.data.locale==='en'?'Save team':'保存队伍';
  const save=button(saveLabel,'ui-btn-primary');
  actions.append(save);
+ on(yieldResults,'click',updateSave);
  on(save,'click',()=>{
    if(host.dataset.task==='team' && yieldResults.dataset.page==='songs'){
      resultPage('overview');resultTitle.scrollIntoView({block:'start'});return;
    }
-   const current=[...main.querySelectorAll('.team-save-result')].find(b=>!b.closest('[hidden]'));
-   current?.click();
+   activeSave()?.click();
  });
+ const rushTabs=el('nav',null,'tc-result-nav');
+ const rushOverview=button('推荐方案'),rushAnalysis=button('详细分析');
+ rushTabs.append(rushOverview,rushAnalysis);
+ const rushResults=q('[data-challenge-opt-results]');
+ rushResults.before(rushTabs);
+ function setRushPage(details){
+   rushResults.toggleAttribute('data-analysis',details);
+   rushOverview.setAttribute('aria-pressed',String(!details));
+   rushAnalysis.setAttribute('aria-pressed',String(details));
+ }
+ on(rushOverview,'click',()=>setRushPage(false));
+ on(rushAnalysis,'click',()=>setRushPage(true));
  const pending=createTeamSearchPlaceholder();resultTitle.before(pending.element);
 
  const tabs=q('.task-subtabs'),quickAction=q('[data-event-task="quick"]');
@@ -383,7 +398,6 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
     updateRange(filters.hidden?'single':'event');
   }
   context.hidden=isQuick||isRush||!ordinary;rushSongs.hidden=isQuick||(!isRush&&ordinary);
-  if(state==='running'||state==='results')reference.hidden=true;
   primary.hidden=true;manual.hidden=true;
 
   run.hidden=isQuick||isRush||finished;rushRun.hidden=!isRush||finished;
@@ -406,7 +420,10 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   poolWarn.title=needCards?(hasTeam?'可切换当前队伍':'卡库不足 5 成员/5 留影，请完善养成或切全卡库'):'';
 
   resultTitle.hidden=isQuick||isRush||!hasResults;
+  rushTabs.hidden=!isRush||!hasResults;
+  if(rushTabs.hidden)setRushPage(false);
   q('.task-challenge-result').hidden=!isRush||!hasResults;
+  if(finished)updateSave();
   for(const slot of feedbackSlots)slot.hidden=slot.dataset.progressTask!==(isRush?'challenge':'yield');
   calculation.hidden=finished||isQuick||((!feedback||feedback.hidden)&&!['error','stopped','empty'].includes(state));
   message.hidden=!!feedback&&!feedback.hidden;

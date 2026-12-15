@@ -64,7 +64,7 @@ const client = JSON.stringify({ ...data,
               </div>
             </details>
           </div>
-          <div class="arena-pool-toolbar"><span data-arena-song-scope></span><div><button type="button" class="ui-btn-soft" data-arena-all-songs>全选乐队</button><button type="button" class="ui-btn-soft" data-add-song aria-haspopup="dialog">选择或编辑</button></div></div>
+          <div class="arena-pool-toolbar"><span data-arena-song-scope></span><div><button type="button" class="ui-btn-soft" data-arena-all-songs>全选乐队</button><button type="button" class="ui-btn-soft" data-add-song aria-haspopup="dialog">批量编辑</button></div></div>
           <details class="arena-song-importance ui-subfold"><summary><span>歌曲权重</span><small data-arena-weight-summary>同等重要</small></summary>
             <div>
               <p class="arena-hint">默认每首同等重要。开启后可单独调整：填 2 表示这首歌对推荐的影响是填 1 的两倍，与对局人数无关。关闭后恢复同等重要。</p>
@@ -78,7 +78,9 @@ const client = JSON.stringify({ ...data,
             <summary><span class="tc-jackets" data-arena-jackets></span><strong data-arena-selected></strong><span>逐曲调整 →</span></summary>
             <ul class="arena-song-list" data-song-list tabindex="0" aria-label="已选歌曲，可滚动浏览"></ul>
           </details>
-          <p class="arena-song-empty" data-arena-song-empty>选一首歌开始，也可加入多首比较队伍。</p>
+          <button type="button" class="arena-song-empty" data-arena-song-empty aria-haspopup="dialog">
+            <span class="tc-jackets"></span><span>尚未选歌<small>选一首或多首评估同一队伍</small></span><strong>选歌 →</strong>
+          </button>
         </section>
         <section class="tc-stage-team" data-arena-team>
           <div class="arena-setup-heading"><h2>队伍</h2>

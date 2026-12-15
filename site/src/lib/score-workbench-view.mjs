@@ -1,4 +1,4 @@
-import {mountFixedSettings} from './team-settings.mjs';
+import {mountFixedSettings,mountRankSummary} from './team-settings.mjs';
 import {teamHref,repairTeamHref} from './team-center-navigation.mjs';
 import {readGekisouControls} from './gekisou-opponent-inputs.mjs';
 import {hasApTimingInstructions} from './ap-timing-presentation.mjs';
@@ -40,7 +40,19 @@ export function setupScoreWorkbenchView(host,{main,aside,conditionBody,current,c
  setupActions.append(repair);
  const lineup=el('section');
  const showSettings=mountFixedSettings(host,{sheet:setup,goal:fields,music:context,team:lineup,tabs,footer:setupActions,account:accountButton});
+ const updateRanks=mountRankSummary(host,fields,adjust);
  main.prepend(summary,current);single.prepend(preview);
+ const resultTabs=el('nav',null,'tc-result-nav');
+ const estimate=el('button',en?'Score':'单曲估分'),analysis=el('button',en?'Analysis':'详细分析');
+ estimate.type=analysis.type='button';resultTabs.append(estimate,analysis);
+ const switchView=details=>{
+   main.toggleAttribute('data-analysis',details);
+   estimate.setAttribute('aria-pressed',String(!details));
+   analysis.setAttribute('aria-pressed',String(details));
+ };
+ estimate.addEventListener('click',()=>switchView(false));
+ analysis.addEventListener('click',()=>switchView(true));
+ switchView(false);main.prepend(resultTabs);
  host.classList.add('score-builder-view');
  const dock=el('footer',null,'event-action-dock score-action-dock'),dockCopy=el('div',null,'event-action-copy'),dockActions=el('div',null,'event-dock-actions'),calculation=el('section',null,'event-calculation');
  calculation.setAttribute('aria-label','计算状态');calculation.setAttribute('role','status');status.hidden=true;calculation.append(status);
@@ -55,6 +67,10 @@ export function setupScoreWorkbenchView(host,{main,aside,conditionBody,current,c
   const incomplete=needsSong||repair.disabled;
   rail.hidden=state.collapsed&&!expanded&&!incomplete;conditionSummary.hidden=!state.collapsed||incomplete;
   showSettings(!rail.hidden);
+  updateRanks();
+  resultTabs.hidden=!rail.hidden;
+  main.toggleAttribute('data-scored',rail.hidden);
+  if(!rail.hidden)switchView(false);
   if(rail.hidden && current.parentElement!==main)summary.after(current);
   if(!rail.hidden && current.parentElement!==lineup)lineup.append(current);
   main.hidden=incomplete;
@@ -66,7 +82,7 @@ export function setupScoreWorkbenchView(host,{main,aside,conditionBody,current,c
     caption.textContent=en?'Auto score when ready':'条件齐全后自动估分';
   }
   run.textContent=en?(incomplete?(needsSong?'Song':'Team'):'Recalculate'):(incomplete?(needsSong?'选择歌曲':'选择队伍'):'重新估分');
-  calculation.hidden=state.state==='setup'||incomplete;if(!calculation.hidden)feedback.update(state);else feedback.reset();
+  calculation.hidden=state.state==='setup'||state.state==='complete'||incomplete;if(!calculation.hidden)feedback.update(state);else feedback.reset();
   run.hidden=false;run.disabled=running;cancel.hidden=!running;
   single.setAttribute('aria-busy',String(running));
  }

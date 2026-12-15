@@ -200,6 +200,15 @@ export function openTrialTasks(host){
           const difficulty=(diffs.find(c=>opts.allowed.includes(c.difficulty))??diffs[0]).difficulty;
           const a=node('a','去冲分','ui-btn-outline');
           a.href=teamHref('event',{params:{eventId,eventTask:'challenge',eventMode:'trial',song:trackId,difficulty}});
+          a.onclick=e=>{
+            if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+            e.preventDefault();
+            d.close();
+            const tab=host.querySelector('[data-event-task="challenge"]');
+            tab.click();
+            host.songPicker.applySelection({selectedSongId:trackId,selectedDifficulty:difficulty});
+            tab.focus({preventScroll:true});
+          };
           row.append(a);
         }else row.append(node('small','无可用谱面'));
         d.body.append(row);

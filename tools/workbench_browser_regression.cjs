@@ -82,7 +82,21 @@ async function checkAccount(page) {
   await dialog.getByRole('button', {name:'取消',exact:true}).click();
 }
 
+// Quick estimates and follow-up challenges exist only in challenge events.
+async function selectChallengeEvent(page) {
+  const host=page.locator('event-efficiency-tool');
+  if(!await host.evaluate(h=>h.isTrial()))return;
+  assert.ok(await page.locator('[data-event-task=quick]').isHidden());
+  assert.ok(await page.locator('.tc-trial-entry').isVisible());
+  const challenge=await host.evaluate(h=>[...h.q('event').options].find(o=>
+    h.data.rules.tables.Event.some(e=>e._id===Number(o.value)&&e._eventType===1))?.value);
+  assert.ok(challenge,'challenge regression needs a published challenge event');
+  await page.locator('select[data-event]').selectOption(challenge);
+  assert.ok(await page.locator('.tc-trial-entry').isHidden());
+}
+
 async function checkEventSettings(page, width) {
+  await selectChallengeEvent(page);
   const desktop=width>=980;
   const phase=page.locator('.tc-phase');
   const disclosure=phase.locator('summary').first();
@@ -218,6 +232,7 @@ async function checkTeamCenter(browser,base) {
     host.draft.selectedSongId,host.draft.selectedDifficulty,host.q('pool').value,host.q('yield-songs').value,
     host.draft.slots.map(s=>s.memberCardId)
   ]),['music-100004','expert','selected','selected',[1,2,3,4,5].map(id=>'member-card-'+id)]);
+  await selectChallengeEvent(page);
   await page.locator('[data-event-task=quick]').click();
   await page.getByRole('button',{name:'返回收益配队'}).click();
   assert.equal(await page.locator('[data-yield-songs]').inputValue(),'selected');
@@ -384,6 +399,35 @@ async function checkTrial(browser,base) {
 
   await preset('未开始');
   assert.equal(await root.getByRole('progressbar').count(),8);
+  const original=await root.elementHandle();
+  await root.locator('.tt-title').click();
+  const rush=dialog.getByRole('link',{name:'去冲分'}).last();
+  const target=new URL(await rush.getAttribute('href'),base).searchParams;
+  await rush.click();
+  await page.locator('.event-rush-selection:visible').waitFor();
+  const checkRushChart=async()=>{
+    const params=new URL(page.url()).searchParams;
+    assert.equal(params.get('eventTask'),'challenge');
+    const expected=[target.get('song'),target.get('difficulty')];
+    assert.deepEqual([params.get('song'),params.get('difficulty')],expected);
+    assert.deepEqual(await page.locator('event-efficiency-tool').evaluate(h=>[
+      h.draft.selectedSongId,h.draft.selectedDifficulty
+    ]),expected);
+  };
+  await checkRushChart();
+  await page.locator('.tc-trial-entry').click();
+  await root.locator('.tt-title').waitFor();
+  assert.ok(await original.evaluate(el=>el.isConnected),'progress shortcut stays on the same page');
+  await press(root,'撤销');
+  await root.getByText('试炼进度 40 / 120').waitFor();
+  await page.locator('[data-event-task=challenge]').click();
+  await page.reload();
+  await page.locator('.event-rush-selection:visible').waitFor();
+  await checkRushChart();
+  await page.locator('.tc-trial-entry').click();
+  await root.locator('.tt-title').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('song'),null);
+  await preset('未开始');
   assert.equal(await root.getByLabel('演出方式').locator('option[value=stage]').count(),0);
   await root.getByLabel('卡库范围').selectOption('reference');
   await press(root,'指定歌曲');await dialog.locator('.tt-picker').first().click();

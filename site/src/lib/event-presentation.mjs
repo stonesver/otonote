@@ -240,12 +240,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  q('[data-event-task="challenge"]').textContent='活动曲冲分';
  const missionAction=button('试炼任务','tc-trial-entry');
  let trialActive=false;
- const rememberTask=()=>{
-   const url=new URL(location.href);
-   url.searchParams.set('eventId',eventSelect.value);
-   url.searchParams.set('eventTask',trialActive?'trial':host.dataset.task);
-   history.replaceState(history.state,'',url);
- };
+ const rememberTask=()=>host.rememberEventTask();
  const leaveTrial=()=>{
    trialActive=false;
    host.trialView?.suspend();

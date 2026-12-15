@@ -122,7 +122,14 @@ const base=process.env.PLAYLIST_WORKBENCH_URL || 'http://127.0.0.1:4398';
     assert.equal(await page.locator('[data-yield-challenge-settings] .calculation-scope').isVisible(),false,'official follow-up challenge pool has no playlist control');
     await scope.getByRole('button',{name:'恢复原范围',exact:true}).click();
     await page.getByRole('button',{name:'活动曲冲分',exact:true}).click();assert.equal(await scope.isVisible(),false);assert.ok(await page.locator('.task-event-rush-levels button').count()>0,'official event charts remain selectable');
-    const fixedEvent=await page.locator('event-efficiency-tool').evaluate(h=>{const allowed=h.data.rules.tables.ChallengeMusic.filter(r=>r._eventId===Number(h.q('event').value)).map(r=>`music-${r._liveMusicId}`),range=h.calculationScope.require({allowedTrackIds:allowed});return {kind:range.source.kind,valid:range.candidates.every(c=>allowed.includes(c.trackId))};});assert.deepEqual(fixedEvent,{kind:'fixed',valid:true});
+    const fixedEvent=await page.locator('event-efficiency-tool').evaluate(h=>{
+      const tables=h.data.rules.tables;
+      const songs=h.isTrial()?tables.TryMusic:tables.ChallengeMusic;
+      const allowed=songs.filter(r=>r._eventId===Number(h.q('event').value)).map(r=>`music-${r._liveMusicId}`);
+      const range=h.calculationScope.require({allowedTrackIds:allowed});
+      return {kind:range.source.kind,valid:range.candidates.length>0&&range.candidates.every(c=>allowed.includes(c.trackId))};
+    });
+    assert.deepEqual(fixedEvent,{kind:'fixed',valid:true});
     await page.screenshot({path:`output/playwright/playlist-fixed-event-${width}.png`});
     // A regular catalog page exposes the same collection without a calculator.
     await page.goto(base+'/global/zh-CN/music/?server=global-hmt');await openLibrary('playlist');

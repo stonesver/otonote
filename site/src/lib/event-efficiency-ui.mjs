@@ -41,7 +41,12 @@ class EventEfficiencyTool extends HTMLElement {
 
   this.challengeOptimizer=setupChallengeOptimizer(this);
   this.yieldOptimizer=setupEventYieldOptimizer(this);
-  this.songPicker=setupCalculatorSongPicker(this,{getSelection:()=>this.draft,allowedTrackIds:()=>this.q('mode').value!=='ordinary'?new Set(eventScoreSongs(this.data.rules.tables,Number(this.q('event').value)).map(r=>`music-${r._liveMusicId}`)):null,onSelect:selection=>{Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId;this.render();}});
+  this.songPicker=setupCalculatorSongPicker(this,{getSelection:()=>this.draft,allowedTrackIds:()=>this.q('mode').value!=='ordinary'?new Set(eventScoreSongs(this.data.rules.tables,Number(this.q('event').value)).map(r=>`music-${r._liveMusicId}`)):null,onSelect:selection=>{
+   Object.assign(this.draft,selection);
+   this.q('song').value=selection.selectedSongId;
+   this.render();
+   if(this.dataset.task==='challenge')this.rememberEventTask();
+  }});
   this.addEventListener('change',event=>{if(event.target.closest('[data-card-dialog]')||event.target.closest('[data-song-picker]'))return;if(event.target.matches('[data-mode]')&&this.dataset.task==='team'){const {mode,songScope,...selection}=this.yieldPhases.switchTo(this.q('mode').value,songState());Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId??'';this.q('yield-songs').value=songScope;}if(event.target.matches('[data-mode],[data-event]'))this.songPicker?.reset();if(event.target.matches('[data-event]'))setTask(this.dataset.task);else this.render();});this.q('suggest').addEventListener('click',()=>this.suggest());
   this.q('copy-bonus').addEventListener('click',()=>{if(this.rewardBP!=null){this.q('challenge-bonus').value=this.rewardBP/100;this.q('challenge-point-bonus').value=this.eventPointBP/100;this.render();}});
   this.q('save').addEventListener('click',()=>{if(this.current){this.saved={...this.current};this.render();}});
@@ -87,6 +92,20 @@ class EventEfficiencyTool extends HTMLElement {
   else if(linked.has('apBasis'))this.q('team-status').textContent='已带入 AP 预测的队伍、歌曲和估计档位，可按实打调整。';
  }
  disconnectedCallback(){this.taskWorkbench?.destroy();this.teamWorkspaceCleanup?.();this.shortcuts?.destroy();this.challengeOptimizer?.destroy();this.yieldOptimizer?.destroy();}
+ rememberEventTask(){
+  const url=new URL(location.href),params=url.searchParams;
+  const task=this.hasAttribute('data-trial-active')?'trial':this.dataset.task;
+  // Trial progress reopens over the yield tab. Never seed it with a rush chart.
+  if(task==='challenge'||params.get('eventTask')==='challenge'){
+   const chart=task==='trial'?null:this.draft;
+   for(const [key,value] of [['song',chart?.selectedSongId],['difficulty',chart?.selectedDifficulty]]){
+    if(value)params.set(key,value);else params.delete(key);
+   }
+  }
+  params.set('eventId',this.q('event').value);
+  params.set('eventTask',task);
+  history.replaceState(history.state,'',url);
+ }
  isTrial(){return this.data.rules.tables.Event.find(row=>row._id===Number(this.q('event').value))?._eventType===2;}
  model(){return createEventEfficiency({tables:this.data.rules.tables,sourceReleaseId:this.data.rules.sourceReleaseId,eventId:Number(this.q('event').value)});}
  suggest(){this.yieldOptimizer?.run();}

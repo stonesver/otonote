@@ -44,13 +44,12 @@ function justSeed(rules,input,durationMs){
   };
 }
 
-function focusFor(rules,input,tasks,excluded,just,row){
+function focusFor(rules,input,tasks,excluded,just,row,score){
   const power=createFormationCalculator(rules);
   const resolve=createFormalSkillResolver(rules,{dynamic:true});
   const byId=rows=>new Map(rows.map(row=>[row._id,row._gekisouMissionType]));
   const members=byId(rules.tables.GekisouSkill),supports=byId(rules.tables.GekisouSupportSkill);
   const focus=tasks.map(t=>t.section).filter(Boolean);
-  const score=tasks.some(t=>t.kind===123);
   const song=score&&rules.tables.LiveMusic.find(m=>'music-'+m._id===row.trackId);
   const missions=song?[1,2,3].map(i=>song['_gekisouMission'+i]):[];
   const cache=new Map();
@@ -87,7 +86,9 @@ function focusFor(rules,input,tasks,excluded,just,row){
   };
 }
 
-async function candidates(rules,request,row,eventAdapters){
+const hasScoreGoal=({mode,tasks})=>mode==='gekisou'&&tasks.some(t=>t.kind===123||t.kind===99);
+
+async function candidates(rules,request,row,eventAdapters,pairCache){
   const {tasks,mode,draft,scope,inventory,bandId,allHeal}=request;
   const next=fixedTeamDraft(draft,row);
   if(scope==='owned'){
@@ -101,16 +102,17 @@ async function candidates(rules,request,row,eventAdapters){
     return {teams:[next],excluded:[]};
   }
   const input=resolveSearchInput(rules,next,{scope,inventory,constraints:bandId?{bandId}:{}});
-  const models=await compilePairingModels(rules,input,{eventAdapters});
+  const models=await compilePairingModels(rules,input,{eventAdapters,pairCache,pairCacheKey:mode});
   const excluded=new Map();
   const just=row.justDurationMs?justSeed(rules,input,row.justDurationMs):null;
-  const focus=focusFor(rules,input,tasks,excluded,just,row);
+  const score=hasScoreGoal(request);
+  const focus=focusFor(rules,input,tasks,excluded,just,row,score);
   const life=tasks.some(t=>t.kind===156);
   const requireHeal=allHeal&&life;
   const seeds=[];
   const priority=1+5*models.reduce((bound,m)=>m.edges.reduce((max,e)=>Math.max(max,e.weight),bound),0);
   const goals=['value','power'];
-  if(tasks.some(t=>t.kind===123))goals.push('coverage');
+  if(score)goals.push('coverage');
   if(just)goals.push('boost');
   if(life)goals.push('recovery');
   if(life&&!requireHeal)goals.push('guard');
@@ -148,11 +150,31 @@ async function candidates(rules,request,row,eventAdapters){
   return {teams,excluded:[...excluded].map(([supportId,pairs])=>({supportId,pairs}))};
 }
 
-export async function evaluateTrialChart(rules,request,row,chart){
+// A job has one account, formation scope, live mode and set of goals.
+// Pairing depends on song bonuses, mission coverage and the JUST window.
+// Only reuse the lineup search. Replay every chart with its own notes.
+export function createTrialEvaluator(rules,request){
+  const pairCache=new Map(),lineups=new Map();
+  const music=new Map(rules.tables.LiveMusic.map(m=>['music-'+m._id,m]));
+  const coverage=hasScoreGoal(request);
+  return (row,chart)=>{
+    const song=music.get(row.trackId);
+    const key=JSON.stringify([song._musicType,song._bestMusicTagIDs,row.justDurationMs,
+      coverage?[song._gekisouMission1,song._gekisouMission2,song._gekisouMission3].sort():null]);
+    return evaluateTrialChart(rules,request,row,chart,{pairCache,lineups,key});
+  };
+}
+
+export async function evaluateTrialChart(rules,request,row,chart,cache){
   const {mode,tasks,profile='steady'}=request;
-  const estimateScore=tasks.some(t=>t.kind===123);
+  const estimateScore=hasScoreGoal(request);
   const eventAdapters=mode==='trial'?[createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:tasks[0].eventId}).challengeAdapter(rules)]:[];
-  const {teams,excluded}=await candidates(rules,request,row,eventAdapters);
+  let search=cache?.lineups.get(cache.key);
+  if(!search){
+    search=candidates(rules,request,row,eventAdapters,cache?.pairCache);
+    cache?.lineups.set(cache.key,search);
+  }
+  const {teams,excluded}=await search;
   const players=Array.from({length:5},(_,i)=>{
     const performance=createPerformanceScenario(rules,chart,{profile,...request.custom},i);
     performance.skillOrder=performance.skillOrder.map(j=>(j+i)%5);
@@ -174,7 +196,8 @@ export async function evaluateTrialChart(rules,request,row,chart){
   });
   const results=[];
   let omitted=0;
-  for(const team of teams){
+  for(const draft of teams){
+    const team={...draft,selectedSongId:row.trackId,selectedDifficulty:row.difficulty};
     try{
       const samples=players.map(play=>play(team));
       const summary=summarizeTrials(tasks,samples);

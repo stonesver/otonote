@@ -36,7 +36,6 @@ export function trialTasks(tables,eventId) {
 
 export function trialCharts(data,task,chosen='all',mode=null,now=Date.now()) {
   if(!task?.supported||mode&&(task.trialOnly&&mode!=='trial'||(task.section||task.kind===123)&&mode!=='gekisou'))return [];
-  if(mode==='gekisou'&&task.kind===99)return [];
   const tables=data.rules.tables;
   const trial=new Set((tables.TryMusic??[]).filter(row=>row._eventId===task.eventId).map(row=>'music-'+row._liveMusicId));
   const tracks=new Map(data.tracks.map(track=>[track.id,track]));
@@ -92,10 +91,10 @@ export function planTrials(data,tasks,{mode='auto',strategy='stable',allowed=dif
       const charts=[...pool.values()].filter(c=>(c.mask&mask)===mask)
         .sort((a,b)=>a.level-b.level||a.id.localeCompare(b.id));
       if(!charts.length)continue;
-      const count=selected.filter(t=>t.section).length;
-      const mixed=count>0&&selected.some(t=>t.group<=4);
-      const cost=strategy==='easy'?1+charts[0].level/10:strategy==='stable'?
-        1+Number(mixed)*2+Number(count>2)*2:1;
+      // Prefer fewer runs. For equal-sized plans, 'together' concentrates
+      // compatible tasks into larger groups. The total discount is below 1.
+      const cost=strategy==='easy'?1+charts[0].level/10:
+        strategy==='together'?1-(selected.length/(tasks.length+1))**2:1;
       available|=mask;
       options.push({mask,mode:live,tasks:selected,charts,cost});
     }
@@ -136,8 +135,7 @@ export function splitTrialGroup(tasks,evaluations){
       if(count>(subsets.get(mask)?.count??0))subsets.set(mask,{mask,count,total:result.rounds.length});
     }
   }
-  // Reopen the full compatible pool for goals that never passed on the narrow
-  // shared shortlist. Keep them visible even if there was no successful run.
+  // Reopen the individual chart pools for goals that never passed together.
   tasks.forEach((_,i)=>{
     const mask=1<<i;
     if(!subsets.has(mask))subsets.set(mask,{mask,count:0,total:0});
@@ -151,7 +149,7 @@ export function splitTrialGroup(tasks,evaluations){
 export function taskValue(task,sample){
   const p=sample.performance;
   switch(task.kind){
-    case 99:return sample.expectedScore??null;
+    case 99:return sample.expectedScore??sample.score??null;
     case 123:return sample.score??null;
     case 156:return p.life;
     case 157:return Object.entries(p.judgementCounts).reduce((sum,[key,value])=>sum+(+key<=task.judgement?value:0),0);
@@ -187,9 +185,9 @@ export function summarizeTrials(tasks,samples){
   }
   const metrics=values.map((rows,i)=>({id:tasks[i].id,met:rows.filter(r=>r.met).length,
     best:(tasks[i].kind===157?Math.min:Math.max)(...rows.map(r=>r.value))}));
-  const life=tasks.some(t=>t.kind===156),score=tasks.some(t=>t.kind===123);
+  const life=tasks.some(t=>t.kind===156),score=tasks.some(t=>t.kind===123||t.kind===99);
   const rounds=samples.map((s,i)=>({cleared:s.performance.life>0,
-    ...(score?{score:s.score}:{}),
+    ...(score?{score:s.expectedScore??s.score}:{}),
     sections:Object.fromEntries(tasks.flatMap((t,j)=>t.section?[[t.id,values[j][i].value]]:[])),
     ...(life?{life:s.performance.life,lowestLife:s.performance.lowestLife}:{}),
     missed:tasks.filter((_,j)=>!values[j][i].met).map(t=>t.id)}));

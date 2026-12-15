@@ -28,6 +28,22 @@ test('unknown levels, normal and EX gates, one step per played category',()=>{
  assert.deepEqual(recordTasks(tasks,l,open.slice(0,2).map(t=>t.id)).map(t=>t.level),[15,13,13,12,15,14,13,13]);
  assert.throws(()=>recordTasks(tasks,l,[open[0].id,open[0].id]));
 });
+test('Lv.1 defaults to one mixed Gekisou run for all eight categories, respecting trial-only restrictions',()=>{
+ const open=availableTasks(tasks,levels(Array(8).fill(0)));
+ const plan=planTrials(data,open);
+ assert.deepEqual(plan.blocked,[]);
+ assert.deepEqual(plan.groups.map(g=>[g.mode,g.tasks.length]),[['gekisou',8]]);
+ assert.deepEqual(plan.groups[0].charts[0].segments[open[5].id],[1]);
+ const restricted=planTrials(data,[{...open[0],trialOnly:true},...open.slice(1)]);
+ assert.deepEqual(restricted.groups.map(g=>[g.mode,g.tasks.length]),[['trial',1],['gekisou',7]]);
+ assert.deepEqual(planTrials(data,open,{mode:'ordinary'}).blocked,open.slice(4));
+ const sample={score:210,freeScore:1,performance:{life:1000,judgementCounts:{4:2},fullCombo:true},
+  sections:[{missionType:3,just:350},{missionType:1,maxCombo:250},{missionType:2,luckPoints:100}]};
+ const result=summarizeTrials(open,[sample,{...sample,score:150},{...sample,score:99}]);
+ assert.equal(result.joint,1);
+ assert.deepEqual(result.rounds.map(r=>r.missed),[[],[open[4].id],[open[0].id,open[4].id]]);
+});
+
 test('availability distinguishes a featured trial song from the ordinary catalogue',()=>{
  assert.deepEqual(trialCharts(data,tasks[0],'all','ordinary').map(c=>c.title),['a']);
  assert.deepEqual(trialCharts(data,tasks[0],'all','trial').map(c=>c.title),['b']);
@@ -36,7 +52,8 @@ test('availability distinguishes a featured trial song from the ordinary catalog
 test('stable and combined plans preserve each selected current task exactly once',()=>{
  const open=availableTasks(tasks,levels([15,12,12,12,15,14,13,13]));
  const normal=planTrials(data,open);
- assert.equal(normal.groups.length,3);
+ assert.equal(normal.groups.length,1);
+ assert.deepEqual(normal.groups[0].tasks,open);
  const combined=planTrials(data,open,{strategy:'together'});
  assert.equal(combined.groups.length,1);
  assert.equal(combined.groups[0].mode,'gekisou');
@@ -315,4 +332,40 @@ test('personal score breaks ties without using free-play score or offsetting fai
  assert.ok(compareTrial(report(1,150,0),report(1,149,9000))<0);
  assert.equal(compareTrial(report(1,150,0),report(1,150,9000)),0);
  assert.ok(compareTrial(report(2,100,0),report(1,150,9000))<0);
+});
+
+test('worker replays every compatible chart once, including charts beyond the former six',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {rules,chart,draft}=fixture({missions:[3,1,2],copies:0});
+ const music=rules.tables.LiveMusic.find(m=>m._id===100001);
+ const charts=Array.from({length:8},(_,i)=>{
+  const id=900100+i;
+  rules.tables.LiveMusic.push({...music,_id:id});
+  rules.tables.LiveMusicScore.push({...rules.tables.LiveMusicScore.find(c=>c._id===10000103),_id:id*100+3});
+  return {...chart,id:'music-chart-'+id+'03',trackId:'music-'+id,level:20+i,segments:{},analysisDataUrl:'chart/'+i};
+ });
+ const previous={self:globalThis.self,fetch:globalThis.fetch};
+ const calls=[],messages=[];
+ try{
+  globalThis.self={postMessage:message=>messages.push(message)};
+  globalThis.fetch=async url=>{
+   const row=charts.find(c=>c.analysisDataUrl===url);
+   calls.push(row.id);
+   return {ok:true,json:async()=>row};
+  };
+  await import('../src/lib/trial-worker.mjs');
+  const group={tasks:[tasks[0]],mode:'ordinary',charts};
+  await self.onmessage({data:{rules,group,settings:{draft,scope:'reference',profile:'ideal'}}});
+  const {report,error}=messages.at(-1);
+  assert.equal(error,undefined);
+  assert.equal(report.invalid,0,report.issue);
+  assert.deepEqual(calls.sort(),charts.map(c=>c.id).sort());
+  assert.equal(report.evaluations.length,8);
+  for(const {row,results} of report.evaluations){
+   assert.equal(results[0].team.selectedSongId,row.trackId);
+   assert.equal(results[0].rounds.length,5);
+  }
+ }finally{
+  globalThis.self=previous.self;globalThis.fetch=previous.fetch;
+ }
 });

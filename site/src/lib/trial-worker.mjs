@@ -1,17 +1,17 @@
 import {prepareFormalChart} from './scoring-rules/formal-song-score.mjs';
 import {mostNotes} from './trial-tasks.mjs';
-import {evaluateTrialChart,compareTrial} from './trial-search.mjs';
+import {createTrialEvaluator,compareTrial} from './trial-search.mjs';
 
 self.onmessage=async({data})=>{
   const {rules,group,settings}=data;
   const {tasks,mode,charts}=group;
   const sections=tasks.filter(t=>t.section);
-  const pool=[],evaluations=[],retained=new Map();
+  const pool=[],evaluations=[];
+  const evaluate=settings.scope==='charts'?null:createTrialEvaluator(rules,{...settings,tasks,mode});
   const scoreTask=tasks.some(t=>[99,123].includes(t.kind));
   const fewerNotes=!scoreTask&&!sections.length&&tasks.some(t=>[156,157,77].includes(t.kind));
   let index=0,done=0,failed=0;
-  const limit=settings.complete?charts.length:6;
-  // Retain only the lightweight chart ranking plus the shortlist.
+  let issue='',invalid=0;
   const compare=(a,b)=>settings.strategy==='easy'?a.level-b.level||b.opportunity-a.opportunity:
     b.opportunity-a.opportunity||a.level-b.level||a.id.localeCompare(b.id);
   async function load(row){
@@ -39,28 +39,17 @@ self.onmessage=async({data})=>{
             entry.justDurationMs=range.endMs-range.startMs;
           }
           pool.push(entry);
-          if(!settings.complete&&settings.scope!=='charts'){
-            retained.set(entry,chart);
-            if(retained.size>limit)retained.delete([...retained.keys()].sort(compare).pop());
+          if(evaluate){
+            try{evaluations.push(await evaluate(entry,chart));}
+            catch(e){issue=e.message;invalid++;}
           }
         }catch{failed++;}
-        finally{postMessage({progress:'检查谱面 '+(++done)+' / '+charts.length});}
+        finally{self.postMessage({progress:(evaluate?'逐曲回放 ':'检查谱面 ')+(++done)+' / '+charts.length});}
       }
     }));
     pool.sort(compare);
-    const candidates=pool.slice(0,limit);
-    let issue='',invalid=0;
-    if(settings.scope!=='charts'){
-      for(const row of candidates){
-        postMessage({progress:'回放候选队伍 '+(evaluations.length+invalid+1)+' / '+candidates.length});
-        try{
-          const report=await evaluateTrialChart(rules,{...settings,tasks,mode},row,retained.get(row)??await load(row));
-          evaluations.push(report);
-        }catch(e){issue=e.message;invalid++;}
-      }
-    }
-    evaluations.sort((a,b)=>settings.strategy==='easy'&&a.results[0].joint&&b.results[0].joint?
-      a.row.level-b.row.level||compareTrial(a.results[0],b.results[0]):compareTrial(a.results[0],b.results[0]));
-    postMessage({report:{evaluations,pool,failed,invalid,issue,complete:settings.complete}});
-  }catch(error){postMessage({error:error.message});}
+    evaluations.sort((a,b)=>(settings.strategy==='easy'&&a.results[0].joint&&b.results[0].joint?
+      a.row.level-b.row.level||compareTrial(a.results[0],b.results[0]):compareTrial(a.results[0],b.results[0]))||compare(a.row,b.row));
+    self.postMessage({report:{evaluations,pool,failed,invalid,issue}});
+  }catch(error){self.postMessage({error:error.message});}
 };

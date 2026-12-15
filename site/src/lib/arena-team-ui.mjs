@@ -130,6 +130,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     this.loadStage(params.has('band')||Boolean(restored));
     listen(document, 'visibilitychange', () => { if (!document.hidden) this.syncStage(); });
     this.stageTimer = setInterval(() => { if (!document.hidden) this.syncStage(); }, 60000);
+    listen(this.q('song-empty'), 'click', ()=>this.querySelector('[data-add-song]').click());
     listen(this.querySelector('[data-add-song]'), 'click', () => {
       this.songPicker.open(this.stageTracks, this.songs, this.q('form').elements.bandId.selectedOptions[0].text);
     });
@@ -246,6 +247,12 @@ class ArenaTeamWorkbench extends HTMLElement {
       this.invalidate(`已移除其他乐队的 ${removed.length} 首歌，请为当前舞台选歌。`);
     }
     this.q('song-scope').textContent = `乐队曲池 · ${this.stageTracks.length} 首`;
+    if (this.songBand!==option.value) {
+      const jackets=this.q('song-empty').querySelector('.tc-jackets');
+      jackets.replaceChildren(...this.stageTracks.filter(t=>t.jacketUrl).slice(0,3).map(t=>{
+        const image=el('img');image.alt='';image.src=t.jacketUrl;return image;
+      }));
+    }
     if (this.songBand !== this.q('form').elements.bandId.value || removed.length) this.renderSongs();
     this.songBand = this.q('form').elements.bandId.value;
     this.updateSetupSummary();
@@ -330,6 +337,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     this.q('all-songs').disabled = !this.stageTracks?.length;
     for (const button of this.q('levels').children) button.setAttribute('aria-pressed',String(this.songs.every(song=>song.difficulty===button.dataset.level)));
     this.q('song-empty').hidden = this.songs.length > 0;
+    this.q('song-empty').disabled = !this.stageTracks?.length;
   }
   q(name) { return this.querySelector(`[data-arena-${name}]`); }
   status(text, error = false) { const node = this.q('status'); node.textContent = text; node.toggleAttribute('data-error', error); }
@@ -591,11 +599,13 @@ class ArenaTeamWorkbench extends HTMLElement {
         root.setAttribute('aria-label', `${kind === 'member' ? '成员' : '留影'} · ${card.displayName}`);
         const view = createTeamCardView(card, { growth, kind, data: this.data, corners: true, source: this.report.cardScope === 'reference' ? 'reference' : 'actual' });
         view.querySelector('.tw-card-relation')?.remove();
-        view.querySelector('.tw-card-source').textContent = card.displayName.split('｜')[0];
+        const memberName = card.displayName.split('｜')[0];
+        view.querySelector('.tw-card-source').textContent = memberName;
         const peek = skillPeek(this, card, { growth, leader: index === 2, mode: 'gekisou', hover: false });
         peek.textContent = '原文'; peek.setAttribute('aria-label', `查看 ${card.shortLabel} 的技能原文`);
         view.querySelector('.tw-card-source').append(peek);
         root.append(view);
+        if (kind==='member') root.append(el('small',memberName,'tc-member-name'));
         const rows = skills.byCard.get(id);
         for (const skill of rows) {
           const detail = el('div', '', 'arena-card-skill'); detail.toggleAttribute('data-inactive', !skill.active);
@@ -645,6 +655,20 @@ class ArenaTeamWorkbench extends HTMLElement {
     root.append(header);
     const preview = this.rankPreview(candidate, primary ? this.bestScore : this.report.candidates[0], primary);
     root.append(preview.root);
+    const chart = el('div','','tc-song-recap');
+    const jacket = el('img');jacket.alt='';
+    const label = el('strong');
+    const syncChart = () => {
+      const song = songs[this.preview.songIndex];
+      const selected = this.data.tracks.find(item=>item.id===song.trackId);
+      jacket.hidden = !selected?.jacketUrl;
+      if (!jacket.hidden) jacket.src=selected.jacketUrl;
+      label.textContent = song.title+' · '+song.difficulty.toUpperCase();
+    };
+    chart.append(jacket,label);
+    syncChart();
+    preview.controls.addEventListener('change',syncChart);
+    preview.root.append(chart);
     if (this.missionType === 2) {
       this.distribution = createArenaLuckDistribution({ input: this.distributionInput, candidate,
         state: this.distributionState, cache: this.distributionCache, available: !this.worker });
@@ -686,6 +710,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     const panels = this.report.songs.length===1?[lineup,analysis]:[lineup,detail,analysis], buttons = [];
     const select = index => {
       this.resultTab = index;
+      root.toggleAttribute('data-overview',index===0);
       panels.forEach((panel, i) => { panel.hidden = i !== index; buttons[i].setAttribute('aria-selected', String(i === index)); buttons[i].tabIndex = i === index ? 0 : -1; });
       if (panels[index]===analysis) this.replayView?.activate();
     };

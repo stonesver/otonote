@@ -1,6 +1,7 @@
 /** Shared by build-time HTML translation and this tool's dynamic labels. */
 export const teamPlanningEnglish = {
   "争段落名次":"Compete for section ranks",
+  "歌曲与条件":"Song and settings",
   "队伍比较与曲池覆盖":"Compare teams and cover a song pool",
   "打开已保存的队伍组合":"Open a saved team assignment",
   "多队伍覆盖曲池":"Cover songs with multiple teams",

@@ -1,3 +1,4 @@
+import {resultSong} from './workbench-team-view.mjs';
 import {recommendationScenarioLabel,visibleRecommendations} from './recommendation-result-model.mjs';
 import {mountRecommendationOverview,clearOptimizerResults} from './calculation/recommendation-overview.ts';
 export {clearOptimizerResults};
@@ -31,6 +32,10 @@ export function renderOptimizerResults(workbench,results,{mode,objective,live=fa
       trainingDescriptions:(planning?.trainingChanges??[]).map(change=>trainingDescription(change,workbench)),
       createTeamView:()=>createRecommendationTeamView(workbench,result.draft,{hideGrowthNote:true,mode,scenario:result.scenario,conditionsOnly:objective==='formation_power',summary:result})});
 
+    if(!target && objective!=='formation_power'){
+      const song=resultSong(workbench.data,result.draft);
+      if(song)row.querySelector('.task-result-heading').after(song);
+    }
     if(mode==='gekisou'&&objective!=='formation_power'){const summary=recommendationScoreSummary(result);if(summary)row.append(summary);}
 
     const actions=el('div',null,'recommendation-actions'),apply=el('button','编辑队伍');apply.type='button';

@@ -372,12 +372,24 @@ class TeamCenter extends HTMLElement {
       if (tab.dataset.view==='best') tab.textContent=this.ui(this.selected || all.length===1?'单曲估分':'推荐方案');
     }
     this.q('detail').replaceChildren();
+    this.q('actions').querySelector('[data-save-result]')?.remove();
+    this.q('detail').hidden=list;
+    this.q('detail').toggleAttribute('data-overview',this.view==='best');
     this.q('list').hidden=!list;
     this.q('playlist').hidden=!list;
     this.q('select').textContent=this.ui(this.selecting?'取消选择':'选择谱面');
     this.updateSelection();
     this.q('return').hidden=!this.fromList;
     if (!list) {
+      if(!this.scenario && !this.selected && this.view==='best' && all.length>1){
+        const ss=all.filter(row=>row.scoreRank===7).length;
+        const stable=all.filter(row=>row.minimumRank===7).length;
+        const recap=node('div',null,'tc-grade-recap');
+        const en=this.data.locale==='en';
+        recap.append(node('span',en?'SS charts':'SS 谱面'),node('strong',ss+' / '+all.length),
+          node('small',en?'SS at minimum score · '+stable:'最低分也达 SS · '+stable+' 张'));
+        this.q('detail').append(recap);
+      }
       this.detail(this.q('detail'),selected,this.view==='analysis');
       return;
     }
@@ -436,6 +448,12 @@ class TeamCenter extends HTMLElement {
     this.heading(heading,row);
     const summary=this.scenario?`名次奖励均值 ${fmt(row.rankingBonus)} 分`:row.nextRank==null?'已达最高档':`距 ${grade(row.nextRank)} 档差 ${fmt(row.nextRankGap)} 分`;
     root.append(heading,node('p',this.q('basis').selectedOptions[0].textContent+' · '+this.ui(summary)));
+    if(!popup){
+      const save=button(this.ui('保存队伍'),()=>requestTeamSave(draft,row.title));
+      save.dataset.saveResult='';
+      save.classList.add('tc-primary');
+      this.q('actions').append(save);
+    }
     if (analysis) {
       root.append(node('p',`综合力 ${fmt(row.power)} · ${row.orderCount} 种技能顺序`));
       if (this.scenario) {
@@ -473,15 +491,15 @@ class TeamCenter extends HTMLElement {
       }
     };
     if (popup) actions.append(button('单曲估分',()=>select('best')));
-    actions.append(button('查看分析',()=>select('analysis')));
+    if(popup)actions.append(button('查看分析',()=>select('analysis')));
     if (!this.scenario) {
       link('带入活动收益',chartDestination('event',draft,row,location,{boost:this.params.get('boost'),cost:this.params.get('cost')}));
       link('激奏演出',chartDestination('single',draft,row,location,{gekisou:true}));
     }
     if (row.mode!=='challenge') link('分数明细',teamHref('single',{draft,params:this.scenarioParams()}));
     link('用此曲自动配队',teamHref('auto',{draft,params:{scoreMode:this.scenario?'gekisou':null}}));
-    actions.append(button('保存队伍',()=>{popup?.close();requestTeamSave(draft,row.title);}),
-      button('加入歌单',()=>{popup?.close();this.calculationScope.addCharts([row]);}));
+    if(popup)actions.append(button('保存队伍',()=>{popup.close();requestTeamSave(draft,row.title);}));
+    actions.append(button('加入歌单',()=>{popup?.close();this.calculationScope.addCharts([row]);}));
     root.append(actions);
     if (popup) actions.append(button('返回列表',()=>popup.close()));
     translatePlanningSubtree(actions,this.data.locale);

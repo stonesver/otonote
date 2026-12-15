@@ -94,6 +94,10 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
     {button:saved,icon:'compare'},
   ]);
 
+  const comparisonTeam=node('details',null,'tc-compare-current ui-sheet');
+  const comparisonTitle=node('summary',host.data.locale==='en'?'Current team for substitutions':'当前编成与换卡对照');
+  current.before(comparisonTeam);
+  comparisonTeam.append(comparisonTitle);
   const settings=host.calculationScope && mountTeamSettings({host,context,grid,goals,profile,song,cards,growth,footer,adjust,cardActions,kind,button,listen});
   listen(modify,'click',()=>{expanded=!expanded;refresh();if(expanded){context.scrollIntoView({block:'start'});songButton.focus({preventScroll:true});}});
   listen(tasks,'click',()=>refresh());
@@ -121,6 +125,9 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
     dockCopy.hidden=finished;
     dock.classList.toggle('tc-finished',finished);
     main.hidden=false;shell.hidden=false;
+    comparisonTeam.hidden=!comparing;
+    if(comparing && current.parentElement!==comparisonTeam)comparisonTeam.append(current);
+    if(!comparing && current.parentElement===comparisonTeam)comparisonTeam.after(current);
     current.hidden=!comparing&&state!=='setup';
     resultStep.hidden=comparing;
     calculation.hidden=finished||comparing||state==='setup';

@@ -35,6 +35,7 @@ OPS = {
     2001: ('score.cumulative_rate', '累计得分加成', 'basis_point_per_step'),
     2004: ('score.target_judgement_rate', '指定判定得分加成', 'basis_point'),
     3001: ('life.recover', '恢复 LIFE', 'life_point'),
+    3003: ('life.guard', '生命保护', 'unused_raw_value'),
     3004: ('life.damage_reduction', '生命伤害减轻', 'basis_point'),
     4004: ('judgement.window_expand', 'JUST 判定窗口扩张', 'basis_point'),
     11001: ('luck.note_gauge_gain', '音符提供抽选槽量增加', 'basis_point'),
@@ -50,7 +51,7 @@ OPS = {
     15000: ('paired_member.duration_extend', '所配成员技能延长', 'millisecond'),
 }
 PREDICATES = {
-    1020: 'effective_judgement_matches', 1030: 'effective_judgement_interval',
+    1020: 'effective_judgement_at_most', 1030: 'effective_judgement_interval',
     2001: 'life_at_least', 3000: 'formation_has_matching_member',
     4010: 'paired_member_skill_activation', 4011: 'random_chance_percent',
     5000: 'paired_member_band_matches', 7000: 'lottery_result_equals',
@@ -228,15 +229,24 @@ class Inventory:
         elif family in ['LiveSkill', 'SupportSkill']:
             lifetime = 'instant' if op == 3001 else 'duration_modifier' if op == 15000 else 'timed'
             if family == 'SupportSkill':
-                if op not in [15000, 12006, 3001, 2001]:
+                guard = (op == 3003 and typ == 1 and len(trigger) == 1 and trigger_types == {1020}
+                         and trigger[0]['positive']
+                         and [s.get('allOf', {}).get('judgement') for s in trigger[0]['targets']['selectors']] == [2]
+                         and row['_effectExecuteLimitCount'] == 1 and duration > 0
+                         and not row['_effectLimitCount'] and not row['_effectExecuteLimitResetConditionGroup']
+                         and not row['_skillReleaseConditionGroup'] and not row['_skillTargetIDs']
+                         and not row['_effectValue'] and not row['_maxEffectValue'] and not cumulative)
+                if guard:
+                    timestamp = 'last_matching_judgement'
+                if not guard and op not in [15000, 12006, 3001, 2001]:
                     adapters.add('ordinary_operator_adapter')
                 startup = op == 12006 and row['_effectExecuteLimitCount'] == 1 and trigger_types == {5000} and row['_skillTriggerConditionGroup'] == row['_skillConditionGroup']
-                if trigger_types != {4010} and not startup:
+                if trigger_types != {4010} and not startup and not guard:
                     adapters.add('ordinary_trigger_adapter')
                 if startup:
                     lifetime = 'startup_limited_conversion'
                 gs = programs['eligibility']['anyOf']
-                if gs and not (len(gs) == 1 and len(gs[0]['allOf']) == 1 and gs[0]['allOf'][0].get('code') in [2001, 5000]):
+                if gs and not (len(gs) == 1 and len(gs[0]['allOf']) == 1 and gs[0]['allOf'][0].get('code') in ([5000] if guard else [2001, 5000])):
                     adapters.add('ordinary_condition_adapter')
         else:
             lifetime = 'instant' if op in [11002, 11003] else 'timed' if duration else 'until_section_end_or_release'
@@ -285,7 +295,7 @@ class Inventory:
                            else 'task_judgement_replay_from_command_time' if op in [12000, 13000, 13002, 12004]
                            else 'lottery_settlement' if op == 11005
                            else 'paired_member_skill_duration' if op == 15000
-                           else 'next_damage' if op == 3004
+                           else 'next_damage' if op in [3003, 3004]
                            else 'note_evaluation_while_active',
                            'conditionReadAt': 'skill_phase' if family.startswith('Gekisou') else 'formation' if family == 'LeaderSkill' else 'ordinary_skill_phase'},
                 'budgets': {'activationLimit': row.get('_effectExecuteLimitCount', 0),

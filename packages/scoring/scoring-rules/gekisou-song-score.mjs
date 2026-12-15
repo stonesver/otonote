@@ -42,7 +42,7 @@ export function normalizeGekisouScenario(input = {}) {
   confirmationDelayFrames.forEach(value => requireInteger(value, 'confirmation delay frames', 0, 3600));
   const opponents = normalizeGekisouOpponents(input.opponents);
   return { ranks: [...ranks], timingOffsetMs, batches, seed, frameRate, opponents, confirmationDelayFrames: [...confirmationDelayFrames], ...(clock.frames ? { frames: clock.frames } : {}),
-    replayVersion: 6, settlementModel: confirmationDelayFrames.some(Boolean) ? 'multiplayer_explicit_confirmation_delay' : 'multiplayer_first_eligible_frame',
+    replayVersion: 7, settlementModel: confirmationDelayFrames.some(Boolean) ? 'multiplayer_explicit_confirmation_delay' : 'multiplayer_first_eligible_frame',
     judgement: 'all_perfect_or_just', life: 'full', assist: false,
     timingModel: clock.frames ? 'explicit_clock_native_phase_order' : 'ideal_clock_native_phase_order', rankingModel: opponents.length ? 'opponent_section_results' : 'fixed_section_ranks' };
 }

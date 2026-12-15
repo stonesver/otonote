@@ -8,7 +8,7 @@ self.onmessage=async({data})=>{
   const sections=tasks.filter(t=>t.section);
   const pool=[],evaluations=[],retained=new Map();
   const scoreTask=tasks.some(t=>[99,123].includes(t.kind));
-  const fewerNotes=!scoreTask&&!sections.length&&tasks.some(t=>t.kind===157||t.kind===77);
+  const fewerNotes=!scoreTask&&!sections.length&&tasks.some(t=>[156,157,77].includes(t.kind));
   let index=0,done=0,failed=0;
   const limit=settings.complete?charts.length:6;
   // Retain only the lightweight chart ranking plus the shortlist.

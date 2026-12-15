@@ -54,6 +54,20 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
                     for p in e['conditions']['trigger']['anyOf'][0]['allOf'] if p['code'] == 2001}
         self.assertEqual(positive, {True, False})
 
+    def test_one_shot_guard_is_specific_to_the_bad_ceiling(self):
+        tables = copy.deepcopy(self.tables)
+        tables['SkillConditionSet'].append({'_id': 91000, '_group': 91000, '_conditionIds': [15]})
+        row = dict(tables['SupportSkillEffect'][0], _skillEffectType=3003, _skillTriggerConditionGroup=91000,
+                   _skillTriggerType=1, _skillConditionGroup=186, _effectExecuteLimitCount=1,
+                   _effectValue=0, _activationTimeSecond=5, _effectLimitCount=0, _skillTargetIDs=[])
+        inventory = Inventory(tables, 'test')
+        guard = inventory.effect('SupportSkill', row)
+        self.assertEqual(guard['operation']['name'], 'life.guard')
+        self.assertEqual(guard['timing']['installTime'], 'last_matching_judgement')
+        self.assertEqual(guard['runtimeAdaptations'], [])
+        row['_effectExecuteLimitCount'] = 2
+        self.assertIn('ordinary_trigger_adapter', inventory.effect('SupportSkill', row)['runtimeAdaptations'])
+
     def test_conversion_count_target_and_budget_are_independent(self):
         s = self.skills['GekisouSupportSkill:76']
         row = next(e for e in s['effects'] if e['id'] == 760)

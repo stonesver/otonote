@@ -1,6 +1,6 @@
 import {compilePairingModels,draftFromPairing} from './inventory-optimizer.mjs';
 import {resolveSearchInput} from './scoring-rules/formation-input.mjs';
-import {maximumPairing} from './scoring-rules/maximum-pairing.mjs';
+import {createMaximumPairing} from './scoring-rules/maximum-pairing.mjs';
 import {createFormationCalculator} from './scoring-rules/formation-power.mjs';
 import {createFormalSkillResolver} from './scoring-rules/formal-skills.mjs';
 import {createPerformanceSongCalculator} from './scoring-rules/formal-performance-replay.mjs';
@@ -51,6 +51,8 @@ function focusFor(rules,input,tasks,excluded,just){
   const members=byId(rules.tables.GekisouSkill),supports=byId(rules.tables.GekisouSupportSkill);
   const focus=tasks.map(t=>t.section).filter(Boolean);
   const cache=new Map();
+  const life=tasks.some(t=>t.kind===156);
+  const maxRecovery=life?rules.tables.SupportSkillEffect.reduce((max,e)=>e._skillEffectType===3001?Math.max(e._effectValue,max):max,0):0;
   return edge=>{
     if(cache.has(edge.key))return cache.get(edge.key);
     const member=power.card(edge.member,'member'),support=power.card(edge.support,'support');
@@ -66,11 +68,16 @@ function focusFor(rules,input,tasks,excluded,just){
       excluded.set(edge.support,(excluded.get(edge.support)??0)+1);
       return null;
     }
-    const heal=effects.some(e=>e.type===3001&&e.active);
+    const recovery=effects.reduce((sum,e)=>sum+(e.type===3001&&e.active?e.value:0),0);
+    // For this seed prioritize guard duration (in tenths of a second),
+    // breaking ties by total recovery and then power.
+    const duration=effects.find(e=>e.guardAtMost&&e.active)?.durationMs??0;
+    const guard=Math.round(duration/100)*(1+5*maxRecovery)+recovery;
+    const heal=recovery>0;
     const convert=tasks.filter(task=>effects.some(e=>helpsTrialJudgement(task,e))).length;
-    const value=Number(tasks.some(t=>t.kind===156)&&heal)+convert
+    const value=Number(life&&heal)+convert
       +skills.filter(m=>focus.includes(m)).length;
-    const stats={value,heal,boost};
+    const stats={value,heal,boost,recovery,guard};
     cache.set(edge.key,stats);
     return stats;
   };
@@ -94,28 +101,33 @@ async function candidates(rules,request,row,eventAdapters){
   const excluded=new Map();
   const just=row.justDurationMs?justSeed(rules,input,row.justDurationMs):null;
   const focus=focusFor(rules,input,tasks,excluded,just);
-  const requireHeal=allHeal&&tasks.some(t=>t.kind===156);
+  const life=tasks.some(t=>t.kind===156);
+  const requireHeal=allHeal&&life;
   const seeds=[];
   const priority=1+5*models.reduce((bound,m)=>m.edges.reduce((max,e)=>Math.max(max,e.weight),bound),0);
-  const goals=just?['value','power','boost']:['value','power'];
+  const goals=['value','power'];
+  if(just)goals.push('boost');
+  if(life)goals.push('recovery');
+  if(life&&!requireHeal)goals.push('guard');
   for(const model of models){
     // Neither the power seed nor the mission seed may use unresolved pairs.
     const edges=model.edges.filter(edge=>{
       const info=focus(edge);
       return info&&(!requireHeal||info.heal);
     });
+    const solve=createMaximumPairing({edges,requiredMembers:[model.leader]});
     for(const goal of goals){
-      const match=maximumPairing({edges,requiredMembers:[model.leader],
-        weight:edge=>edge.weight+(goal==='power'?0:priority*focus(edge)[goal])});
+      if(goal==='guard'&&!edges.some(edge=>focus(edge).guard>focus(edge).recovery))continue;
+      const match=solve(edge=>edge.weight+(goal==='power'?0:priority*focus(edge)[goal]));
       if(match)seeds.push({goal,weight:match.weight,leader:model.leader,edges:match.edges});
     }
   }
   if(!seeds.length&&excluded.size)throw Error('部分配对的技能暂不支持，剩余卡牌无法按当前条件组队。请调整卡库或筛选条件。');
   if(!seeds.length)throw Error(requireHeal?'无法组成五张生效的恢复留影，请取消全奶或调整卡库。':'未找到支持计算的配对，请调整卡库或乐队。');
   const teams=[];
-  // Compare both mission-oriented and high-power pairings, with distinct captains.
+  // Keep distinct captains for the mission and power searches.
   for(const goal of goals){
-    const top=seeds.filter(v=>v.goal===goal).sort((a,b)=>b.weight-a.weight).slice(0,goal==='boost'?1:3);
+    const top=seeds.filter(v=>v.goal===goal).sort((a,b)=>b.weight-a.weight).slice(0,['value','power'].includes(goal)?3:1);
     for(const {leader,edges} of top){
       const team=draftFromPairing(input,leader,edges);
       if(teams.some(t=>JSON.stringify(t.slots)===JSON.stringify(team.slots)))continue;

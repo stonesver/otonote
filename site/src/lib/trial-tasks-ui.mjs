@@ -563,7 +563,9 @@ export function openTrialTasks(host){
       row.dataset.group=t.group;info.append(row);
     });
     if(!ref&&p.tasks.length>1)info.append(node('small','各项显示单项最佳值，同局达标按同一次回放统计。'));
-    if(!ref&&!z.peaks.length&&p.tasks.some(t=>[157,77].includes(t.kind)))
+    const life=p.tasks.some(t=>t.kind===156);
+    if(life)info.append(node('small','最低结束 LIFE '+Math.min(...best.rounds.map(r=>r.life))+' · 局内最低 '+Math.min(...best.rounds.map(r=>r.lowestLife))));
+    if(!ref&&!z.peaks.length&&p.tasks.some(t=>[156,157,77].includes(t.kind)))
       info.append(node('small','整曲 '+z.judgements+' 个判定 · '+(p.tasks.some(t=>t.kind===99)?'兼顾得分门槛':'初筛优先考虑判定较少的谱面')));
     if(z.peaks.length)info.append(node('p',z.peaks.map(peak=>trialNames[peak.group-1]+' 第 '+peak.index+' 段 · '+peak.notes+' 个基础判定').join(' / ')));
     if(p.tasks.some(t=>[2,3].includes(t.section)))info.append(btn('带入激奏舞台',()=>stagePicker(p.tasks.filter(t=>[2,3].includes(t.section))),'ui-btn-outline'));
@@ -572,10 +574,14 @@ export function openTrialTasks(host){
         result.append(info,node('p','同一组操作分别回放自由演出和激奏演出，按通关样本数、个人自由演出均分、个人激奏贡献依次排序。房间分需另填其余玩家贡献。'));
         return result;
       }
-      if(p.tasks.length>1){
-        info.append(node('h3','同局回放明细'));
-        best.rounds.forEach((r,i)=>info.append(text('样本 '+(i+1),!r.cleared?'未通关':r.missed.length?
-          '未通过 · '+summary(p.tasks.filter(t=>r.missed.includes(t.id))):'全部达标')));
+      if(p.tasks.length>1||life){
+        info.append(node('h3',p.tasks.length>1?'同局回放明细':'LIFE 回放明细'));
+        best.rounds.forEach((r,i)=>{
+          const outcome=!r.cleared?'未通关':r.missed.length?'未通过 · '+summary(p.tasks.filter(t=>r.missed.includes(t.id))):
+            p.tasks.length>1?'全部达标':'达标';
+          const name='样本 '+(i+1);
+          info.append(life?text(name+' · '+outcome,'最低 LIFE '+r.lowestLife+' · 结束 LIFE '+r.life):text(name,outcome));
+        });
       }
       result.append(info,node('p','在 '+pool.length+' 张可选谱面中，对 '+report.evaluations.length+' 张进行了回放。未能评估 '+report.invalid+' 张，读取失败 '+report.failed+' 张。'+(report.issue||'')),
         node('p','比较当前候选的同局达标样本数，再比较通过项数、未达标差距和达标余量。每项取同类型单段最高计数。使用无辅助参考操作，LUCK 有随机性，结果不代表个人成功率。'),

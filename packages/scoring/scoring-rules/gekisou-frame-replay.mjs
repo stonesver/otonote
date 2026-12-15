@@ -108,7 +108,7 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
     history: [], comboHistory: [], countCommands: [], previousLots: [], rushFactor: 0,
     effects: effects.filter(e => e.active && e.missionType === range.missionType).map(e => createGekisouEffectState(e, budgets.get(e.key))), luck: createGekisouLuckMachine(rules, { random }) }));
   const allEffects = states.flatMap(s => s.effects);
-  const sparse = eventDriven && !clock.frames && ranges.every(r => r.missionType === 2) && allEffects.every(e => e.eventDriven);
+  const sparse = eventDriven && !ordinary?.hasGuard && !clock.frames && ranges.every(r => r.missionType === 2) && allEffects.every(e => e.eventDriven);
   let changed = false;
   // Operators consume the context synchronously. Reuse its callbacks instead
   // of allocating a context and four closures for every effect on every frame.

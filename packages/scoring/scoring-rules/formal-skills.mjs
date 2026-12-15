@@ -55,17 +55,27 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
   function mechanism(row, kind) {
     const fail = field => { throw new UnsupportedSkillMechanismError(`Unsupported skill effect ${row._id}: ${field}`); };
     if (row._effectExecuteLimitResetConditionGroup) fail('_effectExecuteLimitResetConditionGroup');
+    // Condition 1020 compares the final judgement against an inclusive ceiling.
+    function atMost(field) {
+      const sets = t.SkillConditionSet.filter(r => r._group === row[field]);
+      const condition = sets.length === 1 && sets[0]._conditionIds.length === 1 ? conditions.get(sets[0]._conditionIds[0]) : null;
+      if (condition?._conditionType !== 1020 || !condition._isPositive || condition._conditionValues.length
+        || condition._conditionTargetIDs.length !== 1) fail(field);
+      const target = targets.get(condition._conditionTargetIDs[0]);
+      if (target?._skillTargetType !== 4 || ![1,2,3,4,5,6].includes(target._judgement)) fail(field);
+      return target._judgement;
+    }
     let release = null, cumulative = null;
     if (row._skillReleaseConditionGroup) {
-      const sets = t.SkillConditionSet.filter(r => r._group === row._skillReleaseConditionGroup);
-      const condition = sets.length === 1 && sets[0]._conditionIds.length === 1 ? conditions.get(sets[0]._conditionIds[0]) : null;
-      if (kind !== 'member' || row._skillEffectType !== 2004 || condition?._conditionType !== 1020 || !condition._isPositive || condition._conditionValues.length) fail('_skillReleaseConditionGroup');
-      release = condition._conditionTargetIDs.map(id => {
-        const target = targets.get(id);
-        if (target?._skillTargetType !== 4 || ![1,2,3,4,5,6].includes(target._judgement)) fail('_skillReleaseConditionGroup');
-        return target._judgement;
-      });
-      if (!release.length) fail('_skillReleaseConditionGroup');
+      if (kind !== 'member' || row._skillEffectType !== 2004) fail('_skillReleaseConditionGroup');
+      release = Array.from({length: atMost('_skillReleaseConditionGroup')}, (_, i) => i + 1);
+    }
+    if (kind === 'support' && row._skillEffectType === 3003) {
+      const guardAtMost = atMost('_skillTriggerConditionGroup');
+      if (guardAtMost !== 2 || row._effectExecuteLimitCount !== 1 || !(row._activationTimeSecond > 0)
+        || row._effectLimitCount || row._skillTargetIDs.length || row._effectValue || row._maxEffectValue
+        || row._skillCumulativeConditionID || conditionFor(row._skillConditionGroup, 0).kind !== 'constant') fail('life guard');
+      return { guardAtMost, executeLimit: 1 };
     }
     if (row._skillCumulativeConditionID) {
       const c = t.SkillCumulativeCondition.find(r => r._id === row._skillCumulativeConditionID);
@@ -101,20 +111,22 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
       let extensionMs = 0;
       const supportTrace = supportEffects.map((r) => {
         const program = mechanism(r, 'support');
-        if ((!program.startup && r._skillTriggerConditionGroup !== 53) || r._skillTriggerType !== 1
-          || ![15000, 12006, 3001, 2001].includes(r._skillEffectType)) throw new UnsupportedSkillMechanismError(`Unsupported support effect ${r._id}`);
+        if ((!program.startup && !program.guardAtMost && r._skillTriggerConditionGroup !== 53) || r._skillTriggerType !== 1
+          || ![15000, 12006, 3001, 3003, 2001].includes(r._skillEffectType)) throw new UnsupportedSkillMechanismError(`Unsupported support effect ${r._id}`);
         const active = matches(r._skillConditionGroup, bandId);
         if (dynamic && r._skillEffectType !== 12006 && r._effectLimitCount) throw new UnsupportedSkillMechanismError(`Unsupported support limit ${r._id}`);
         // GOOD and PERFECT conversions need no additional timing window. JUST
         // still requires a note-type window capability gate.
         if (dynamic && r._skillEffectType === 12006 && ![3, 5].includes(r._effectValue)) throw new UnsupportedSkillMechanismError(`Unsupported judgement conversion ${r._id}`);
-        if (dynamic && ![12006, 2001].includes(r._skillEffectType) && (r._skillTargetIDs.length || r._activationTimeSecond !== 0)) throw new UnsupportedSkillMechanismError(`Unsupported support target or duration ${r._id}`);
+        if (dynamic && ![12006, 2001, 3003].includes(r._skillEffectType) && (r._skillTargetIDs.length || r._activationTimeSecond !== 0)) throw new UnsupportedSkillMechanismError(`Unsupported support target or duration ${r._id}`);
         if (dynamic && r._skillEffectType === 15000 && conditionFor(r._skillConditionGroup, bandId).kind === 'life_at_least') throw new UnsupportedSkillMechanismError(`Unsupported dynamic duration condition ${r._id}`);
         if (active && r._skillEffectType === 15000) extensionMs = Math.fround(extensionMs + Math.fround(r._effectValue));
-        return { ...program, id: r._id, type: r._skillEffectType, level: r._level, value: r._effectValue, active,
-          ...(dynamic ? { condition: conditionFor(r._skillConditionGroup, bandId), durationRawMs: Math.fround(Math.fround(r._activationTimeSecond) * 1000),
+        const durationRawMs = Math.fround(Math.fround(r._activationTimeSecond) * 1000);
+        return { ...program, ...(program.guardAtMost ? { durationMs: Math.ceil(durationRawMs) } : {}),
+          id: r._id, type: r._skillEffectType, level: r._level, value: r._effectValue, active,
+          ...(dynamic ? { condition: conditionFor(r._skillConditionGroup, bandId), durationRawMs,
             limitCount: r._effectLimitCount, targets: r._skillEffectType === 12006 ? judgementTargets(r) : [],
-            contribution: r._skillEffectType === 15000 ? 'duration_ms' : r._skillEffectType === 3001 ? 'life_recovery' : 'judgement_conversion' } : {
+            contribution: r._skillEffectType === 15000 ? 'duration_ms' : r._skillEffectType === 3001 ? 'life_recovery' : r._skillEffectType === 3003 ? 'life_guard' : 'judgement_conversion' } : {
             contribution: r._skillEffectType === 15000 ? "duration_ms" : "no_score_change_at_full_life_all_perfect" }) };
       });
       const memberEffects = effects("LiveSkillEffect", "_liveSkillID", member._liveSkillID, slot.memberCardId === mutedCardId ? 0 : memberLevel);

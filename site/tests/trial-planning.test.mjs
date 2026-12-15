@@ -213,3 +213,86 @@ test('JUST search keeps a long count bonus candidate even when it loses the powe
  assert.ok(report.results[0].team.slots.some(s=>s.memberCardId==='member-card-91'));
  assert.ok(report.results[0].metrics[0].best>report.results.at(-1).metrics[0].best);
 });
+
+async function guardFixture(){
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const context=fixture({copies:0}),t=context.rules.tables;
+ t.SkillConditionSet.push({_id:90001,_group:90001,_conditionIds:[15]});
+ t.SupportCard[0]._supportSkillId01=90002;
+ for(const [group,seconds] of [[186,5],[187,2.5]])for(let level=1;level<=5;level++)t.SupportSkillEffect.push({
+   ...t.SupportSkillEffect[0],_id:group*1000+level,_supportSkillID:90002,_level:level,
+   _skillEffectType:3003,_skillTriggerType:1,_skillTriggerConditionGroup:90001,_skillConditionGroup:group,
+   _activationTimeSecond:seconds,_effectValue:0,_skillTargetIDs:[],_effectLimitCount:0,
+   _effectExecuteLimitCount:1,_skillReleaseConditionGroup:0,_skillCumulativeConditionID:0,_maxEffectValue:0
+ });
+ return context;
+}
+
+test('LIFE guard starts after BAD or MISS, follows the paired band and expires once in both modes',async()=>{
+ const {createPerformanceTemplate,createPerformanceSongCalculator}=await import('../src/lib/scoring-rules/formal-performance-replay.mjs');
+ const {createGekisouSongCalculator}=await import('../src/lib/scoring-rules/gekisou-song-score.mjs');
+ const {rules,chart,draft}=await guardFixture();
+ for(const trigger of [1,2]){
+  const performance=createPerformanceTemplate(rules,chart);
+  // At 900, 999, 3899, 6899 and 8099 ms. Only the long branch covers 3899.
+  for(const i of [0,1,3,6,7])performance.judgements[i].judgement=i?1:trigger;
+  const owner=rules.tables.Character.find(c=>c._id===rules.tables.MemberCard[0]._characterID);
+  for(const band of [1,2]){
+   owner._bandID=band;
+   const ordinary=createPerformanceSongCalculator(rules,chart,{performance}).calculate(draft);
+   const gekisou=createGekisouSongCalculator(rules,chart,{performance}).replaySample(draft,{seed:1});
+   for(const {performance:p} of [ordinary,gekisou]){
+    assert.equal(p.life,1000-(trigger===1?100:50)-(band===1?200:300));
+    assert.equal(p.recoveryAmount,0);
+    assert.equal(p.fullCombo,false);
+    assert.equal(p.judgementCounts[1]+p.judgementCounts[2],5);
+   }
+  }
+ }
+});
+
+test('LIFE smart search compares guarded and recovery teams, all-heal requires five real healers',async()=>{
+ const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ const {rules,chart,draft}=await guardFixture();
+ const t=rules.tables;
+ for(const row of t.SupportCard.slice(1))row._supportSkillId01=51;
+ const request={scope:'reference',tasks:[tasks[15]],mode:'ordinary',draft};
+ const fixed=await evaluateTrialChart(rules,{...request,scope:'fixed'},chart,chart);
+ assert.deepEqual(fixed.results[0].team.slots,draft.slots);
+ await assert.rejects(evaluateTrialChart(rules,{...request,allHeal:true},chart,chart),/五张生效/);
+ t.SupportCard.push({...t.SupportCard[1],_id:901});
+ const hasGuard=r=>r.team.slots.some(s=>s.supportCardId==='support-card-1');
+ const report=await evaluateTrialChart(rules,request,chart,chart);
+ assert.deepEqual(report.excluded,[]);
+ assert.ok(report.results.some(hasGuard));
+ assert.ok(report.results.some(r=>!hasGuard(r)));
+ const healed=await evaluateTrialChart(rules,{...request,allHeal:true},chart,chart);
+ for(const team of healed.results){
+  assert.ok(!hasGuard(team));
+  assert.ok(team.rounds.every(r=>r.life>=r.lowestLife));
+ }
+});
+
+test('a converted MISS leaves the guard for the next damaging judgement',async()=>{
+ const {createPerformanceTemplate,createPerformanceSongCalculator}=await import('../src/lib/scoring-rules/formal-performance-replay.mjs');
+ const {partitionActivationEffects}=await import('../src/lib/skill-activation-model.mjs');
+ const {rules,chart,draft}=await guardFixture();
+ const t=rules.tables;
+ t.SupportCard[1]._supportSkillId01=90003;
+ t.SupportSkillEffect.push({...t.SupportSkillEffect[0],_id:90003,_supportSkillID:90003,_level:1,
+   _skillEffectType:12006,_effectValue:3,_effectLimitCount:1,_activationTimeSecond:99999,
+   _skillConditionGroup:186,_skillTriggerConditionGroup:186,_effectExecuteLimitCount:1,_skillTargetIDs:[44,45]});
+ const performance=createPerformanceTemplate(rules,chart);
+ performance.judgements[0].judgement=1;
+ const play=()=>createPerformanceSongCalculator(rules,chart,{performance}).calculate(draft,{includeTrace:true});
+ const visible=r=>partitionActivationEffects(r.skills[0],r.skillPlayback.variants[0].skillTrace).active.filter(e=>e.effect.guardAtMost);
+ const rescued=play();
+ assert.equal(rescued.performance.convertedCount,1);
+ assert.equal(rescued.performance.life,1000);
+ assert.equal(visible(rescued).length,0);
+ performance.judgements[6].judgement=2;
+ performance.judgements[7].judgement=1;
+ const protectedRun=play();
+ assert.equal(protectedRun.performance.life,950);
+ assert.deepEqual(visible(protectedRun).map(e=>e.traced.timeMs),[performance.judgements[6].timeMs]);
+});

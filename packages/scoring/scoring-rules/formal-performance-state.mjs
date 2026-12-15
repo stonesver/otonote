@@ -111,6 +111,8 @@ export function createComboReplay(bonusRows) {
  * life-conditioned score skills are phase 2; converters expire after input. */
 export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, clock, life, skillEndFrame, onFactor = () => {}, withoutSkills = false }) {
   const triggers = new Map(), endings = new Map(), converters = [], skillTrace = [], commands = [], scores = [];
+  const guards = withoutSkills ? [] : skills.flatMap((skill, slot) => skill.supportEffects
+    .filter(e => e.guardAtMost && e.active).map(effect => ({ slot, effect })));
   let recoveryAmount = 0, lastFrame = 0;
   const enqueue = (map, frame, value) => { if (!map.has(frame)) map.set(frame, []); map.get(frame).push(value); lastFrame = Math.max(lastFrame, frame); };
   for (let i = 0; i < 5; i++) enqueue(triggers, clock.indexAt(skillTimes[i]), { slot: skillOrder[i], startMs: skillTimes[i] });
@@ -125,7 +127,7 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
     enqueue(endings, end.frame, { ...entry, timeMs: end.timeMs });
   }
   return {
-    commands, skillTrace, converters,
+    commands, skillTrace, converters, hasGuard: guards.length > 0,
     get lastFrame() { return lastFrame; }, get recoveryAmount() { return recoveryAmount; },
     convert(judgement) {
       for (const converter of converters) {
@@ -140,7 +142,7 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
       // Between note, activation and expiry frames, score/conversion state is
       // unchanged. Cumulative counts and release predicates consume notes;
       // ordinary life conditions are evaluated at activation, not each frame.
-      if (!notes.length && frame !== 0 && !triggers.has(frame) && !endings.has(frame)) {
+      if (!notes.length && !guards.length && frame !== 0 && !triggers.has(frame) && !endings.has(frame)) {
         let expires = false;
         for (const converter of converters) if (converter.active && converter.effect.startup &&
           (frame === 1 ? currentTime >= converter.effect.durationRawMs : currentTime > converter.effect.durationRawMs)) { expires = true; break; }
@@ -153,6 +155,24 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
         const active = matches(effect.condition);
         skillTrace.push({ frame, timeMs: startMs, slotIndex: slot, effectId: effect.id, type: effect.type, active });
         if (active) { life.add({ timeMs: startMs, kind: 2, value: effect.value, overHeal: true }); recoveryAmount += effect.value; changed = true; }
+      }
+      // Input damage is already recorded. A matching frame installs the guard
+      // at its last matching chart timestamp, once per effect for this live.
+      for (const guard of guards) {
+        const { slot, effect } = guard;
+        if (guard.startFrame === undefined) {
+          const hit = notes.findLast(note => note.judgement <= effect.guardAtMost);
+          if (!hit) continue;
+          guard.startFrame = frame;
+          guard.endMs = hit.timeMs + effect.durationMs;
+          life.add({ timeMs: hit.timeMs, kind: 3 });
+          skillTrace.push({ frame, timeMs: hit.timeMs, slotIndex: slot, effectId: effect.id, type: effect.type, active: true });
+          changed = true;
+        } else if (!guard.ended && (currentTime > guard.endMs || frame === guard.startFrame + 1 && currentTime === guard.endMs)) {
+          guard.ended = true;
+          life.add({ timeMs: frame === guard.startFrame + 1 ? currentTime : guard.endMs, kind: 4 });
+          changed = true;
+        }
       }
       for (const { slot, startMs } of fired) for (const effect of skills[slot].liveEffects) {
         const currentLife = effect.condition.kind === 'life_at_least' ? life.at(currentTime) : null, active = matches(effect.condition);

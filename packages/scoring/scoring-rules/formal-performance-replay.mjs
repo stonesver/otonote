@@ -134,7 +134,7 @@ export function createPerformanceSongCalculator(rules, chart, { performance, fra
         relevant.add(clock.indexAt(start));
         for (const effect of [...skill.liveEffects, ...skill.supportEffects]) {
           if (effect.startup) relevant.add(Math.max(1, clock.indexAt(Math.floor(effect.durationRawMs) + 1)));
-          else if (effect.durationRawMs > 0) relevant.add(skillEndFrame(clock, start, effect.durationRawMs).frame);
+          else if (!effect.guardAtMost && effect.durationRawMs > 0) relevant.add(skillEndFrame(clock, start, effect.durationRawMs).frame);
         }
       }
       frames = [...relevant].sort((a,b) => a-b);

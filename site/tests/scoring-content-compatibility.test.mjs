@@ -394,3 +394,13 @@ test('ramped proof envelopes cover native orders, pairings, frame rates and over
     }
   }
 });
+
+test('1020 compiles a GOOD ceiling into all effective grades up to GOOD',()=>{
+  const {r,d}=ordinaryFixture();
+  r.tables.SupportCard.find(row=>row._id===1)._supportSkillId01=0;
+  const member=r.tables.MemberCard.find(row=>row._id===1);
+  const effect=r.tables.LiveSkillEffect.find(e=>e._liveSkillID===member._liveSkillID&&e._level===1);
+  Object.assign(effect,{_skillEffectType:2004,_skillReleaseConditionGroup:13,_skillTargetIDs:[41,46]});
+  const skill=createFormalSkillResolver(r,{dynamic:true})(d)[0];
+  assert.deepEqual(skill.liveEffects.find(e=>e.id===effect._id).release,[1,2,3]);
+});

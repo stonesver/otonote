@@ -185,7 +185,9 @@ export function summarizeTrials(tasks,samples){
   }
   const metrics=values.map((rows,i)=>({id:tasks[i].id,met:rows.filter(r=>r.met).length,
     best:(tasks[i].kind===157?Math.min:Math.max)(...rows.map(r=>r.value))}));
+  const life=tasks.some(t=>t.kind===156);
   const rounds=samples.map((s,i)=>({cleared:s.performance.life>0,
+    ...(life?{life:s.performance.life,lowestLife:s.performance.lowestLife}:{}),
     missed:tasks.filter((_,j)=>!values[j][i].met).map(t=>t.id)}));
   return {count:samples.length,joint,passed,shortfall,margin,metrics,rounds};
 }

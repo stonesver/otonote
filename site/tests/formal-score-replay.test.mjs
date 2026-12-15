@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createScoreReplay, replayScoreTimeline, createScoreTimelineReplay, liveSkillCommands } from '../src/lib/scoring-rules/formal-score-replay.mjs';
+import { createScoreReplay, replayScoreTimeline, createScoreTimelineReplay, createIdealFactorReplay, compareScoreFactors, liveSkillCommands } from '../src/lib/scoring-rules/formal-score-replay.mjs';
 
 const scoreNote = (_note, state) => ({ score: Math.floor(state.general * 1000000), factor: state.general });
 const engine = () => createScoreReplay({ musicLengthMs: 1000, scoreNote });
@@ -186,4 +186,25 @@ test('a delayed section reward cannot be credited twice by later historical quer
   assert.equal(r.calculate(320), 2000100);
   assert.equal(r.calculate(80), 1000100);
   assert.equal(r.calculate(320), 2000100);
+});
+
+test('ideal factor gaps preserve every native note multiplier after owner ties and rollback',()=>{
+ const events=[0,1,16,20,25,36,40,41,79,117,147,150,200,240,285,300,325,481,500].map((timeMs,scoreIndex)=>({timeMs,scoreIndex}));
+ for(const frameRate of [30,60,120]){
+  const sparse=createIdealFactorReplay(events,frameRate);
+  for(const start of [0,1,16,39,40,41,77,90,125,201,499,620]){
+   const commands=[101,1,201].flatMap((ownerId,i)=>{
+    const rate=Math.fround((i+1)*.13);
+    return [{timeMs:start,ownerId,general:rate,perfect:rate},
+     {timeMs:start+120,arrivalTimeMs:start+135,ownerId,general:-rate,perfect:-rate}];
+   });
+   const expected=new Float32Array(events.length),actual=new Float32Array(events.length);
+   replayScoreTimeline({events,commands,frameRate,retainNotes:false,scoreNote(note,state){
+    expected[note.scoreIndex]=Math.fround(state.general+state.perfect);
+    return {score:0};
+   }});
+   sparse(commands.sort(compareScoreFactors),actual);
+   assert.deepEqual(actual,expected);
+  }
+ }
 });

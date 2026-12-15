@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {eventYieldOracleFixture} from './helpers/event-yield-oracle-fixture.mjs';
-import {optimizeEventYield} from '../src/lib/event-yield-optimizer.mjs';
+import {optimizeEventYield,eventBonusCeiling} from '../src/lib/event-yield-optimizer.mjs';
 import {proveEventYieldGroups} from '../src/lib/event-yield-group-proof.mjs';
 import {createFormalSongCalculator} from '../../packages/scoring/scoring-rules/formal-song-score.mjs';
 import {createFormalSkillResolver} from '../../packages/scoring/scoring-rules/formal-skills.mjs';
@@ -74,6 +74,8 @@ test('conditional minimum-score envelopes bound native scores for every pairing 
   {members:[f.inventory.memberCardIds[0]],supports:[]},
   {members:f.inventory.memberCardIds.slice(0,2),supports:[]},
   {members:[],supports:witness.slice(0,2).map(e=>e.support)},
+  {members:f.inventory.memberCardIds.slice(0,4),supports:[]},
+  {members:[],supports:witness.slice(0,4).map(e=>e.support)},
   {members:f.inventory.memberCardIds,supports:[]},
   {members:[],supports:witness.map(e=>e.support)},
   {members:[f.inventory.memberCardIds[0]],supports:witness.slice(0,3).map(e=>e.support)},
@@ -94,4 +96,17 @@ test('conditional minimum-score envelopes bound native scores for every pairing 
   tightened||=values.at(-1)<values[0];
  }
  assert.equal(tightened,true,'minimum-score proof must be tighter than the mean envelope');
+});
+
+test('each bonus ceiling counts one variant per character and five distinct supports',()=>{
+ const cards={
+  member:[[1,80,5],[1,90,2],[2,70,1],[3,60,1],[4,50,1],[5,40,1],[6,30,6]],
+  support:[[1,0,10],[2,1,9],[3,2,8],[4,3,7],[5,4,6],[6,5,5]]
+ };
+ const pool={memberCardIds:cards.member.map((_,i)=>i),supportCardIds:cards.support.map((_,i)=>i)};
+ const ceiling=eventBonusCeiling(pool,(kind,i)=>{
+  const [character,rewardBP,eventPointBP]=cards[kind][i];
+  return {characterIds:[character],rewardBP,eventPointBP};
+ });
+ assert.deepEqual(ceiling,{rewardBP:90+70+60+50+40+5+4+3+2+1,eventPointBP:6+5+1+1+1+10+9+8+7+6});
 });

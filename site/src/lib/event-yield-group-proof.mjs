@@ -1,5 +1,5 @@
 import {resolveSearchInput} from './scoring-rules/formation-input.mjs';
-import {maximumPairing,createMaximumPairing,partitionPairing} from './scoring-rules/maximum-pairing.mjs';
+import {createMaximumPairing,partitionPairing} from './scoring-rules/maximum-pairing.mjs';
 import {compilePairingModels,draftFromPairing} from './inventory-optimizer.mjs';
 import {createFormalSkillResolver} from './scoring-rules/formal-skills.mjs';
 import {createFormalSongCalculator} from './scoring-rules/formal-song-score.mjs';
@@ -12,7 +12,7 @@ import {createEventScoreCacheBinding,bindEventCandidateCache} from './event-sear
 import {compareEventPlans,compareEventRewards} from './event-yield-goals.mjs';
 import {refineEventYieldTeams} from './event-yield-refinement.mjs';
 import {createFormationCalculator} from './scoring-rules/formation-power.mjs';
-import {eventCandidateKey,createChallengeContinuationPlanner,createEventYieldRewardTransform,attainableBonusSums,constrainBonusCards} from './event-yield-optimizer.mjs';
+import {eventBonusCeiling,eventCandidateKey,createChallengeContinuationPlanner,createEventYieldRewardTransform,attainableBonusSums,constrainBonusCards} from './event-yield-optimizer.mjs';
 
 const HEURISTIC_SCORES_PER_CHART=48;
 
@@ -81,12 +81,20 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   const plan=planners.get(objective)(cp);plans.set(key,plan);return plan;
  };
  const plays=Math.floor(input.budget/input.liveBoost);
+ // The continuation objective and CP budget are fixed for this proof.
+ // Repeated threshold probes still use the exact integer reward at each rank.
+ const totals={rewardBP:Array.from({length:8},()=>new Map()),eventPointBP:Array.from({length:8},()=>new Map())};
  const totalAt=(rank,kind,bp)=>{
+  const cache=totals[kind][rank];
+  if(cache.has(bp))return cache.get(bp);
   const reward=model.rewards({mode:'ordinary',scoreRank:rank,rewardBP:kind==='rewardBP'?bp:0,eventPointBP:kind==='eventPointBP'?bp:0,liveBoost:input.liveBoost,challengeCost:input.challengeCost});
   const continuation=input.includeChallenge?continuationFor((input.startingCP??0)+plays*reward.challengePoints,metric):null;
   const currency=kind==='rewardBP'?'badges':'eventPoints';
-  return plays*reward[currency]+(continuation?.[currency]??0);
+  const value=plays*reward[currency]+(continuation?.[currency]??0);
+  if(cache.size<4096)cache.set(bp,value);
+  return value;
  };
+ const formation=createFormationCalculator(rules);
  const groups=new Map(),entries=[];let sharedPairSkills;
  const skillSignatures=new Map(),pairProfileIds=new Map(),edgeProfileIds=new WeakMap();
  const profileIdFor=edge=>{
@@ -128,7 +136,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  stats.groups=groups.size;
  // Native replay histories are disposable but can retain 4 MiB per
  // calculator. Keep them only for the current transfer chart/search group.
- const songFor=entry=>entry.song??=createFormalSongCalculator(rules,entry.chart);
+ const songFor=entry=>entry.song??=createFormalSongCalculator(rules,entry.chart,{sparseFactors:true});
  const boundFor=entry=>entry.bound??=createOrdinaryScoreBound({song:songFor(entry),pairSkills:entry.group.pairSkills,legacyFactor:Infinity,input:entry.resolved,metric:input.basis,bonusConstraintBound:true});
  const releaseEntry=entry=>{entry.evaluator=null;entry.screenEvaluator=null;entry.bound=null;entry.song=null;entry.envelopes.clear();};
  const byId=new Map(entries.map(e=>[e.candidate.id,e]));
@@ -221,7 +229,8 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
    if(first){
     let screened=cache.get('screen:'+id);
     if(!screened){
-     entry.screenEvaluator??=createCandidateEvaluator({rules,chart:entry.chart,objective:'expected_song_score',scorePrecision:'screen'});
+     entry.screenEvaluator??=createCandidateEvaluator({rules,chart:entry.chart,objective:'expected_song_score',scorePrecision:'screen'},
+      {song:createFormalSongCalculator(rules,entry.chart,{scorePrecision:'screen',sparseFactors:true})});
      screened=entry.screenEvaluator.score(team);cache.set('screen:'+id,screened);stats.screenScoreCalculations=(stats.screenScoreCalculations??0)+1;
     }
     const limit=model.scoreRank(Number(entry.candidate.trackId.split('-').at(-1)),screened.minimumScore);
@@ -298,13 +307,8 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   const baseInput=group.resolved;
   group.models=await compilePairingModels(rules,baseInput,{signal,yieldControl,pairCache:candidateCache,pairCacheKey:group.powerCacheKey,onProgress:p=>onProgress({...p,stage:'准备当前谱面组的配对能力'})});
   if(!group.models)return finish(false,'cancelled');
-  const allEdges=baseInput.inventory.memberCardIds.flatMap(member=>baseInput.inventory.supportCardIds.map(support=>({member,support,character:characterFor.get(member),key:member+'|'+support,weight:0})));
   if(!group.models.length)return finish(false,'missing_pair_models');
-  const ceiling={};
-  for(const kind of ['rewardBP','eventPointBP']){
-   const maximum=maximumPairing({edges:allEdges,weight:e=>pairBonus(e)[kind]});if(!maximum)return finish(false,'missing_bonus_ceiling');
-   ceiling[kind]=maximum.weight;
-  }
+  const ceiling=eventBonusCeiling(baseInput.inventory,cardBonus);
   const minimumBonus=(rank,kind,target,attainable)=>{
    if(totalAt(rank,kind,ceiling[kind])<target)return null;
    let lo=0,hi=ceiling[kind];while(lo<hi){const mid=lo+Math.floor((hi-lo)/2);if(totalAt(rank,kind,mid)>=target)hi=mid;else lo=mid+1;}
@@ -318,6 +322,11 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
    const leader=modelRow.leader,c=baseInput.constraints;
    // Chart partitions share exactly the same card/edge domain. Cache only
    // chart-independent work, scoped to this immutable power model and leader.
+   // compilePairingModels emits one complete row per eligible member in
+   // inventory support order. Slice these rows before checking forbidden pairs.
+   const supports=baseInput.inventory.supportCardIds,memberRows=[];
+   for(let i=0;i<modelRow.edges.length;i+=supports.length)memberRows.push(i);
+   const memberDomains=new Map();
    const cardDomains=new Map(),matchingDomains=new Map();
    const initial={leader,required:c.lockedPairs.map(p=>`${p.memberCardId}|${p.supportCardId}`),forbidden:[],
     memberRequired:[...new Set([leader,...c.requiredMemberIds,...c.lockedPairs.map(p=>p.memberCardId)])],
@@ -343,14 +352,41 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
     let domain=cardDomains.get(domainKey);
     if(domain)stats.cardDomainCacheHits++;
     else {
-     const requiredCharacters=new Map(state.memberRequired.map(id=>[characterFor.get(id),id]));
-     const excludedM=new Set(state.memberExcluded),excludedS=new Set(state.supportExcluded),requiredM=new Set(state.memberRequired),requiredS=new Set(state.supportRequired);
-     const forbidden=new Set(state.forbidden);
-     const edges=modelRow.edges.filter(e=>!forbidden.has(e.key)&&!excludedM.has(e.member)&&!excludedS.has(e.support)
-      &&(!requiredCharacters.has(e.character)||requiredCharacters.get(e.character)===e.member)
-      &&(requiredM.size<5||requiredM.has(e.member))&&(requiredS.size<5||requiredS.has(e.support)));
-     const attainable=Object.fromEntries([primary,secondary].map(kind=>[kind,attainableBonusSums(edges,state,kind,cardBonus)]));
-     domain={edges,attainable,constrained:new Map()};
+     const memberKey=JSON.stringify([state.memberRequired,state.memberExcluded]);
+     let matrix=memberDomains.get(memberKey);
+     if(!matrix){
+      const requiredCharacters=new Map(state.memberRequired.map(id=>[characterFor.get(id),id]));
+      const offsets=memberRows.filter(i=>{
+       const {member,character}=modelRow.edges[i];
+       return !state.memberExcluded.includes(member)&&(!requiredCharacters.has(character)||requiredCharacters.get(character)===member)
+        &&(state.memberRequired.length<5||state.memberRequired.includes(member));
+      });
+      matrix=offsets.map(i=>modelRow.edges.slice(i,i+supports.length));
+      // Ordinary leader conditions and cumulative counts read members only.
+      // Once the five members are fixed, the excess in the leader upper
+      // bound is an additive constant per member across all support choices.
+      if(modelRow.powerIsUpperBound&&state.memberRequired.length===5&&matrix.length===5){
+       const team=draftFromPairing(baseInput,leader,matrix.map((row,i)=>row[i]));
+       const exact=formation.calculate(team);
+       const weights=new Map(exact.slots.map(slot=>[slot.memberCardId,slot.total.total]));
+       matrix=matrix.map((row,i)=>{
+        const delta=weights.get(row[i].member)-row[i].weight;
+        return delta?row.map(edge=>({...edge,weight:edge.weight+delta})):row;
+       });
+      }
+      if(memberDomains.size>=32)memberDomains.delete(memberDomains.keys().next().value);
+      memberDomains.set(memberKey,matrix);
+     }
+     const columns=[];
+     for(const [i,id] of supports.entries())if(!state.supportExcluded.includes(id)
+       &&(state.supportRequired.length<5||state.supportRequired.includes(id)))columns.push(i);
+     const forbidden=new Set(state.forbidden),edges=[];
+     for(const row of matrix)for(const i of columns)if(!forbidden.size||!forbidden.has(row[i].key))edges.push(row[i]);
+     // Until Lawler exclusions, the first row and column contain every
+     // card. Only the additive bonus calculations can use this projection.
+     const cards=forbidden.size||!edges.length?edges:[...edges.slice(0,columns.length),...matrix.slice(1).map(row=>row[columns[0]])];
+     const attainable=Object.fromEntries([primary,secondary].map(kind=>[kind,attainableBonusSums(cards,state,kind,cardBonus)]));
+     domain={edges,cards,attainable,constrained:new Map()};
      if(cardDomains.size>=64)cardDomains.delete(cardDomains.keys().next().value);
      cardDomains.set(domainKey,domain);
     }
@@ -406,7 +442,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
        let bonusDomain=domain.constrained.get(bonusKey);
        if(bonusDomain)stats.bonusDomainCacheHits++;
        else {
-        const constrained=constrainBonusCards(edges,state,(kind,id)=>{const bp=cardBonus(kind,id);return a*bp[primary]+b*bp[secondary];},threshold);
+        const constrained=constrainBonusCards(edges,state,(kind,id)=>{const bp=cardBonus(kind,id);return a*bp[primary]+b*bp[secondary];},threshold,domain.cards);
         // constrainBonusCards only filters this ordered edge list. If no edge
         // was removed, the exact power matching and its tie order are unchanged.
         let constrainedPower=power,solve=domain.solve;
@@ -462,7 +498,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
     if(!unresolved){stats.prunedPartitions++;continue;}
     const bonusChoices=[];
     for(const kind of ['member','support'])if(state[kind+'Required'].length<5){
-     for(const id of new Set(edges.map(e=>e[kind])))if(!state[kind+'Required'].includes(id)){
+     for(const id of new Set(domain.cards.map(e=>e[kind])))if(!state[kind+'Required'].includes(id)){
       const bonus=cardBonus(kind,id);if(bonus[primary]||bonus[secondary])bonusChoices.push({kind,id,bonus});
      }
     }
@@ -509,18 +545,18 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   }
   covered.push(...group.entries.map(e=>e.candidate.id));stats.groupsCompleted++;group.models=null;group.merged.clear();for(const entry of group.entries)releaseEntry(entry);
  }
- const refined=[],refinementPower=createFormationCalculator(rules);
+ const refined=[];
  for(const row of rows){
   if(signal?.aborted)return finish(false,'cancelled');
   const entry=byId.get(row.song.id);
   const scoreUpperFor=team=>{
    const envelope=boundFor(entry).normalizedPowerEnvelope(1,team.slots.map(s=>s.memberCardId),team.slots.map(s=>({key:s.memberCardId+'|'+s.supportCardId,member:s.memberCardId,support:s.supportCardId})));
    if(!envelope)return Infinity;
-   return refinementPower.calculate(team).total.total*(envelope.baseCoefficient+team.slots.reduce((sum,s)=>
+   return formation.calculate(team).total.total*(envelope.baseCoefficient+team.slots.reduce((sum,s)=>
     sum+envelope.gainFor({key:s.memberCardId+'|'+s.supportCardId,member:s.memberCardId}),0));
   };
   refined.push(...await refineEventYieldTeams({rules,chart:entry.chart,input:entry.resolved,results:[row],transformScore:entry.transform,goal,
-    scoreCache:await cacheFor(entry),counters:stats,scoreUpperFor,signal,yieldControl,onProgress}));
+    scoreCache:await cacheFor(entry),counters:stats,scoreUpperFor,cardBonus,signal,yieldControl,onProgress}));
   releaseEntry(entry);
  }
  rows=refined.sort((a,b)=>compareEventPlans(a,b,goal));

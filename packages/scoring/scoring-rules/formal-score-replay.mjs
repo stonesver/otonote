@@ -230,3 +230,38 @@ export function replayScoreTimeline({ events, commands, frameRate = 60, scoreNot
   replay.calculate(Math.max(musicLengthMs, clock.at(previousFrame + 1).timeMs));
   return replay;
 }
+
+// Ideal inputs arrive in timestamp order. A note outside a factor bucket
+// cannot rewind a factor: every previously registered command is dated at
+// or before its arrival clock, strictly before this note. Keep every note
+// in factor buckets (including later arrivals that undo a bucket), plus the
+// first note in each constant-factor gap. The native replay still handles
+// owner order, command arrivals and float32 undo. Only the final factors
+// are shared; the calculator scores every note with its own combo and weight.
+export function createIdealFactorReplay(events,frameRate){
+ const frames=events.map(event=>scoreFrame(event.timeMs));
+ function lowerBound(frame){
+  let lo=0,hi=frames.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(frames[mid]<frame)lo=mid+1;else hi=mid;}
+  return lo;
+ }
+ return (commands,factors)=>{
+  const notes=[events[0]];
+  let last=-1;
+  for(const command of commands){
+   const bucket=scoreFrame(command.timeMs);
+   if(bucket===last)continue;
+   last=bucket;
+   const start=lowerBound(bucket),end=lowerBound(bucket+1);
+   for(let i=Math.max(start,notes.at(-1).scoreIndex+1);i<=end&&i<events.length;i++)notes.push(events[i]);
+  }
+  replayScoreTimeline({events:notes,commands,frameRate,retainNotes:false,scoreNote(note,state){
+   factors[note.scoreIndex]=Math.fround(state.general+state.perfect);
+   return {score:0};
+  }});
+  for(let i=0;i<notes.length;i++){
+   const start=notes[i].scoreIndex,end=notes[i+1]?.scoreIndex??events.length;
+   if(end>start+1)factors.fill(factors[start],start+1,end);
+  }
+ };
+}

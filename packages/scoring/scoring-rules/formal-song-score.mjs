@@ -9,7 +9,7 @@ import { reconstructFormalChart, FORMAL_CHART_MODEL_VERSION } from "./formal-cha
 import { stableSnapshotHash } from "../scoring-engine.mjs";
 import { referenceScoringRules } from '../scoring-release-gate.mjs';
 import { summarizeScoreDistribution, SCORE_DISTRIBUTION_VERSION } from './score-distribution.mjs';
-import { liveSkillCommands, createScoreTimelineReplay, compareScoreFactors } from './formal-score-replay.mjs';
+import { liveSkillCommands, createScoreTimelineReplay, createIdealFactorReplay, compareScoreFactors } from './formal-score-replay.mjs';
 import { SCORE_MODEL_VERSION } from './model-version.mjs';
 
 const f32 = Math.fround;
@@ -86,11 +86,12 @@ export function prepareFormalChart(rules, chart) {
     chartHash: stableSnapshotHash({ chart, ruleSetVersion: rules.ruleSetVersion, modelVersion: SCORE_MODEL_VERSION, topologyVersion: FORMAL_CHART_MODEL_VERSION }) };
 }
 
-export function createFormalSongCalculator(rules, chart, { eventAdapters = [], scorePrecision = 'full', frameRate = 60 } = {}) {
+export function createFormalSongCalculator(rules, chart, { eventAdapters = [], scorePrecision = 'full', frameRate = 60, sparseFactors = false } = {}) {
   if (![30, 60, 120].includes(frameRate)) throw new Error('模拟帧率须为 30、60 或 120');
   const orders = skillOrdersFor(scorePrecision);
   const timeline = prepareFormalChart(rules, chart);
   const replayTimeline = createScoreTimelineReplay(timeline.events, frameRate);
+  const factorReplay = sparseFactors && createIdealFactorReplay(timeline.events, frameRate);
   const formation = createFormationCalculator(rules, { eventAdapters });
   const resolveSkills = createFormalSkillResolver(rules);
   const resolveDynamicSkills = createFormalSkillResolver(rules, { dynamic: true });
@@ -143,8 +144,8 @@ export function createFormalSongCalculator(rules, chart, { eventAdapters = [], s
       const commands = replaySkills ? idealSkillCommands(replaySkills, order)
         : liveSkillCommands(order, skills, timeline.skillTimes, frameRate);
       // Key the effective command order, keeping duplicate order probability.
-      const cacheKey = !trace && !scoreAdapters
-        ? JSON.stringify(commands.slice().sort(compareScoreFactors).map(({ ownerId, ...c }) => c)) : null;
+      const sorted = !trace && !scoreAdapters ? commands.slice().sort(compareScoreFactors) : null;
+      const cacheKey = sorted ? JSON.stringify(sorted.map(({ ownerId, ...c }) => c)) : null;
       if (cacheKey !== null && orderCache.has(cacheKey)) return orderCache.get(cacheKey);
       const valueAt = (event, factor) => {
         const cache = scoreCaches[event.scoreIndex];
@@ -155,7 +156,9 @@ export function createFormalSongCalculator(rules, chart, { eventAdapters = [], s
       const history = cacheKey === null ? null : factorHistories.get(cacheKey);
       const factors = !history && cacheKey !== null && timeline.events.length * 4 <= 4 * 1024 * 1024
         ? new Float32Array(timeline.events.length) : null;
-      const replay = history ? null : replayTimeline({ commands, retainNotes: trace || scoreAdapters,
+      if (factors && factorReplay) factorReplay(sorted, factors);
+      const effective = history ?? (factorReplay && factors);
+      const replay = effective ? null : replayTimeline({ commands, retainNotes: trace || scoreAdapters,
         scoreNote(event, state) {
           const factor = f32(state.general + state.perfect), i = event.scoreIndex;
           if (factors) factors[i] = factor;
@@ -168,7 +171,7 @@ export function createFormalSongCalculator(rules, chart, { eventAdapters = [], s
         }
         factorHistories.set(cacheKey, factors); factorHistoryBytes += factors.byteLength;
       }
-      let score = history ? timeline.events.reduce((sum,event,i) => sum + valueAt(event, history[i]), 0) : replay.score, cumulativeScore = 0;
+      let score = effective ? timeline.events.reduce((sum,event,i) => sum + valueAt(event, effective[i]), 0) : replay.score, cumulativeScore = 0;
       const notes = trace ? replay.notes.sort((a, b) => a.scoreIndex - b.scoreIndex).map(event => {
         cumulativeScore += event.result.score;
         const { result, sequence, ...note } = event;

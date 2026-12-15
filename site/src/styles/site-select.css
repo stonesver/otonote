@@ -1,0 +1,35 @@
+.ui-select-menu:popover-open {
+  position:fixed; inset:auto; width:max-content; margin:0; box-sizing:border-box;
+  display:flex; flex-direction:column; padding:5px; overflow:hidden;
+  border:1px solid var(--theme-border); border-radius:var(--ds-radius-md);
+  color:var(--theme-text); background:var(--theme-surface);
+  box-shadow:0 8px 28px color-mix(in srgb,var(--theme-text) 15%,transparent);
+  font:inherit; font-size:14px; line-height:1.45; text-align:left;
+  & [role=listbox] { overflow:auto; overscroll-behavior:contain; }
+  /* The active option carries keyboard focus instead of outlining the scroll viewport. */
+  & [role=listbox]:focus-visible { outline:none !important; }
+  & input[type=search]:focus-visible { outline:2px solid var(--theme-accent); outline-offset:-2px; }
+  & [role=option], & .ui-select-empty {
+    display:flex; align-items:center; justify-content:space-between; gap:8px;
+    padding:7px 10px; min-height:34px; box-sizing:border-box;
+    border-radius:var(--ds-radius-sm); cursor:pointer; overflow-wrap:anywhere;
+  }
+  & [hidden] { display:none; }
+  & [role=option][aria-selected=true] { color:var(--theme-accent); font-weight:650; }
+  & [aria-selected=true]::after {
+    content:""; width:5px; height:10px; flex:none; margin:0 4px 3px;
+    border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(45deg);
+  }
+  &[data-keyboard] [data-active], & [aria-selected=true], & [role=option]:hover { background:var(--theme-surface-tint); }
+  &[data-keyboard] [role=listbox] [data-active] { outline:2px solid var(--theme-accent); outline-offset:-2px; }
+  & [aria-disabled=true], & .ui-select-empty { cursor:default; color:var(--theme-muted); opacity:.65; }
+  & input[type=search] {
+    flex:none; font:inherit; background:var(--theme-surface-tint); color:inherit;
+    width:100%; box-sizing:border-box; margin:0 0 4px; padding:7px 10px;
+    border:1px solid var(--theme-border-soft); border-radius:var(--ds-radius-sm);
+  }
+  @media (pointer:coarse) {
+    & [role=option] { min-height:44px; }
+    & input[type=search] { font-size:16px; }
+  }
+}

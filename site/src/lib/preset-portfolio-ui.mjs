@@ -30,9 +30,14 @@ export function setupPresetPortfolio(workbench) {
   const translate = node => translatePlanningSubtree(node,workbench.data.locale);
   if (!q('[data-preset-run]')) return null;
   const rules = workbench.data.formalRules, store=createTeamWorkspaceStore({rules});
-  const mode=q('[data-pairing-mode]').value;
-  q('[data-preset-mode]').value=mode;
-  q('[data-preset-scenario]').hidden=q('[data-preset-window-label]').hidden=mode!=='gekisou';
+  const mode=q('[data-preset-mode]');
+  const performance=q('[data-pairing-mode]');
+  mode.value=performance.value;
+  q('[data-preset-scenario]').hidden=q('[data-preset-window-label]').hidden=mode.value!=='gekisou';
+  performance.addEventListener('change',()=>{
+    mode.value=performance.value;
+    mode.dispatchEvent(new Event('change',{bubbles:true}));
+  });
   const storageStatus = q('[data-preset-storage-status]'), status = q('[data-preset-status]'), results = q('[data-preset-results]');
   let candidates = [], generated = [], worker, request = 0, report, abort;
   const collection=q('[data-preset-collection]');
@@ -40,7 +45,7 @@ export function setupPresetPortfolio(workbench) {
   const difficultyFilter=q('[data-preset-list-difficulty]');
   const listScope=createCalculationScopeControl({host:workbench,mount:collection,data:workbench.data,toolKey:'coverage',
     getFilters:()=>({difficulty:difficultyFilter.value}),
-    getEnabled:()=>useList.checked,getMode:()=>mode,onChange:()=>invalidate()});
+    getEnabled:()=>useList.checked,getMode:()=>mode.value,onChange:()=>invalidate()});
   difficultyFilter.addEventListener('change',()=>{listScope.refresh();invalidate();});
   const returnKey=store.key+':assignment';
   const saveFile=snapshot=>download('otonote-team-assignment.json',snapshot);
@@ -276,6 +281,7 @@ export function setupPresetPortfolio(workbench) {
     const control = q(`[data-preset-${field}]`);
     if(!control)continue;
     control.addEventListener(control.tagName === 'INPUT' && control.type !== 'checkbox' ? 'input' : 'change', () => {
+      if (field==='mode') listScope.refresh();
       invalidate(); q('[data-preset-scenario]').hidden = q('[data-preset-mode]').value !== 'gekisou';
       q('[data-preset-window-label]').hidden = q('[data-preset-mode]').value !== 'gekisou';
     });

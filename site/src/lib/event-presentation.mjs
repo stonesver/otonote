@@ -1,3 +1,5 @@
+import {eventTimestamp,eventCountdown,formatEventTime,eventTimeLabel} from './event-time.mjs';
+import {currentServerContext} from './game-servers.mjs';
 import {heading,mountRange} from './team-settings.mjs';
 import {createTeamSearchPlaceholder} from './team-search-placeholder.mjs';
 import {selectedOptionText} from './tool-quick-options.mjs';
@@ -27,44 +29,47 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  const setup=el('section',null,'event-default-setup ui-sheet');setup.id='event-default-conditions';rail.append(setup);
 
  const banner=el('header',null,'tc-play-header ui-sheet'),bannerLead=el('div',null,'tc-play-banner'),bonusRibbon=el('div',null,'event-bonus-ribbon');
- const cover=el('img'),eventName=el('h2'),eventType=el('span');
- cover.alt='';cover.hidden=true;
- on(cover,'error',()=>{cover.hidden=true;});
+ const cover=el('img',null,'tc-event-art'),logo=el('img',null,'tc-event-logo'),eventName=el('h2'),eventType=el('span');
+ for (const image of [cover,logo]) {
+  image.alt='';image.hidden=true;
+  on(image,'error',()=>{image.hidden=true;});
+ }
  const field=s=>q(s).closest('label');
  const eventSelect=q('[data-event]');
  const eventField=field('[data-event]');
  // Enrich event selector with status tags & compact status filter pills
+ const {region}=currentServerContext();
+ const schedule=el('p',null,'tc-event-time');
+ schedule.title=eventTimeLabel(region);
+ const now=Date.now();
  const allEventOptions=[...eventSelect.options].map(opt=>{
   const ev=(host.data.rules?.tables?.Event??[]).find(e=>String(e._id)===opt.value);
-  const nowMs=Date.now();
-  const sMs=ev?._startTime?Date.parse(ev._startTime):0;
-  const eMs=ev?._endTime?Date.parse(ev._endTime):0;
-  const status=!sMs||!eMs?'unknown':nowMs<sMs?'upcoming':nowMs>eMs?'ended':'active';
-  const badge=status==='active'?'[进行中] ':status==='upcoming'?'[预告] ':status==='ended'?'[已结束] ':'';
-  if(badge&&!opt.textContent.startsWith('['))opt.textContent=badge+opt.textContent;
-  return {value:opt.value,text:opt.textContent,status};
+  const start=ev?._startAt,end=ev?._endAt;
+  const status=eventCountdown(eventTimestamp(start,region),eventTimestamp(end,region),now).state;
+  const badge={active:'进行中',upcoming:'预告',ended:'已结束'}[status];
+  if(badge)opt.label=`[${badge}] ${opt.textContent}`;
+  const time=badge?`${badge} · ${formatEventTime(start,region)} – ${formatEventTime(end,region)}`:'';
+  return {option:opt,status,time};
  });
  const eventFilterRow=el('div',null,'event-status-filter');
- let eventFilter='all';
- const filterButtons=[['all','全部'],['active','进行中'],['ended','已结束']].map(([key,label])=>{
+ const filterButtons=[['all','全部'],['active','进行中'],['upcoming','预告'],['ended','已结束']].map(([key,label])=>{
   const btn=button(label,'event-filter-pill');
   btn.setAttribute('aria-pressed',String(key==='all'));
+  btn.disabled=key!=='all'&&!allEventOptions.some(item=>item.status===key);
   on(btn,'click',()=>{
-   eventFilter=key;
    filterButtons.forEach(([k,b])=>b.setAttribute('aria-pressed',String(k===key)));
    const prevVal=eventSelect.value;
-   const filtered=allEventOptions.filter(o=>key==='all'||o.status===key);
-   const list=filtered.length?filtered:allEventOptions;
-   eventSelect.replaceChildren(...list.map(o=>{const op=el('option',o.text);op.value=o.value;return op;}));
-   if(list.some(o=>o.value===prevVal))eventSelect.value=prevVal;
-   else if(list.length){eventSelect.value=list[0].value;eventSelect.dispatchEvent(new Event('change',{bubbles:true}));}
+   const list=allEventOptions.filter(item=>key==='all'||item.status===key);
+   eventSelect.replaceChildren(...list.map(item=>item.option));
+   if(list.some(item=>item.option.value===prevVal))eventSelect.value=prevVal;
+   else eventSelect.dispatchEvent(new Event('change',{bubbles:true}));
   });
   eventFilterRow.append(btn);
   return [key,btn];
  });
  eventField.className='tc-switch';
  eventField.replaceChildren(eventType,document.createTextNode(' ⇄ 切换活动'),eventSelect);
- bannerLead.append(cover,eventField,eventName);
+ bannerLead.append(cover,logo,eventField,eventName,schedule);
  const eventInfo=el('details',null,'tc-event-info'),infoLabel=el('summary','活动筛选与加成');
  eventInfo.append(infoLabel,eventFilterRow,bonusRibbon);
 
@@ -249,13 +254,16 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   const eid=Number(q('[data-event]').value);
   const visual=host.data.eventVisuals?.[eid];
   set(eventName,selectedOptionText(eventSelect));
+  set(schedule,allEventOptions.find(item=>item.option.value===eventSelect.value)?.time??'');
   set(eventType,host.isTrial()?'试炼活动':'挑战活动');
   const signature=JSON.stringify([eid,visual,host.data.filterVisualOptions?.attribute]);
   // Progress refreshes must retain image nodes, including their error fallback.
   if(signature===bonusSignature)return;
   bonusSignature=signature;
-  cover.hidden=!visual?.cover;
-  if(visual?.cover)cover.src=visual.cover;
+  for (const [image,src] of [[cover,visual?.cover],[logo,visual?.logo]]) {
+   image.hidden=!src;
+   if(src)image.src=src;
+  }
   const nodes=[];
   if(visual){
    for(const b of visual.bands??[]){

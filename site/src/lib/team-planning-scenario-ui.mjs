@@ -99,7 +99,7 @@ export function setupTeamPlanningScenarios(workbench,{getInventory,onChange}) {
     const missions=q('[data-recommendation-goal]').querySelector('[value="missions"]');
     missions.hidden=missions.disabled=!gekisou;
     const shortlist=q('[data-playlist-task] option[value="shortlist"]');
-    if(shortlist)shortlist.hidden=!gekisou&&!shortlist.selected;
+    if(shortlist)shortlist.hidden=!gekisou;
     if(v.goal==='missions'&&q('[data-pairing-mode]').value!=='gekisou')q('[data-recommendation-goal]').value='score';
   }
   function restore(modifiers=workbench.draft.modifiers){

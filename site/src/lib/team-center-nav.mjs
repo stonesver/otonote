@@ -1,9 +1,12 @@
+import {installSiteSelects} from './site-select.mjs';
 import {teamSection, teamHref} from './team-center-navigation.mjs';
 import {scopedStorageKey} from './game-servers.mjs';
 import {serializeTeamDraftSearch} from './team-draft.mjs';
 
 const destinations = {event:'event',free:'auto',stage:'stage'};
 const freeScreens = ['auto','single','batch'];
+
+const modified = event => event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button!==0;
 
 class TeamCenterNav extends HTMLElement {
   connectedCallback() {
@@ -14,6 +17,8 @@ class TeamCenterNav extends HTMLElement {
     this.key=scopedStorageKey('team-center');
     this.events=new AbortController();
     const {signal}=this.events;
+    this.shell=this.closest('.content-shell');
+    installSiteSelects(this.closest('main'),{signal});
     for (const link of this.querySelectorAll('[data-section]')) {
       const section=link.dataset.section;
       if (this.section===section) {
@@ -29,33 +34,55 @@ class TeamCenterNav extends HTMLElement {
     }
     if (this.section==='free') {
       this.querySelector('[data-free-nav]').hidden=false;
+      this.updateLinks(params.get('compare')==='1');
+      if (this.screen==='batch') window.addEventListener('popstate',()=>{
+        const mode=new URLSearchParams(location.search).get('scoreMode')==='gekisou'?'gekisou':'ordinary';
+        if (mode===this.mode) return;
+        this.mode=mode;
+        this.updateLinks(false);
+        this.shell.querySelector('team-center').switchPerformance(mode);
+      },{signal});
       for (const link of this.querySelectorAll('[data-performance]')) {
-        const mode=link.dataset.performance;
-        if (mode===this.mode) {
-          link.setAttribute('aria-current','page');
-          link.removeAttribute('href');
-        } else {
-          link.href=this.href(this.screen,mode,params.get('compare')==='1');
-        }
+        link.addEventListener('click',event=>{
+          if (!link.hasAttribute('href') || modified(event)) return;
+          const field=this.shell.querySelector('[data-pairing-mode],[data-scoring-mode]');
+          const batch=this.shell.querySelector('team-center');
+          if (!field && !batch?.switchPerformance) return;
+          event.preventDefault();
+          this.mode=link.dataset.performance;
+          const url=new URL(location.href);
+          if (this.mode==='gekisou') {
+            url.searchParams.set('scoreMode',this.mode);
+            if (url.searchParams.get('apBasis')==='ap_timing') url.searchParams.delete('apBasis');
+            if (this.scenario) url.searchParams.set('gekisouScenario',this.scenario);
+          } else {
+            this.scenario=url.searchParams.get('gekisouScenario');
+            url.searchParams.delete('scoreMode');
+            url.searchParams.delete('gekisouScenario');
+            if (url.searchParams.get('songTask')==='shortlist') url.searchParams.delete('songTask');
+          }
+          history.replaceState(history.state,'',url);
+          this.updateLinks(url.searchParams.get('compare')==='1');
+          if (field) {
+            field.value=this.mode;
+            field.dispatchEvent(new Event('change',{bubbles:true}));
+          } else batch.switchPerformance(this.mode);
+        },{signal});
       }
-      for (const link of this.closest('.content-shell').querySelectorAll('[data-method]')) {
+      for (const link of this.shell.querySelectorAll('[data-method]')) {
         const method=link.dataset.method;
         const screen=method==='compare'?'auto':method;
-        link.href=this.href(screen,this.mode,method==='compare');
-        if (screen==='single' && ['single','batch'].includes(this.screen)) link.removeAttribute('href');
         if (this.screen==='auto' && screen==='auto') {
           link.addEventListener('click',event=>{
             const action=method==='compare'?'saved':'automatic';
             const button=document.querySelector(`[data-team-task="${action}"]`);
-            if (!button) return;
+            if (!button || modified(event)) return;
             event.preventDefault();
             button.click();
             const url=new URL(location.href);
             if (method==='compare') url.searchParams.set('compare','1');
             else {url.searchParams.delete('compare');url.searchParams.delete('coverage');}
-            for (const modeLink of this.querySelectorAll('[data-performance][href]')) {
-              modeLink.href=this.href('auto',modeLink.dataset.performance,method==='compare');
-            }
+            this.updateLinks(method==='compare');
             history.replaceState(history.state,'',url);
             this.activate(method);
           },{signal});
@@ -68,8 +95,31 @@ class TeamCenterNav extends HTMLElement {
     },{signal,capture:true});
   }
   disconnectedCallback() {this.events?.abort();}
+  updateLinks(compare) {
+    for (const link of this.querySelectorAll('[data-performance]')) {
+      const mode=link.dataset.performance;
+      if (mode===this.mode) {
+        link.setAttribute('aria-current','page');
+        link.removeAttribute('href');
+      } else {
+        link.removeAttribute('aria-current');
+        link.href=this.href(this.screen,mode,compare);
+      }
+    }
+    for (const link of this.shell.querySelectorAll('[data-method]')) {
+      const method=link.dataset.method;
+      if (method==='single' && this.screen!=='auto') link.removeAttribute('href');
+      else link.href=this.href(method==='compare'?'auto':method,this.mode,method==='compare');
+    }
+    const coverage=this.shell.querySelector('a.tc-coverage');
+    if (coverage) {
+      const url=new URL(this.href('auto',this.mode,true),location.href);
+      url.searchParams.set('coverage','1');
+      coverage.href=url.href;
+    }
+  }
   activate(method) {
-    for (const link of this.closest('.content-shell').querySelectorAll('[data-method]')) {
+    for (const link of this.shell.querySelectorAll('[data-method]')) {
       if (link.dataset.method===(method==='batch'?'single':method)) link.setAttribute('aria-current','page');
       else link.removeAttribute('aria-current');
     }
@@ -123,7 +173,7 @@ class TeamCenterNav extends HTMLElement {
     try {
       const team=host?.draft?serializeTeamDraftSearch(host.draft):null;
       sessionStorage.setItem(this.key+screen+':'+mode,JSON.stringify({params,team}));
-      sessionStorage.setItem(this.key+this.section,JSON.stringify({screen,mode,compare:this.closest('.content-shell').querySelector('[data-method="compare"]')?.hasAttribute('aria-current')}));
+      sessionStorage.setItem(this.key+this.section,JSON.stringify({screen,mode,compare:this.shell.querySelector('[data-method="compare"]')?.hasAttribute('aria-current')}));
     } catch { /* navigation also works with browser storage disabled */ }
   }
 }

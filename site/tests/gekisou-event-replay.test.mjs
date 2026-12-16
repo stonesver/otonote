@@ -19,7 +19,7 @@ skills[1].supportEffects.push({ id: 3, type: 12006, condition: { kind: 'always',
 skills[2].supportEffects.push({ id: 4, type: 12006, condition: { kind: 'always', active: true },
   startup: true, durationRawMs: 50, targets: [1], value: 3, limitCount: 1 });
 
-function compare(effects, { seed = 1, frameRate = 60, explicit = false, grades = [5], missions = [2, 2, 2], offsets = [-30, 0, 50] } = {}) {
+function compare(effects, { seed = 1, frameRate = 60, explicit = false, grades = [5], missions = [2, 2, 2], offsets = [-30, 0, 50], ordinarySkills = skills } = {}) {
   const times = [0, 20, 60, 990, 1000, 1001, 1050, 1199, 1200, 1250, 1999, 2100, 2200, 2300, 2999,
     3000, 3001, 5000, 5010, 5100, 6100, 7000, 9000, 9010, 9100, 11000, 11001];
   const events = times.map((timeMs, i) => ({ scoreIndex: i, timeMs, type: i % 4 === 0 ? 21 : 1,
@@ -29,11 +29,18 @@ function compare(effects, { seed = 1, frameRate = 60, explicit = false, grades =
   const scenario = { ranks: [1, 3, 5], frameRate, timingOffsetMs: 0,
     ...(explicit ? { frames: Array.from({ length: frameRate * 15 }, (_, i) => ({ timeMs: Math.floor(i * 1000 / frameRate), deltaSeconds: 1 / frameRate })) } : {}) };
   const args = [rules, t, ranges.map((range, i) => ({ ...range, missionType: missions[i] })), effects, scenario, seed];
-  const options = { trace: true, performanceInput: { judgements: events }, ordinarySkills: skills, skillOrder: [0, 1, 2, 3, 4] };
+  const options = { trace: true, performanceInput: { judgements: events }, ordinarySkills, skillOrder: [0, 1, 2, 3, 4] };
   const dense = replayGekisouFrames(...args, options);
   const sparse = replayGekisouFrames(...args, { ...options, eventDriven: true });
   assert.deepEqual(plain(sparse), plain(dense), `seed ${seed}, FPS ${frameRate}`);
 }
+
+test('LUCK sparse replay visits overlapping LIFE guard expirations between inputs', () => {
+  const ordinarySkills = structuredClone(skills);
+  for (const slot of [2, 3]) ordinarySkills[slot].supportEffects.push({ id: 100 + slot, type: 3003,
+    guardThreshold: 2, condition: { kind: 'constant', active: true }, durationRawMs: slot === 2 ? 2500 : 5000 });
+  for (const frameRate of [30, 60, 120]) compare([], { ordinarySkills, frameRate, grades: [2, 1, 5] });
+});
 
 test('event replay preserves lottery order, RUSH changes, guarantees, expiry and delayed life commands', () => {
   const effects = [

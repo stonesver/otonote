@@ -132,7 +132,7 @@ export function createPerformanceSongCalculator(rules, chart, { performance, fra
       for (let position = 0; position < 5; position++) {
         const start = timeline.skillTimes[position], skill = skills[skillOrder[position]];
         relevant.add(clock.indexAt(start));
-        for (const effect of [...skill.liveEffects, ...skill.supportEffects]) {
+        for (const effect of [...skill.liveEffects, ...skill.supportEffects.filter(e => e.type === 12006)]) {
           if (effect.startup) relevant.add(Math.max(1, clock.indexAt(Math.floor(effect.durationRawMs) + 1)));
           else if (effect.durationRawMs > 0) relevant.add(skillEndFrame(clock, start, effect.durationRawMs).frame);
         }

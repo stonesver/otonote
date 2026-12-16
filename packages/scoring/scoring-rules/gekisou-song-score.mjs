@@ -142,7 +142,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
       effects.every(e => !e.active || e.eventDriven && (!e.operator.convert || !e.targets.includes(5) || e.definition._effectValue === 5)) &&
       effects.every(e => !e.active || Object.values(e.conditions).every(sets => sets.every(set => set.conditions.every(c =>
         c._conditionType !== 2001 || fixedLifeThreshold(c._conditionValues[0]))))) &&
-      ordinarySkills.every(skill => skill.supportEffects.every(e => e.type === 15000 ||
+      ordinarySkills.every(skill => skill.supportEffects.every(e => e.type === 15000 || e.type === 3003 ||
         e.type === 12006 && (!e.targets.includes(5) || e.value === 5) ||
         e.type === 3001 && e.value >= 0 && e.value <= 0x7fffffff - upperLife) &&
         skill.liveEffects.every(e => !e.cumulative && !e.release?.includes(5) && e.durationRawMs > 0 &&

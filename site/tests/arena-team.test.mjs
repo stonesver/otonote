@@ -311,3 +311,58 @@ test('COMBO stage searches the band, previews combo and reproduces each rank bon
   const {replay}=calculateArenaTeamReplay({...input,song,songIndex:0,draft,ranks:[2,2,2]});
   assert.equal(replay.score,samples[0].sections.reduce((n,s)=>n+s.bonuses[1],samples[0].noteScore));
 });
+
+test('every sampled skill order matches full scoring across section boundaries and delayed inputs', () => {
+  for (const mission of [3, 1]) {
+    const { rules, chart, draft } = fixture({ missions: Array(3).fill(mission) });
+    const t = rules.tables;
+    t.MemberCard.forEach((row, i) => { row._liveSkillID = i + 1; });
+    for (const row of t.LiveSkillEffect) row._effectValue = 13000 + row._id % 7 * 123;
+    t.SupportCard[0]._supportSkillId01 = t.SupportSkillEffect.find(e => e._skillEffectType === 3001)._supportSkillID;
+    t.SupportCard[1]._supportSkillId01 = t.SupportSkillEffect.find(e => e._skillEffectType === 12006 && e._effectValue === 5)._supportSkillID;
+    if (mission === 3) t.SupportCard[2]._gekisouSupportSkillId01 = t.GekisouSupportSkillEffect.find(e => e._skillEffectType === 4004)._gekisouSupportSkillID;
+    chart.notes = Array.from({ length: 89 }, (_, i) => ({ ...chart.notes[0], id: 'tap-' + i, tick: 500 + i * 137 }));
+    for (const variant of ['ordered', 'late', 'conversion']) {
+      const performance = createPerformanceTemplate(rules, chart);
+      for (const [i, note] of performance.judgements.entries()) {
+        if (mission === 3 && i % 6 < 3) note.judgement = 6;
+        if (variant === 'late' && i % 7 === 0) note.inputFrame += 25;
+        if (variant === 'conversion' && i % 4 === 0) note.judgement = 4;
+      }
+      const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled' });
+      const full = calculator.calculate(draft, { includeRankingSamples: true });
+      assert.equal(full.rankingSamples.length, 120);
+      assert.ok(new Set(full.rankingSamples.map(r => r.noteScore)).size > 1);
+      assert.deepEqual(calculator.calculateRankingSamples(draft).rankingSamples, full.rankingSamples, mission + ' ' + variant);
+    }
+  }
+});
+
+test('both loss directions and first tied witness match exhaustive rank pairs with nonmonotone bonuses', () => {
+  const songs = [{ weight: 3 }, { weight: 2 }];
+  const teams = Array.from({ length: 6 }, (_, x) => ({
+    id: String(x), songs: songs.map((_, s) => ({ samples: Array.from({ length: 5 }, (_, i) => ({
+      noteScore: 100 + x * i,
+      sections: [0, 1, 2].map(j => section((x + i * s + j) % 3, [20 + x, 25 - x, 11, 11, 0], 100 + (x % 2)))
+    })) }))
+  }));
+  for (const team of rankArenaCandidates(teams, songs)) {
+    let worstLoss = 0, alternativeId = team.id, witness = [];
+    for (const other of teams) {
+      if (team.id === other.id) continue;
+      const rows = team.songs.map((row, s) => {
+        const samples = row.samples.map((a, i) => {
+          const b = other.songs[s].samples[i];
+          const regrets = a.sections.map((u, j) => sectionRegret(u, b.sections[j]));
+          return { sampleIndex: i, delta: b.noteScore - a.noteScore + regrets.reduce((n, r) => n + r.loss, 0),
+            ranks: regrets.map(r => r.ranks) };
+        });
+        return { songIndex: s, meanLoss: samples.reduce((n, r) => n + r.delta, 0) / samples.length,
+          worstSample: samples.reduce((a, b) => b.delta > a.delta ? b : a) };
+      });
+      const loss = rows.reduce((sum, row, i) => sum + row.meanLoss * songs[i].weight / 5, 0);
+      if (loss > worstLoss) { worstLoss = loss; alternativeId = other.id; witness = rows; }
+    }
+    assert.deepEqual([team.worstLoss, team.alternativeId, team.witness], [worstLoss, alternativeId, witness]);
+  }
+});

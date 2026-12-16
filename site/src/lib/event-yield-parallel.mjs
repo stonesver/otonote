@@ -19,14 +19,14 @@ function chartPartitions(rules,candidates,count){
  return partitions;
 }
 
-export function createEventYieldParallel({rules,eventId,input,onMessage,createWorker=()=>new Worker(new URL('./event-yield-task-worker.mjs',import.meta.url),{type:'module'}),size=eventYieldParallelism(input)}){
+export function createEventYieldParallel({rules,eventId,input,onMessage,createWorker=()=>new Worker(new URL('./event-yield-task-worker.mjs',import.meta.url),{type:'module'}),size=eventYieldParallelism(input),memory=globalThis.navigator?.deviceMemory}){
  if(size<2)return {close(){}};
  // Keep the same chart partitions and seed order when fewer jobs run at once.
  // Each active task owns a full scoring heap, including native replay buffers.
  const workerLimit=Math.min(2,size);
  let active;
- async function phase(tasks,progress,completed=()=>{}){
-  const pool=createCalculationWorkerPool({size:Math.min(workerLimit,tasks.length),createWorker,reuseWorkers:false});active=pool;
+ async function phase(tasks,progress,completed=()=>{},limit=workerLimit){
+  const pool=createCalculationWorkerPool({size:Math.min(limit,tasks.length),createWorker,reuseWorkers:false});active=pool;
   try{return await Promise.all(tasks.map((task,index)=>pool.run({rules,eventId,...task},p=>progress(index,p)).then(result=>{completed(index,result);return result;})));}
   finally{pool.close();if(active===pool)active=null;}
  }
@@ -49,8 +49,15 @@ export function createEventYieldParallel({rules,eventId,input,onMessage,createWo
   runGroupProofs:async({candidates,input:stage,goals,challengeRows,initialRows,done,total,onCandidate=()=>{},individualProofs=false})=>{
    if(!goals.length)return new Map();
    const partitions=chartPartitions(rules,candidates,individualProofs?size*2:1);
+   // Only independent chart proofs may use a larger pool on high-memory
+   // devices. Keep their partition and seed order independent of the cap.
+   const limit=individualProofs&&memory>=32?Math.min(size,8):workerLimit;
+   // Workers rebuild growth, scores and rewards. Send only the formation
+   // and fields used to validate and sort seeds before that replay.
+   const seeds=initialRows.map(({draft,orderCount,reward,song,total})=>({draft:{slots:draft.slots},orderCount,
+    reward:{mode:reward.mode,scoreRank:reward.scoreRank},song:{id:song.id,seconds:song.seconds},total}));
    const tasks=partitions.flatMap(partition=>goals.map(goal=>({kind:'group',input:stage,...partition,goal,challengeRows,
-    initialRows,individualProofs,allowForeignSeeds:partitions.length>1})));
+    initialRows:seeds,individualProofs,allowForeignSeeds:partitions.length>1})));
    const progress=new Map(),latestByGoal=new Map();
    const combinedProgress=goal=>{
     const indices=tasks.flatMap((task,i)=>task.goal===goal?[i]:[]),latest=latestByGoal.get(goal)??{};
@@ -59,10 +66,10 @@ export function createEventYieldParallel({rules,eventId,input,onMessage,createWo
    };
    const report=(index,p)=>{
     const goal=tasks[index].goal;progress.set(index,{...progress.get(index),...p});latestByGoal.set(goal,p);if(p.bestCandidate)onCandidate(goal,p.bestCandidate);
-    onMessage({type:'progress',done,total,goal,stage:p.stage??p.phase,detail:p,parallelism:Math.min(workerLimit,tasks.length),parallelGoals:goals.map(combinedProgress)});
+    onMessage({type:'progress',done,total,goal,stage:p.stage??p.phase,detail:p,parallelism:Math.min(limit,tasks.length),parallelGoals:goals.map(combinedProgress)});
    };
    const proofs=await phase(tasks,
-    report,(index,proof)=>report(index,{phase:'event-group-proof',groups:proof.stats?.groups,groupsCompleted:proof.stats?.groupsCompleted,visited:proof.stats?.visited}));
+    report,(index,proof)=>report(index,{phase:'event-group-proof',groups:proof.stats?.groups,groupsCompleted:proof.stats?.groupsCompleted,visited:proof.stats?.visited}),limit);
    for(const [index,proof] of proofs.entries()){
     const ids=new Set(tasks[index].candidates.map(c=>c.id)),covered=new Set(proof.certificate?.coveredChartIds??[]);
     if(!proof.proven||!proof.certificate?.bestProven||covered.size!==ids.size||[...ids].some(id=>!covered.has(id))

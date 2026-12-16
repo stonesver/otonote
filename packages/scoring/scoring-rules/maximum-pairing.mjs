@@ -32,6 +32,11 @@ export function createMaximumPairing({edges,count=5,required=[],forbidden=[],req
     }
     candidates=kept;indices=keptIndices;
   }
+  const topology=pairingTopology(candidates,indices,count,compact,needM,needS,requiredCharacters);
+  return bindPairing(topology,edges,candidates,forced,needM,needS);
+}
+
+function pairingTopology(candidates,indices,count,compact,needM,needS,requiredCharacters) {
   const graph=[[],[]],to=[],initial=[],rewardArcs=[],arcs=[],source=0,sink=1;
   const node=()=>{graph.push([]);return graph.length-1;};
   const add=(a,b)=>{const i=to.length;to.push(b,a);initial.push(1,0);graph[a].push(i);graph[b].push(i+1);return i;};
@@ -65,7 +70,49 @@ export function createMaximumPairing({edges,count=5,required=[],forbidden=[],req
   let offset=0;
   for(let u=0;u<graph.length;u++){offsets[u]=offset;adjacency.set(graph[u],offset);offset+=graph[u].length;}
   offsets[graph.length]=offset;
-  const weights=new Float64Array(edges.length),topology={count,compact,offsets,adjacency,destinations,initial:initialCapacity,indices:Int32Array.from(indices),candidateArcs:Int32Array.from(arcs),rewardArcs:Int32Array.from(rewardArcs)};
+  return {count,compact,offsets,adjacency,destinations,initial:initialCapacity,indices:indices instanceof Int32Array?indices:Int32Array.from(indices),candidateArcs:Int32Array.from(arcs),rewardArcs:Int32Array.from(rewardArcs)};
+}
+
+// A complete row-major member x support grid always creates the same
+// adjacency for a given character order and width. Only the mandatory
+// source/sink arcs change. Cache integer topology, never cards or costs.
+export function createGridPairingFactory(){
+  const layouts=new Map();
+  return (edges,members,supports)=>{
+    let width=0;
+    while(width<edges.length&&edges[width].member===edges[0].member)width++;
+    if(width<5)return ()=>null;
+    const rowIds=new Map(),layout=[],rewards=[];
+    for(let i=0;i<edges.length;i+=width){
+      const edge=edges[i];
+      if(!rowIds.has(edge.character))rowIds.set(edge.character,rowIds.size);
+      layout.push(rowIds.get(edge.character));
+    }
+    if(rowIds.size<5)return ()=>null;
+    const key=width+':'+layout.join(',');
+    let base=layouts.get(key);
+    if(!base){
+      const empty=new Set(),indices=new Int32Array(edges.length);
+      for(let i=0;i<indices.length;i++)indices[i]=i;
+      base=pairingTopology(edges,indices,5,true,empty,empty,empty);
+      if(layouts.size>=64)layouts.delete(layouts.keys().next().value);
+      layouts.set(key,base);
+    }
+    // Source adjacency follows first character appearance, sink adjacency
+    // follows support order (reverse arcs). Required members have already
+    // excluded every other variant of the same character from this grid.
+    for(let i=0;i<edges.length;i+=width){
+      const edge=edges[i];
+      if(members.includes(edge.member))rewards.push(base.adjacency[rowIds.get(edge.character)]);
+    }
+    for(let i=0;i<width;i++)if(supports.includes(edges[i].support))rewards.push(base.adjacency[base.offsets[1]+i]^1);
+    if(rewards.length!==members.length+supports.length)return ()=>null;
+    return bindPairing({...base,rewardArcs:Int32Array.from(rewards)},edges,edges,[],members,supports);
+  };
+}
+
+function bindPairing(topology,edges,candidates,forced,needM,needS){
+  const {indices,count}=topology,remaining=count-forced.length,weights=new Float64Array(edges.length);
   const forcedIndices=forced.map(e=>edges.indexOf(e));
   // Linear probes supply integer vectors in edge order. Their construction
   // already computes maximumWeight; other callers retain normal validation.

@@ -1,5 +1,5 @@
 import {resolveSearchInput} from './scoring-rules/formation-input.mjs';
-import {createMaximumPairing,partitionPairing} from './scoring-rules/maximum-pairing.mjs';
+import {createMaximumPairing,createGridPairingFactory,partitionPairing} from './scoring-rules/maximum-pairing.mjs';
 import {compilePairingModels,draftFromPairing} from './inventory-optimizer.mjs';
 import {createFormalSkillResolver} from './scoring-rules/formal-skills.mjs';
 import {createFormalSongCalculator} from './scoring-rules/formal-song-score.mjs';
@@ -68,11 +68,10 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   if(!cardBonuses.has(id))cardBonuses.set(id,model.cardBonus(kind,Number(id.split('-').at(-1)),draft.modifiers.growth?.[id]?.rank??1));
   return cardBonuses.get(id);
  };
- const pairBonuses=new WeakMap();
  const pairBonus=e=>{
-  let bonus=pairBonuses.get(e);
-  if(!bonus){const a=cardBonus('member',e.member),b=cardBonus('support',e.support);bonus={rewardBP:a.rewardBP+b.rewardBP,eventPointBP:a.eventPointBP+b.eventPointBP};pairBonuses.set(e,bonus);}
-  return bonus;
+  if(e.bonus)return e.bonus;
+  const a=cardBonus('member',e.member),b=cardBonus('support',e.support);
+  return {rewardBP:a.rewardBP+b.rewardBP,eventPointBP:a.eventPointBP+b.eventPointBP};
  };
  const planners=new Map(),plans=new Map();
  const continuationFor=(cp,objective)=>{
@@ -95,13 +94,15 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   return value;
  };
  const formation=createFormationCalculator(rules);
+ // Filtering whole rows or columns preserves the grid. Locked or excluded
+ // pairs need the general solver because individual edges can be missing.
+ const gridPairing=createGridPairingFactory();
+ const pairingFor=(edges,state)=>state.required.length||state.forbidden.length
+  ?createMaximumPairing({edges,required:state.required,requiredMembers:state.memberRequired,requiredSupports:state.supportRequired,compact:true})
+  :gridPairing(edges,state.memberRequired,state.supportRequired);
  const groups=new Map(),entries=[];let sharedPairSkills;
- const skillSignatures=new Map(),pairProfileIds=new Map(),edgeProfileIds=new WeakMap();
- const profileIdFor=edge=>{
-  let id=edgeProfileIds.get(edge);
-  if(id===undefined){id=pairProfileIds.get(edge.key);edgeProfileIds.set(edge,id);}
-  return id;
- };
+ const skillSignatures=new Map(),pairProfileIds=new Map();
+ const cardIndex=new Map();
  for(const candidate of [...candidates].sort((a,b)=>(a.seconds??Infinity)-(b.seconds??Infinity)||a.id.localeCompare(b.id))){
   if(signal?.aborted)return finish(false,'cancelled');
   const next={...structuredClone(draft),selectedSongId:candidate.trackId,selectedDifficulty:candidate.difficulty};
@@ -110,6 +111,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   let group=groups.get(key);
   if(!group){
    if(!sharedPairSkills){
+    for(const id of [...resolved.inventory.memberCardIds,...resolved.inventory.supportCardIds])cardIndex.set(id,cardIndex.size);
     sharedPairSkills=new Map();const resolver=createFormalSkillResolver(rules);
     for(const memberCardId of resolved.inventory.memberCardIds)for(const supportCardId of resolved.inventory.supportCardIds)
      sharedPairSkills.set(`${memberCardId}|${supportCardId}`,resolver({slots:[{memberCardId,supportCardId}],modifiers:resolved.draft.modifiers})[0]);
@@ -186,6 +188,16 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   }
   return entry.envelopes.get(key);
  };
+ // Blended envelopes use the same required cards and skill categories as
+ // their components. Cache each category once, including during tightening.
+ const cachedGain=(indexFor,compute)=>{
+  const values=new Float64Array(skillSignatures.size*6).fill(NaN);
+  return edge=>{
+   const index=indexFor(edge);
+   if(Number.isNaN(values[index]))values[index]=compute(edge);
+   return values[index];
+  };
+ };
  const mergedFor=(group,charts,rank,state,witness)=>{
   const members=input.basis==='minimumScore'?[...state.memberRequired].sort():[];
   const envelopes=charts.map(e=>envelopeFor(e,rank,members,witness,state.supportRequired));
@@ -193,19 +205,16 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   const key=rank+':'+charts.map((e,i)=>e.candidate.id+':'+envelopes[i].assignmentKey).join(';');
   if(group.merged.has(key))return group.merged.get(key);
   const kind=state.supportRequired.length>members.length?'support':'member';
-  const fixed=input.basis==='minimumScore'?new Map((kind==='member'?members:state.supportRequired).map((id,i)=>[id,i])):new Map();
+  const fixed=new Uint8Array(cardIndex.size).fill(5);
+  if(input.basis==='minimumScore')for(const [i,id] of (kind==='member'?members:state.supportRequired).entries())fixed[cardIndex.get(id)]=i;
   // Equal effective skills in the same fixed/optional position category have
   // equal gains on every chart. Cache those categories rather than every
   // power-weight variant of every card pair; power itself is never merged.
-  const gains=new Float64Array(skillSignatures.size*6);gains.fill(NaN);
-  const gainFor=edge=>{
-   const key=profileIdFor(edge)*6+(fixed.get(edge[kind])??5);
-   let value=gains[key];
-   if(Number.isNaN(value)){value=Math.max(...envelopes.map(e=>e.gainFor(edge)));gains[key]=value;}
-   return value;
-  };
+  const gainIndex=kind==='member'?edge=>edge.profile*6+fixed[edge.memberIndex]:edge=>edge.profile*6+fixed[edge.supportIndex];
+  const gainFor=cachedGain(gainIndex,edge=>Math.max(...envelopes.map(e=>e.gainFor(edge))));
   const bound=createBonusConstrainedScoreEnvelopeBound({baseCoefficient:Math.max(...envelopes.map(e=>e.baseCoefficient)),
    gainFor,integerScore:false,cutoff:1,cacheGains:false});
+  bound.gainIndex=gainIndex;
   if(group.merged.size>=64)group.merged.delete(group.merged.keys().next().value);
   group.merged.set(key,bound);return bound;
  };
@@ -308,6 +317,16 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   group.models=await compilePairingModels(rules,baseInput,{signal,yieldControl,pairCache:candidateCache,pairCacheKey:group.powerCacheKey,onProgress:p=>onProgress({...p,stage:'准备当前谱面组的配对能力'})});
   if(!group.models)return finish(false,'cancelled');
   if(!group.models.length)return finish(false,'missing_pair_models');
+  // Models share immutable weight variants across leaders. Attach the
+  // chart-independent lookup results once per variant for the inner loop.
+  const prepared=new WeakMap();
+  for(const model of group.models)model.edges=model.edges.map(edge=>{
+   let row=prepared.get(edge);
+   if(!row)prepared.set(edge,row={key:edge.key,member:edge.member,support:edge.support,character:edge.character,
+    memberIndex:cardIndex.get(edge.member),supportIndex:cardIndex.get(edge.support),
+    weight:edge.weight,profile:pairProfileIds.get(edge.key),bonus:pairBonus(edge)});
+   return row;
+  });
   const ceiling=eventBonusCeiling(baseInput.inventory,cardBonus);
   const minimumBonus=(rank,kind,target,attainable)=>{
    if(totalAt(rank,kind,ceiling[kind])<target)return null;
@@ -387,7 +406,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      const cards=forbidden.size||!edges.length?edges:[...edges.slice(0,columns.length),...matrix.slice(1).map(row=>row[columns[0]])];
      const attainable=Object.fromEntries([primary,secondary].map(kind=>[kind,attainableBonusSums(cards,state,kind,cardBonus)]));
      domain={edges,cards,attainable,constrained:new Map()};
-     if(cardDomains.size>=64)cardDomains.delete(cardDomains.keys().next().value);
+     if(cardDomains.size>=16)cardDomains.delete(cardDomains.keys().next().value);
      cardDomains.set(domainKey,domain);
     }
     const {edges,attainable}=domain;
@@ -405,11 +424,17 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
     // solve one only if this domain could still improve the reward tuple.
     if(!domain.solve){
      stats.powerMatchingCalls++;
-     domain.solve=createMaximumPairing({edges,required:state.required,requiredMembers:state.memberRequired,requiredSupports:state.supportRequired,compact:true});
+     domain.solve=pairingFor(edges,state);
      domain.power=domain.solve();
     }
     const power=domain.power;if(!power)continue;
-    let unresolved=false;
+    let unresolved=false,splitEdges;
+    // Preserve the original order while searching for early incumbents.
+    const proofOnly=individualProofs&&input.basis==='minimumScore'&&state.charts.length===1
+     &&state.charts[0].heuristicScores>=HEURISTIC_SCORES_PER_CHART;
+    // Serial proofs feed winners into the next goal. Keep their visit
+    // order intact. Independent shards already received both seed sets.
+    const guideSplit=proofOnly&&allowForeignSeeds;
     for(let rank=7;rank>=2;rank--){
      const first=firstFor(state.charts);if(goal==='grade'&&rank<first.reward.scoreRank)continue;
      const domains=[];
@@ -426,6 +451,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      let retry=false;
      for(const {required,charts} of domains){
       let excluded=false;
+      splitEdges=null;
       const relaxation=mergedFor(group,charts,rank,state,power.edges);
       const directions=!required[0]&&!required[1]?[[1,1]]
        : !required[1]?[[1,0]]
@@ -448,7 +474,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
         let constrainedPower=power,solve=domain.solve;
         if(constrained.length!==edges.length){
          stats.powerMatchingCalls++;
-         solve=createMaximumPairing({edges:constrained,required:state.required,requiredMembers:state.memberRequired,requiredSupports:state.supportRequired,compact:true});
+         solve=pairingFor(constrained,state);
          constrainedPower=solve();
         }
         bonusDomain={constrained,constrainedPower,solve};
@@ -463,24 +489,31 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
         // Reuse topology across chart envelopes, with a small per-leader cap.
         let matchingCache=matchingDomains.get(bonusDomain);
         if(matchingCache)matchingDomains.delete(bonusDomain);
-        else {matchingCache={solve:bonusDomain.solve};if(matchingDomains.size>=8)matchingDomains.delete(matchingDomains.keys().next().value);}
+        else {matchingCache={solve:bonusDomain.solve};if(matchingDomains.size>=4)matchingDomains.delete(matchingDomains.keys().next().value);}
         matchingDomains.set(bonusDomain,matchingCache);
         const before=relaxation.stats.matchingCalls;
         const upper=relaxation(available,constrainedPower.edges.filter(e=>fixed.has(e.key)),leader,constrainedPower,0,e=>{const bp=pairBonus(e);return a*bp[primary]+b*bp[secondary];},threshold,state,1,matchingCache);
         stats.jointBoundMatchingCalls+=relaxation.stats.matchingCalls-before;
-        const witnesses=relaxation.witnesses.filter(w=>w.bonus>=threshold).sort((x,y)=>y.weight-x.weight);
-        if(witnesses[0])await scoreWitness(group,charts,leader,witnesses[0],required,rank);
+        if(!proofOnly){
+         const witnesses=relaxation.witnesses.filter(w=>w.bonus>=threshold).sort((x,y)=>y.weight-x.weight);
+         if(witnesses[0])await scoreWitness(group,charts,leader,witnesses[0],required,rank);
+        }
         if(upper<1){excluded=true;break;}
-        if(input.basis==='minimumScore'&&(state.memberRequired.length===5||state.supportRequired.length===5)){
+        if(guideSplit)splitEdges=relaxation.witnesses.at(-1)?.edges;
+        if(input.basis==='minimumScore'&&(state.memberRequired.length===5||state.supportRequired.length===5
+          ||proofOnly&&(state.memberRequired.length===4||state.supportRequired.length===4))){
          let current=relaxation;
          const tried=new Set([power.edges.map(e=>e.key).join(';')]);
          for(let attempt=0;attempt<5;attempt++){
           const witness=current.witnesses.at(-1);if(!witness)break;
           const key=witness.edges.map(e=>e.key).join(';');if(tried.has(key))break;tried.add(key);
           const next=mergedFor(group,charts,rank,state,witness.edges);if(!next)break;
+          if(guideSplit)splitEdges=witness.edges;
+          if(next===current)break;
           const previous=current.envelope,target=next.envelope;
+          const gainFor=cachedGain(relaxation.gainIndex,e=>(previous.gainFor(e)+target.gainFor(e))*.5*(1+1e-12));
           current=createBonusConstrainedScoreEnvelopeBound({baseCoefficient:Math.max(previous.baseCoefficient,target.baseCoefficient),
-           gainFor:e=>(previous.gainFor(e)+target.gainFor(e))*.5*(1+1e-12),integerScore:false,cutoff:1});
+           gainFor,cacheGains:false,integerScore:false,cutoff:1});
           const before=current.stats.matchingCalls;
           const tightened=current(available,constrainedPower.edges.filter(e=>fixed.has(e.key)),leader,constrainedPower,0,e=>{const bp=pairBonus(e);return a*bp[primary]+b*bp[secondary];},threshold,state,1,matchingCache);
           stats.jointBoundMatchingCalls+=current.stats.matchingCalls-before;
@@ -497,7 +530,15 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
     }
     if(!unresolved){stats.prunedPartitions++;continue;}
     const bonusChoices=[];
-    for(const kind of ['member','support'])if(state[kind+'Required'].length<5){
+    if(splitEdges){
+     // Split a card from the bound witness. For points fix members first so
+     // leader power becomes exact and the grid shrinks to five rows.
+     const kinds=goal==='eventPoints'?[state.memberRequired.length<5?'member':'support']:['member','support'];
+     for(const edge of splitEdges)for(const kind of kinds){
+      const id=edge[kind];
+      if(!state[kind+'Required'].includes(id))bonusChoices.push({kind,id,bonus:cardBonus(kind,id)});
+     }
+    }else for(const kind of ['member','support'])if(state[kind+'Required'].length<5){
      for(const id of new Set(domain.cards.map(e=>e[kind])))if(!state[kind+'Required'].includes(id)){
       const bonus=cardBonus(kind,id);if(bonus[primary]||bonus[secondary])bonusChoices.push({kind,id,bonus});
      }
@@ -515,14 +556,17 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      // tightens the grade bound, including it reduces the remaining domain.
      // This only orders the complete include/exclude partition; both sides
      // remain in the search, including low-power high-bonus cards.
-     domain.strengths??={};let strengths=domain.strengths[kind];
-     if(!strengths){
-      strengths=new Map();for(const edge of edges)strengths.set(edge[kind],Math.max(strengths.get(edge[kind])??-Infinity,edge.weight));
-      domain.strengths[kind]=strengths;
+     let id=bonusChoice?.id;
+     if(!id){
+      domain.strengths??={};let strengths=domain.strengths[kind];
+      if(!strengths){
+       strengths=new Map();for(const edge of edges)strengths.set(edge[kind],Math.max(strengths.get(edge[kind])??-Infinity,edge.weight));
+       domain.strengths[kind]=strengths;
+      }
+      const choices=[...strengths.keys()].filter(id=>!state[kind+'Required'].includes(id)),matched=new Set(power.edges.map(e=>e[kind]));
+      const order=(a,b)=>Number(matched.has(b))-Number(matched.has(a))||strengths.get(b)-strengths.get(a)||a.localeCompare(b);
+      id=choices.reduce((best,id)=>best===null||order(id,best)<0?id:best,null);if(!id)return finish(false,'incomplete_card_partition');
      }
-     const choices=[...strengths.keys()].filter(id=>!state[kind+'Required'].includes(id)),matched=new Set(power.edges.map(e=>e[kind]));
-     const order=(a,b)=>Number(matched.has(b))-Number(matched.has(a))||strengths.get(b)-strengths.get(a)||a.localeCompare(b);
-     const id=bonusChoice?.id??choices.reduce((best,id)=>best===null||order(id,best)<0?id:best,null);if(!id)return finish(false,'incomplete_card_partition');
      states.push({...state,[kind+'Excluded']:[...state[kind+'Excluded'],id]},{...state,[kind+'Required']:[...state[kind+'Required'],id]});stats.cardPartitions++;
     }else {
      const entry=state.charts[0],team=draftFromPairing(entry.resolved,leader,power.edges),fixed={...state,required:power.edges.map(e=>e.key)};

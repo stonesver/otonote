@@ -19,7 +19,9 @@ self.addEventListener('message',async({data:{id,task}})=>{
    }
    return caches.get(c.id);
   };
-  const candidateCache=new Map(),challengePlanCache=new Map(),yieldControl=createCalculationScheduler();
+  // Let the worker service pending events without a nested timer delay.
+  const sleep=globalThis.scheduler?.yield?()=>globalThis.scheduler.yield():undefined;
+  const candidateCache=new Map(),challengePlanCache=new Map(),yieldControl=createCalculationScheduler({sleep});
   let reportedAt=-Infinity;
   const onProgress=p=>{const now=performance.now();if(now-reportedAt<120)return;reportedAt=now;self.postMessage({id,type:'progress',progress:p});};
   let result;

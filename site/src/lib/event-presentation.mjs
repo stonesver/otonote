@@ -467,7 +467,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   q('.task-challenge-result').hidden=!isRush||!hasResults;
   if(finished)updateSave();
   for(const slot of feedbackSlots)slot.hidden=slot.dataset.progressTask!==(isRush?'challenge':'yield');
-  calculation.hidden=finished||isQuick||((!feedback||feedback.hidden)&&!['error','stopped','empty'].includes(state));
+  calculation.hidden=isQuick||(state==='results'&&!finished)||((!feedback||feedback.hidden)&&!['error','stopped','empty'].includes(state));
   message.hidden=!!feedback&&!feedback.hidden;
   if(!running)set(message,state==='empty'?'没有符合条件的方案，请调整条件。':(state==='stopped'?feedback?.querySelector('strong')?.textContent:feedback?.querySelector('small')?.textContent)|| (state==='stopped'?'已停止':state==='error'?'计算失败，请重试。':''));
   details.hidden=true;

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {compilePairingModels} from '../src/lib/inventory-optimizer.mjs';
 import {optimizeEventYield} from '../src/lib/event-yield-optimizer.mjs';
 import {createFormalSongCalculator} from '../src/lib/scoring-rules/formal-song-score.mjs';
 import {createEventEfficiency} from '../src/lib/scoring-rules/event-efficiency.mjs';
@@ -125,4 +126,52 @@ test('new same-metadata power rules invalidate cached pairing models and score-o
  assert.equal(scoreWarm.practical.scoreCacheHits,0);
  assert.equal(scoreWarm.results[0].expectedScore,scoreCold.results[0].expectedScore);
  assert.notEqual(scoreWarm.results[0].expectedScore,warm.results[0].expectedScore);
+});
+
+test('grouped power rows share leader variants and retain the flat pair order on cold and warm songs',async()=>{
+ const {rules,draft,inventory}=fixture();
+ const input={draft,inventory,constraints:{}};
+ const cache=new Map(),options={pairCache:cache,pairCacheKey:'test-song-power',groupedRows:true};
+ for(const song of [draft.selectedSongId,'music-'+rules.tables.LiveMusic.find(m=>'music-'+m._id!==draft.selectedSongId)._id]){
+  const current={...input,draft:{...draft,selectedSongId:song}};
+  const flat=await compilePairingModels(rules,current);
+  const grouped=await compilePairingModels(rules,current,options);
+  for(const [i,{leader,rows,powerIsUpperBound}] of grouped.entries()){
+   assert.deepEqual({leader,edges:rows.flat(),powerIsUpperBound},flat[i]);
+   for(const row of rows)assert.deepEqual(row.map(e=>e.support),inventory.supportCardIds);
+  }
+  const all=grouped.flatMap(m=>m.rows);
+  assert.ok(new Set(all).size<all.length);
+ }
+});
+
+test('bounded factor replay matches all order scores for ordinary and follow-up challenge teams',()=>{
+ const {rules,draft,chart}=fixture();
+ const model=createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:1});
+ for(const challenge of [false,true]){
+  const eventAdapters=challenge?[model.challengeAdapter(rules)]:[];
+  if(challenge)draft.modifiers.event={id:1,sourceReleaseId:rules.sourceReleaseId};
+  const full=createFormalSongCalculator(rules,chart,{eventAdapters});
+  const bounded=createFormalSongCalculator(rules,chart,{eventAdapters,sparseFactors:true});
+  for(let i=0;i<6;i++){
+   const expected=full.calculate(draft);
+   assert.equal(expected.orderCount,120);
+   assert.deepEqual(bounded.calculate(draft),expected);
+   draft.slots.push(draft.slots.shift());
+  }
+ }
+});
+
+test('factored event power retains every member, support and leader weight including challenge modifiers',async()=>{
+ const {rules,draft,inventory}=fixture();
+ const model=createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:1});
+ for(const challenge of [false,true]){
+  const eventAdapters=challenge?[model.challengeAdapter(rules)]:[];
+  if(challenge)draft.modifiers.event={id:1,sourceReleaseId:rules.sourceReleaseId};
+  const input={draft,inventory,constraints:{}};
+  const full=await compilePairingModels(rules,input,{eventAdapters});
+  const cache=new Map(),options={eventAdapters,eventYield:true,pairCache:cache,pairCacheKey:'power'};
+  assert.deepEqual(await compilePairingModels(rules,input,options),full);
+  assert.deepEqual(await compilePairingModels(rules,input,options),full);
+ }
 });

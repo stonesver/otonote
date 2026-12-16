@@ -37,28 +37,34 @@ export function compareScoredFormations(candidate, baseline) {
  * use capped cumulative bonuses as a relaxation, then score actual teams. */
 function reweightModels(models, weight) {
   const changed = new WeakMap();
-  return models.map(model => ({ ...model, edges: model.edges.map(edge => {
-    if (!changed.has(edge)) changed.set(edge, { ...edge, weight: weight(edge) });
-    return changed.get(edge);
+  return models.map(model => ({ ...model, rows: model.rows.map(row => {
+    if (!changed.has(row)) changed.set(row, row.map(edge => ({ ...edge, weight: weight(edge) })));
+    return changed.get(row);
   }) }));
 }
 
-export async function compilePairingModels(rules, input, { signal, yieldControl, onProgress, eventAdapters = [], pairCache, pairCacheKey, modelCache, leaderIds } = {}) {
+export async function compilePairingModels(rules, input, { signal, yieldControl, onProgress, eventAdapters = [], pairCache, pairCacheKey, modelCache, leaderIds, groupedRows = false, eventYield = false } = {}) {
   // A fresh token belongs to one optimizer call. Practical seeds and exact
   // refinement share immutable models without copying another full edge matrix.
-  const modelKey = modelCache ? JSON.stringify({ input, leaderIds }) : null, saved = modelCache && jobModels.get(modelCache);
+  const modelKey = modelCache ? JSON.stringify({ input, leaderIds, groupedRows }) : null, saved = modelCache && jobModels.get(modelCache);
   if (saved?.rules === rules && saved.key === modelKey && saved.adapters.length === eventAdapters.length
     && saved.adapters.every((adapter,i) => adapter === eventAdapters[i])) {
     await yieldControl?.();
     return signal?.aborted ? null : saved.models;
   }
-  const remember = models => {
+  const remember = grouped => {
+    const models = groupedRows ? grouped : grouped.map(({ rows, ...model }) => {
+      const edges = new Array(rows.length * supports.length);
+      let i = 0;
+      for (const row of rows) for (const edge of row) edges[i++] = edge;
+      return { ...model, edges };
+    });
     if (modelCache) jobModels.set(modelCache, { rules, key: modelKey, adapters: [...eventAdapters], models });
     return models;
   };
   const calculator = createFormationCalculator(rules, { eventAdapters }), members = input.inventory.memberCardIds, supports = input.inventory.supportCardIds;
   const memberRows = new Map(members.map((id) => [id, calculator.card(id, "member")]));
-  const pairs = [];
+  const variants = new Map();
   const evaluateSlot = (member, support, leader) => {
     const slots = emptySlots(), index = member === leader ? 2 : 0;
     if (leader) slots[2].memberCardId = leader;
@@ -78,13 +84,17 @@ export async function compilePairingModels(rules, input, { signal, yieldControl,
     }
     return remember(reweightModels(cached.models, edge=>edge.weight+musicBonuses.get(edge.member)));
   }
+  const weights = eventYield ? calculator.eventPairWeights(input.draft) : null;
   const musicBonuses=new Map();
   for (const [i, member] of members.entries()) {
     if (signal?.aborted) return null;
+    const pairs = [];
+    variants.set(member, new Map([[0, pairs]]));
+    const base = weights && evaluateSlot(member,null,null);
     for (const support of supports) {
-      const slot=evaluateSlot(member,support,null);
+      const slot=base || evaluateSlot(member,support,null);
       musicBonuses.set(member,slot.breakdown.musicType.total+slot.breakdown.musicTag.total);
-      pairs.push({key:keyOf(member,support),member,support,character:memberRows.get(member)._characterID,weight:slot.total.total});
+      pairs.push({key:keyOf(member,support),member,support,character:memberRows.get(member)._characterID,weight:weights ? weights.pair(member,slot,support) : slot.total.total});
     }
     onProgress?.({ phase: "pair_weights", completed: i + 1, total: members.length });
     await yieldControl?.();
@@ -92,24 +102,19 @@ export async function compilePairingModels(rules, input, { signal, yieldControl,
   const leaders = (input.constraints.leaderId ? [input.constraints.leaderId] : members)
     .filter(id => !leaderIds || leaderIds.includes(id));
   const models = [];
-  // Most leaders give the same bonus to a given pair. Intern immutable edges
-  // by their final integer weight instead of storing one object per leader.
-  const variants = Array(pairs.length);
+  // The leader bonus is constant across a member's supports. Intern whole
+  // rows so repeated leaders need only one reference per eligible member.
   for (const [i, leader] of leaders.entries()) {
     if (signal?.aborted) return null;
-    const bonuses = new Map(members.filter((m) => m === leader || memberRows.get(m)._characterID !== memberRows.get(leader)._characterID)
-      .map((member) => [member, evaluateSlot(member, null, leader).breakdown.leader.total]));
-    const edges=[];
-    for(let j=0;j<pairs.length;j++) {
-      const edge=pairs[j], bonus=bonuses.get(edge.member);
-      if(bonus===undefined)continue;
-      if(bonus===0){edges.push(edge);continue;}
-      const weight=edge.weight+bonus, byWeight=variants[j]??=new Map();
-      let variant=byWeight.get(weight);
-      if(!variant)byWeight.set(weight,variant={...edge,weight});
-      edges.push(variant);
+    const rows = [];
+    for (const member of members) {
+      if (member !== leader && memberRows.get(member)._characterID === memberRows.get(leader)._characterID) continue;
+      const bonus = weights ? weights.leaderBonus(member, leader) : evaluateSlot(member, null, leader).breakdown.leader.total;
+      const byBonus = variants.get(member);
+      if (!byBonus.has(bonus)) byBonus.set(bonus, byBonus.get(0).map(edge => ({ ...edge, weight: edge.weight + bonus })));
+      rows.push(byBonus.get(bonus));
     }
-    models.push({leader,edges,powerIsUpperBound:calculator.leaderDependsOnFormation(leader)});
+    models.push({leader,rows,powerIsUpperBound:calculator.leaderDependsOnFormation(leader)});
     onProgress?.({ phase: "leader_weights", completed: i + 1, total: leaders.length });
     await yieldControl?.();
   }
@@ -119,7 +124,7 @@ export async function compilePairingModels(rules, input, { signal, yieldControl,
   return remember(models);
 }
 
-export function draftFromPairing(input, leader, edges) {
+export function draftFromPairing(input, leader, edges, shareModifiers = false) {
   const slots = emptySlots();
   const others = edges.filter((e) => e.member !== leader);
   const captain = edges.find((e) => e.member === leader);
@@ -128,7 +133,7 @@ export function draftFromPairing(input, leader, edges) {
   for (const i of [0, 1, 3, 4]) {
     const e = others.shift(); slots[i] = { memberCardId: e.member, supportCardId: e.support };
   }
-  return { ...structuredClone(input.draft), slots };
+  return { ...(shareModifiers ? input.draft : structuredClone(input.draft)), slots };
 }
 
 /** Search full candidate inventory. A budgeted result is explicitly incomplete.

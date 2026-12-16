@@ -271,7 +271,7 @@ team-center-nav {
   & > button.ui-btn-primary { margin:8px 12px 12px; justify-self:end; }
 }
 @media(max-width:760px){
-  body:has(team-center-nav) .site-calendar-tab { bottom:calc(10px + env(safe-area-inset-bottom)); }
+  body:has(team-center-nav):not(:has(.event-simple-view .event-action-dock:not([hidden]))) .site-calendar-tab { bottom:calc(10px + env(safe-area-inset-bottom)); }
   .tool-studio.task-studio.tool-design-system[data-tool-kind]:has(team-center-nav) .task-workbench:is(.team-builder-view,.score-builder-view) .event-action-dock:is(.team-action-dock,.score-action-dock) {
     right:48px; left:10px; width:auto; padding-inline:10px;
   }

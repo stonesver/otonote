@@ -116,3 +116,27 @@ test('large chart pools queue witness jobs with at most two active scoring worke
  assert.deepEqual(records.sort(),candidates.map(c=>c.id).sort());
  assert.ok(peak<=2,'observed '+peak+' concurrent scoring workers');
 });
+
+test('only high-memory chart proofs expand the pool, without repartitioning or copying score histories',async()=>{
+ const candidates=Array.from({length:12},(_,i)=>({id:'chart-'+i,trackId:'music-'+i}));
+ const rules={tables:{LiveMusic:candidates.map((_,i)=>({_id:i,_musicType:i}))}};
+ const seed={draft:{slots:[],modifiers:{}},orderCount:120,song:candidates[0],reward:{mode:'ordinary',scoreRank:7},total:{badges:1,eventPoints:2},scoreDistribution:[0]};
+ for(const [memory,limit] of [[null,2],[16,2],[32,8]]){
+  let active=0,peak=0;
+  const jobs=[];
+  const createWorker=()=>{
+   const listeners={};
+   return {addEventListener:(type,fn)=>{listeners[type]=fn;},terminate(){},postMessage({id,task}){
+    peak=Math.max(peak,++active);jobs.push(task);
+    const ids=task.candidates.map(c=>c.id);
+    const result={proven:true,certificate:{bestProven:true,perChartBestProven:true,coveredChartIds:ids},results:task.candidates.map(song=>({...seed,song}))};
+    setImmediate(()=>{active--;listeners.message({data:{id,type:'result',result}});});
+   }};
+  };
+  const parallel=createEventYieldParallel({rules,size:8,memory,onMessage:()=>{},createWorker});
+  await parallel.runGroupProofs({candidates,input:{},goals:['eventPoints'],initialRows:[seed],challengeRows:[],individualProofs:true});
+  assert.equal(peak,limit);
+  assert.deepEqual(jobs.flatMap(j=>j.candidates),candidates);
+  assert.deepEqual(jobs[0].initialRows,[{draft:{slots:[]},orderCount:120,song:{id:seed.song.id,seconds:undefined},reward:seed.reward,total:seed.total}]);
+ }
+});

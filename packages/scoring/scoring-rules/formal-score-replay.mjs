@@ -230,3 +230,88 @@ export function replayScoreTimeline({ events, commands, frameRate = 60, scoreNot
   replay.calculate(Math.max(musicLengthMs, clock.at(previousFrame + 1).timeMs));
   return replay;
 }
+
+// Ideal inputs arrive in timestamp order. A note outside a factor bucket
+// cannot rewind a factor: every previously registered command is dated at
+// or before its arrival clock, strictly before this note. Keep every note
+// in factor buckets (including later arrivals that undo a bucket), plus the
+// first note in each constant-factor gap. The native replay still handles
+// owner order, command arrivals and float32 undo. Only the final factors
+// are shared; the calculator scores every note with its own combo and weight.
+export function createIdealFactorReplay(events,frameRate){
+ const frames=events.map(event=>scoreFrame(event.timeMs));
+ function lowerBound(frame){
+  let lo=0,hi=frames.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(frames[mid]<frame)lo=mid+1;else hi=mid;}
+  return lo;
+ }
+ const clock=createFrameClock({frameRate});
+ const notesAt=events.map(event=>clock.indexAt(event.timeMs));
+ const arrivals=[];
+ return (commands,factors)=>{
+  let previous=-1;
+  for(let i=0;i<commands.length;i++){
+   const c=commands[i],frame=c.arrivalFrame??clock.indexAt(c.arrivalTimeMs??c.timeMs);
+   // A late command crossing a newer command, or a non-skill phase, needs
+   // the general timeline. Normal AP skill commands are monotone arrivals.
+   if(frame<previous||frame<clock.indexAt(c.timeMs)||(c.phase??'skill')!=='skill')return replay(commands,factors);
+   arrivals[i]=previous=frame;
+  }
+  let general=1,perfect=0,start=0,note=0;
+  while(start<commands.length){
+   const bucket=scoreFrame(commands[start].timeMs);
+   const first=lowerBound(bucket),last=lowerBound(bucket+1);
+   factors.fill(f32(general+perfect),note,first);
+   let end=start+1;
+   while(end<commands.length&&scoreFrame(commands[end].timeMs)===bucket)end++;
+   // In one bucket, notes arrive before skills on each frame. Each update
+   // after the first command replays and undoes the preceding prefix ONCE.
+   // Intermediate note scores are overwritten, but the f32 residue survives.
+   let cursor=start,index=first;
+   while(cursor<end||index<last){
+    const input=index<last?notesAt[index]:Infinity;
+    const skill=cursor<end?arrivals[cursor]:Infinity;
+    if(cursor>start){
+     let dg=0,dp=0;
+     for(let i=start;i<cursor;i++){
+      const c=commands[i];
+      if(c.general!==undefined){general=f32(general+c.general);dg=f32(dg+c.general);}
+      if(c.perfect!==undefined){perfect=f32(perfect+c.perfect);dp=f32(dp+c.perfect);}
+     }
+     general=f32(general-dg);perfect=f32(perfect-dp);
+    }
+    if(input<=skill){do index++;while(index<last&&notesAt[index]===input);}
+    else {do cursor++;while(cursor<end&&arrivals[cursor]===skill);}
+   }
+   // Only the final execution of this bucket contributes note factors.
+   note=first;
+   for(let i=start;i<end;i++){
+    const c=commands[i];
+    while(note<last&&events[note].timeMs<c.timeMs)factors[note++]=f32(general+perfect);
+    if(c.general!==undefined)general=f32(general+c.general);
+    if(c.perfect!==undefined)perfect=f32(perfect+c.perfect);
+   }
+   start=end;
+  }
+  factors.fill(f32(general+perfect),note);
+ };
+ function replay(commands,factors){
+  const notes=[events[0]];
+  let last=-1;
+  for(const command of commands){
+   const bucket=scoreFrame(command.timeMs);
+   if(bucket===last)continue;
+   last=bucket;
+   const start=lowerBound(bucket),end=lowerBound(bucket+1);
+   for(let i=Math.max(start,notes.at(-1).scoreIndex+1);i<=end&&i<events.length;i++)notes.push(events[i]);
+  }
+  replayScoreTimeline({events:notes,commands,frameRate,retainNotes:false,scoreNote(note,state){
+   factors[note.scoreIndex]=Math.fround(state.general+state.perfect);
+   return {score:0};
+  }});
+  for(let i=0;i<notes.length;i++){
+   const start=notes[i].scoreIndex,end=notes[i+1]?.scoreIndex??events.length;
+   if(end>start+1)factors.fill(factors[start],start+1,end);
+  }
+ };
+}

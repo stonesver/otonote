@@ -29,7 +29,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   heuristicScores:0,transferScores:0,representativeScores:0,candidateBoundPruned:0,normalizedEnvelopes:0,repeatedCandidatesSkipped:0,
   cardDomainCacheHits:0,bonusDomainCacheHits:0,minimumWitnessPruned:0};
  let rows=[],covered=[];
- const compare=(a,b)=>compareEventRewards({...a,...(individualProofs?{song:{seconds:0}}:{})},{...b,...(individualProofs?{song:{seconds:0}}:{})},goal);
+ const compare=(a,b)=>compareEventRewards(a,b,goal,!individualProofs);
  const perChart=new Map();
  // A shared node can be excluded against the weakest incumbent among its
  // charts: beating ANY chart's incumbent also beats this lower reward tuple.
@@ -139,7 +139,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  // Native replay histories are disposable but can retain 4 MiB per
  // calculator. Keep them only for the current transfer chart/search group.
  const songFor=entry=>entry.song??=createFormalSongCalculator(rules,entry.chart,{sparseFactors:true});
- const boundFor=entry=>entry.bound??=createOrdinaryScoreBound({song:songFor(entry),pairSkills:entry.group.pairSkills,legacyFactor:Infinity,input:entry.resolved,metric:input.basis,bonusConstraintBound:true});
+ const boundFor=entry=>entry.bound??=createOrdinaryScoreBound({song:songFor(entry),pairSkills:entry.group.pairSkills,profileIds:pairProfileIds,legacyFactor:Infinity,input:entry.resolved,metric:input.basis,bonusConstraintBound:true});
  const releaseEntry=entry=>{entry.evaluator=null;entry.screenEvaluator=null;entry.bound=null;entry.song=null;entry.envelopes.clear();};
  const byId=new Map(entries.map(e=>[e.candidate.id,e]));
  const seedEntry=row=>byId.get(row.song?.id)??(allowForeignSeeds?entries[0]:null);
@@ -218,6 +218,9 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   if(group.merged.size>=64)group.merged.delete(group.merged.keys().next().value);
   group.merged.set(key,bound);return bound;
  };
+ const screenFor=entry=>entry.screenEvaluator??=createCandidateEvaluator(
+  {rules,chart:entry.chart,objective:'expected_song_score',scorePrecision:'screen'},
+  {song:createFormalSongCalculator(rules,entry.chart,{scorePrecision:'screen',sparseFactors:true})});
  const score=async(entry,leader,matching,representative=false,transfer=false)=>{
   // Each chart needs its own useful incumbent. A single run-wide budget
   // starves later charts once early groups consume all optional scores,
@@ -238,9 +241,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
    if(first){
     let screened=cache.get('screen:'+id);
     if(!screened){
-     entry.screenEvaluator??=createCandidateEvaluator({rules,chart:entry.chart,objective:'expected_song_score',scorePrecision:'screen'},
-      {song:createFormalSongCalculator(rules,entry.chart,{scorePrecision:'screen',sparseFactors:true})});
-     screened=entry.screenEvaluator.score(team);cache.set('screen:'+id,screened);stats.screenScoreCalculations=(stats.screenScoreCalculations??0)+1;
+     screened=screenFor(entry).score(team);cache.set('screen:'+id,screened);stats.screenScoreCalculations=(stats.screenScoreCalculations??0)+1;
     }
     const limit=model.scoreRank(Number(entry.candidate.trackId.split('-').at(-1)),screened.minimumScore);
     let rewardBP=0,eventPointBP=0;for(const edge of matching.edges){const bonus=pairBonus(edge);rewardBP+=bonus.rewardBP;eventPointBP+=bonus.eventPointBP;}
@@ -312,6 +313,16 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   releaseEntry(entry);
  }
  if(individualProofs&&entries.some(entry=>!perChart.has(entry.candidate.id)))return finish(false,'missing_chart_seed');
+ const refine=async(entry,row)=>{
+  const scoreUpperFor=team=>{
+   const envelope=boundFor(entry).normalizedPowerEnvelope(1,team.slots.map(s=>s.memberCardId),team.slots.map(s=>({key:s.memberCardId+'|'+s.supportCardId,member:s.memberCardId,support:s.supportCardId})));
+   if(!envelope)return Infinity;
+   return formation.calculate(team).total.total*(envelope.baseCoefficient+team.slots.reduce((sum,s)=>
+    sum+envelope.gainFor({key:s.memberCardId+'|'+s.supportCardId,member:s.memberCardId}),0));
+  };
+  return refineEventYieldTeams({rules,chart:entry.chart,input:entry.resolved,results:[row],transformScore:entry.transform,goal,
+    scoreCache:await cacheFor(entry),counters:stats,screenEvaluator:screenFor(entry),scoreUpperFor,cardBonus,signal,yieldControl,onProgress});
+ };
  for(const group of groups.values()){
   const baseInput=group.resolved;
   group.models=await compilePairingModels(rules,baseInput,{signal,yieldControl,pairCache:candidateCache,pairCacheKey:group.powerCacheKey,onProgress:p=>onProgress({...p,stage:'准备当前谱面组的配对能力'})});
@@ -345,7 +356,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
    // inventory support order. Slice these rows before checking forbidden pairs.
    const supports=baseInput.inventory.supportCardIds,memberRows=[];
    for(let i=0;i<modelRow.edges.length;i+=supports.length)memberRows.push(i);
-   const memberDomains=new Map();
+   const memberDomains=new Map(),bonusSums=new Map();
    const cardDomains=new Map(),matchingDomains=new Map();
    const initial={leader,required:c.lockedPairs.map(p=>`${p.memberCardId}|${p.supportCardId}`),forbidden:[],
     memberRequired:[...new Set([leader,...c.requiredMemberIds,...c.lockedPairs.map(p=>p.memberCardId)])],
@@ -400,11 +411,15 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      for(const [i,id] of supports.entries())if(!state.supportExcluded.includes(id)
        &&(state.supportRequired.length<5||state.supportRequired.includes(id)))columns.push(i);
      const forbidden=new Set(state.forbidden),edges=[];
-     for(const row of matrix)for(const i of columns)if(!forbidden.size||!forbidden.has(row[i].key))edges.push(row[i]);
+     if(!forbidden.size){
+      for(const row of matrix)for(const i of columns)edges.push(row[i]);
+     }else for(const row of matrix)for(const i of columns)if(!forbidden.has(row[i].key))edges.push(row[i]);
      // Until Lawler exclusions, the first row and column contain every
      // card. Only the additive bonus calculations can use this projection.
      const cards=forbidden.size||!edges.length?edges:[...edges.slice(0,columns.length),...matrix.slice(1).map(row=>row[columns[0]])];
-     const attainable=Object.fromEntries([primary,secondary].map(kind=>[kind,attainableBonusSums(cards,state,kind,cardBonus)]));
+     const sums=!forbidden.size&&edges.length?{values:bonusSums,member:memberKey,
+      support:JSON.stringify([state.supportRequired,state.supportExcluded])}:null;
+     const attainable=Object.fromEntries([primary,secondary].map(kind=>[kind,attainableBonusSums(cards,state,kind,cardBonus,sums)]));
      domain={edges,cards,attainable,constrained:new Map()};
      if(cardDomains.size>=16)cardDomains.delete(cardDomains.keys().next().value);
      cardDomains.set(domainKey,domain);
@@ -443,12 +458,13 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
       const higher=minimumBonus(rank,primary,first.total[metric]+1,attainable[primary]);
       if(higher!=null)domains.push({required:[higher,0],charts:state.charts});
       const same=minimumBonus(rank,primary,first.total[metric],attainable[primary]),more=minimumBonus(rank,secondary,first.total[other]+1,attainable[secondary]);
-      if(same!=null&&more!=null)domains.push({required:[same,more],charts:state.charts});
+      if(same!=null&&more!=null&&(!proofOnly||same!==higher))domains.push({required:[same,more],charts:state.charts});
       const tied=minimumBonus(rank,secondary,first.total[other],attainable[secondary]);
       const faster=individualProofs?[]:state.charts.filter(e=>(e.candidate.seconds??Infinity)<(first.song.seconds??Infinity));
       if(same!=null&&tied!=null&&faster.length)domains.push({required:[same,tied],charts:faster});
      }
      let retry=false;
+     let gradeExcluded=false;
      for(const {required,charts} of domains){
       let excluded=false;
       splitEdges=null;
@@ -468,7 +484,8 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
        let bonusDomain=domain.constrained.get(bonusKey);
        if(bonusDomain)stats.bonusDomainCacheHits++;
        else {
-        const constrained=constrainBonusCards(edges,state,(kind,id)=>{const bp=cardBonus(kind,id);return a*bp[primary]+b*bp[secondary];},threshold,domain.cards);
+        const guaranteed=a*(attainable[primary]?.[0]??0)+b*(attainable[secondary]?.[0]??0);
+        const constrained=threshold<=guaranteed?edges:constrainBonusCards(edges,state,(kind,id)=>{const bp=cardBonus(kind,id);return a*bp[primary]+b*bp[secondary];},threshold,domain.cards);
         // constrainBonusCards only filters this ordered edge list. If no edge
         // was removed, the exact power matching and its tie order are unchanged.
         let constrainedPower=power,solve=domain.solve;
@@ -484,21 +501,33 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
        const {constrained,constrainedPower}=bonusDomain;
        if(!constrainedPower){excluded=true;break;}
        if(relaxation){
-        const fixed=new Set(state.required),available=constrained;
+        const available=constrained,forced=constrainedPower.edges.filter(e=>state.required.includes(e.key));
+        const bonusFor=e=>a*e.bonus[primary]+b*e.bonus[secondary];
         // A bonus domain fixes edges, leader, mandatory vertices and bonuses.
         // Reuse topology across chart envelopes, with a small per-leader cap.
         let matchingCache=matchingDomains.get(bonusDomain);
         if(matchingCache)matchingDomains.delete(bonusDomain);
-        else {matchingCache={solve:bonusDomain.solve};if(matchingDomains.size>=4)matchingDomains.delete(matchingDomains.keys().next().value);}
+        else {
+         matchingCache={solve:bonusDomain.solve};
+         if(matchingDomains.size>=4){
+          const key=matchingDomains.keys().next().value;
+          matchingCache.buffer=matchingDomains.get(key).data?.buffer;
+          matchingDomains.delete(key);
+         }
+        }
+        matchingCache.lastWitnessOnly=proofOnly;
         matchingDomains.set(bonusDomain,matchingCache);
         const before=relaxation.stats.matchingCalls;
-        const upper=relaxation(available,constrainedPower.edges.filter(e=>fixed.has(e.key)),leader,constrainedPower,0,e=>{const bp=pairBonus(e);return a*bp[primary]+b*bp[secondary];},threshold,state,1,matchingCache);
+        const upper=relaxation(available,forced,leader,constrainedPower,0,bonusFor,threshold,state,1,matchingCache);
         stats.jointBoundMatchingCalls+=relaxation.stats.matchingCalls-before;
         if(!proofOnly){
          const witnesses=relaxation.witnesses.filter(w=>w.bonus>=threshold).sort((x,y)=>y.weight-x.weight);
          if(witnesses[0])await scoreWitness(group,charts,leader,witnesses[0],required,rank);
         }
-        if(upper<1){excluded=true;break;}
+        if(upper<1){
+         excluded=true;gradeExcluded=proofOnly&&available===edges&&relaxation.unconstrainedUpper<1;
+         break;
+        }
         if(guideSplit)splitEdges=relaxation.witnesses.at(-1)?.edges;
         if(input.basis==='minimumScore'&&(state.memberRequired.length===5||state.supportRequired.length===5
           ||proofOnly&&(state.memberRequired.length===4||state.supportRequired.length===4))){
@@ -515,15 +544,19 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
           current=createBonusConstrainedScoreEnvelopeBound({baseCoefficient:Math.max(previous.baseCoefficient,target.baseCoefficient),
            gainFor,cacheGains:false,integerScore:false,cutoff:1});
           const before=current.stats.matchingCalls;
-          const tightened=current(available,constrainedPower.edges.filter(e=>fixed.has(e.key)),leader,constrainedPower,0,e=>{const bp=pairBonus(e);return a*bp[primary]+b*bp[secondary];},threshold,state,1,matchingCache);
+          const tightened=current(available,forced,leader,constrainedPower,0,bonusFor,threshold,state,1,matchingCache);
           stats.jointBoundMatchingCalls+=current.stats.matchingCalls-before;
-          if(tightened<1){excluded=true;break;}
+          if(tightened<1){
+           excluded=true;gradeExcluded=proofOnly&&available===edges&&current.unconstrainedUpper<1;
+           break;
+          }
          }
          if(excluded)break;
         }
        }
        if(signal?.aborted)return finish(false,'cancelled');
       }
+      if(gradeExcluded)break;
       if(!excluded){if(compare(firstFor(state.charts),first)<0){retry=true;break;}unresolved=true;break;}
      }
      if(unresolved)break;if(retry)rank++;
@@ -587,20 +620,20 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
    }
    stats.leaders++;await yieldControl();
   }
-  covered.push(...group.entries.map(e=>e.candidate.id));stats.groupsCompleted++;group.models=null;group.merged.clear();for(const entry of group.entries)releaseEntry(entry);
+  covered.push(...group.entries.map(e=>e.candidate.id));stats.groupsCompleted++;group.models=null;group.merged.clear();
+  // No later group can change an individual chart's incumbent. Refine it
+  // while the proof's calculator and score envelope are still available.
+  for(const entry of group.entries){
+   if(signal?.aborted)return finish(false,'cancelled');
+   if(individualProofs)[entry.refined]=await refine(entry,perChart.get(entry.candidate.id));
+   releaseEntry(entry);
+  }
  }
  const refined=[];
  for(const row of rows){
   if(signal?.aborted)return finish(false,'cancelled');
   const entry=byId.get(row.song.id);
-  const scoreUpperFor=team=>{
-   const envelope=boundFor(entry).normalizedPowerEnvelope(1,team.slots.map(s=>s.memberCardId),team.slots.map(s=>({key:s.memberCardId+'|'+s.supportCardId,member:s.memberCardId,support:s.supportCardId})));
-   if(!envelope)return Infinity;
-   return formation.calculate(team).total.total*(envelope.baseCoefficient+team.slots.reduce((sum,s)=>
-    sum+envelope.gainFor({key:s.memberCardId+'|'+s.supportCardId,member:s.memberCardId}),0));
-  };
-  refined.push(...await refineEventYieldTeams({rules,chart:entry.chart,input:entry.resolved,results:[row],transformScore:entry.transform,goal,
-    scoreCache:await cacheFor(entry),counters:stats,scoreUpperFor,cardBonus,signal,yieldControl,onProgress}));
+  refined.push(individualProofs?entry.refined:(await refine(entry,row))[0]);
   releaseEntry(entry);
  }
  rows=refined.sort((a,b)=>compareEventPlans(a,b,goal));

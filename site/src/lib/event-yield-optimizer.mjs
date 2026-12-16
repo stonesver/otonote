@@ -479,17 +479,39 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
  * distinct supports. Pair/forbidden-edge restrictions are relaxed, so this
  * set may contain extra sums but never loses a legal sum. A state-size cap
  * disables this tightening rather than narrowing the candidate library. */
-export function attainableBonusSums(edges,state,kind,cardBonus){
- const members=new Map(),supports=new Map();
- for(const e of edges){
+// In a rectangular proof domain the two sides change independently.
+// Cache only the additive relaxation; matching still sees every legal edge.
+export function attainableBonusSums(edges,state,kind,cardBonus,cache){
+ const side=(name,groups)=>{
+  const key=cache&&kind+':'+name+':'+cache[name];
+  if(cache?.values.has(key))return cache.values.get(key);
+  const result=bonusSums(groups());
+  if(cache&&result&&result.size<=256){
+   if(cache.values.size>=128)cache.values.delete(cache.values.keys().next().value);
+   cache.values.set(key,result);
+  }
+  return result;
+ };
+ const a=side('member',()=>{
+  const members=new Map();
+  for(const e of edges){
    if(!members.has(e.character))members.set(e.character,new Map());
    const variants=members.get(e.character);
    if(!variants.has(e.member))variants.set(e.member,cardBonus('member',e.member)[kind]);
-   if(!supports.has(e.support))supports.set(e.support,cardBonus('support',e.support)[kind]);
- }
- const groups=[...members.values()].map(rows=>({required:[...rows.keys()].some(id=>state.memberRequired.includes(id)),values:[...new Set(rows.values())]}));
- const supportGroups=[...supports].map(([id,value])=>({required:state.supportRequired.includes(id),values:[value]}));
- const sums=rows=>{
+  }
+  return [...members.values()].map(rows=>({required:[...rows.keys()].some(id=>state.memberRequired.includes(id)),values:[...new Set(rows.values())]}));
+ });
+ const b=side('support',()=>{
+  const supports=new Set(edges.map(e=>e.support));
+  return [...supports].map(id=>({required:state.supportRequired.includes(id),values:[cardBonus('support',id)[kind]]}));
+ });
+ if(!a||!b)return null;
+ const combined=new Set();
+ for(const x of a)for(const y of b){combined.add(x+y);if(combined.size>20000)return null;}
+ return [...combined].sort((x,y)=>x-y);
+}
+
+function bonusSums(rows){
    const dp=Array.from({length:6},()=>new Set());dp[0].add(0);
    let required=0;
    for(const group of rows.filter(row=>row.required)){
@@ -513,11 +535,6 @@ export function attainableBonusSums(edges,state,kind,cardBonus){
      }
    }
    return dp[5];
- };
- const a=sums(groups),b=sums(supportGroups);if(!a||!b)return null;
- const combined=new Set();
- for(const x of a)for(const y of b){combined.add(x+y);if(combined.size>20000)return null;}
- return [...combined].sort((x,y)=>x-y);
 }
 
 /** Remove an edge from a conditional B>=T bound only when a team containing

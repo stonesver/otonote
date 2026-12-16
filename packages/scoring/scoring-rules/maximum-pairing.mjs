@@ -70,31 +70,46 @@ function pairingTopology(candidates,indices,count,compact,needM,needS,requiredCh
   let offset=0;
   for(let u=0;u<graph.length;u++){offsets[u]=offset;adjacency.set(graph[u],offset);offset+=graph[u].length;}
   offsets[graph.length]=offset;
-  return {count,compact,offsets,adjacency,destinations,initial:initialCapacity,indices:indices instanceof Int32Array?indices:Int32Array.from(indices),candidateArcs:Int32Array.from(arcs),rewardArcs:Int32Array.from(rewardArcs)};
+  return {count,compact,offsets,adjacency,destinations,initial:initialCapacity,indices:Int32Array.from(indices),candidateArcs:Int32Array.from(arcs),rewardArcs:Int32Array.from(rewardArcs)};
 }
 
 // A complete row-major member x support grid always creates the same
 // adjacency for a given character order and width. Only the mandatory
 // source/sink arcs change. Cache integer topology, never cards or costs.
 export function createGridPairingFactory(){
-  const layouts=new Map();
+  const layouts=new Map(),graphs=new Map();
   return (edges,members,supports)=>{
     let width=0;
     while(width<edges.length&&edges[width].member===edges[0].member)width++;
     if(width<5)return ()=>null;
-    const rowIds=new Map(),layout=[],rewards=[];
+    const rowIds=new Map(),layout=[],rewards=[],rows=[];
     for(let i=0;i<edges.length;i+=width){
       const edge=edges[i];
-      if(!rowIds.has(edge.character))rowIds.set(edge.character,rowIds.size);
+      if(!rowIds.has(edge.character)){rowIds.set(edge.character,rowIds.size);rows.push(i);}
       layout.push(rowIds.get(edge.character));
     }
     if(rowIds.size<5)return ()=>null;
     const key=width+':'+layout.join(',');
     let base=layouts.get(key);
     if(!base){
-      const empty=new Set(),indices=new Int32Array(edges.length);
+      // Only the first member of each character creates arcs. Additional
+      // variants map to that same row without rebuilding adjacency.
+      const shape=width+':'+rows.length;
+      let graph=graphs.get(shape);
+      if(!graph){
+        const empty=new Set(),first=[];
+        for(const offset of rows)for(let i=0;i<width;i++)first.push(edges[offset+i]);
+        graph=pairingTopology(first,[],5,true,empty,empty,empty);
+        if(graphs.size>=32)graphs.delete(graphs.keys().next().value);
+        graphs.set(shape,graph);
+      }
+      const indices=new Int32Array(edges.length),candidateArcs=new Int32Array(edges.length);
       for(let i=0;i<indices.length;i++)indices[i]=i;
-      base=pairingTopology(edges,indices,5,true,empty,empty,empty);
+      for(let i=0;i<layout.length;i++){
+        const start=layout[i]*width;
+        candidateArcs.set(graph.candidateArcs.subarray(start,start+width),i*width);
+      }
+      base={...graph,indices,candidateArcs};
       if(layouts.size>=64)layouts.delete(layouts.keys().next().value);
       layouts.set(key,base);
     }

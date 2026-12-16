@@ -1,7 +1,7 @@
-export function compareEventRewards(a,b,goal='badges'){
+export function compareEventRewards(a,b,goal='badges',includeDuration=true){
  if(goal==='grade'&&a.reward.scoreRank!==b.reward.scoreRank)return b.reward.scoreRank-a.reward.scoreRank;
  const metric=goal==='eventPoints'?'eventPoints':'badges',other=metric==='badges'?'eventPoints':'badges';
- return b.total[metric]-a.total[metric]||b.total[other]-a.total[other]||(a.song?.seconds??Infinity)-(b.song?.seconds??Infinity)||0;
+ return b.total[metric]-a.total[metric]||b.total[other]-a.total[other]||(includeDuration?(a.song?.seconds??Infinity)-(b.song?.seconds??Infinity):0)||0;
 }
 
 export function compareEventPlans(a,b,goal='badges'){

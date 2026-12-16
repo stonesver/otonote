@@ -9,7 +9,7 @@ const signature=draft=>draft.slots.map(s=>`${s.memberCardId}|${s.supportCardId}`
  * and the twelve leading neighbours are replayed over all 120 orders. This
  * preserves reward certificates; it does not prove globally optimal scores. */
 export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],results,transformScore,goal,
- scoreCache=new Map(),counters={},scoreUpperFor,cardBonus,signal,yieldControl=async()=>{},onProgress=()=>{}}){
+ scoreCache=new Map(),screenEvaluator,counters={},scoreUpperFor,cardBonus,signal,yieldControl=async()=>{},onProgress=()=>{}}){
  const compare=(a,b)=>compareEventPlans(a,b,goal),rows=[...results].sort(compare);
  if(!rows.length)return rows;
  const characters=new Map(rules.tables.MemberCard.map(r=>[`member-card-${r._id}`,r._characterID])),characterFor=id=>characters.get(id);
@@ -39,6 +39,7 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
   return rewardCeilings.get(key).find(b=>b.threshold<=upper)?.row;
  };
  const evaluators=new Map();
+ if(screenEvaluator)evaluators.set('screen',screenEvaluator);
  const score=(draft,precision)=>{
   const key=precision+':'+signature(draft);
   if(scoreCache.has(key)){counters.scoreCacheHits=(counters.scoreCacheHits??0)+1;return scoreCache.get(key);}

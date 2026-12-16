@@ -93,7 +93,8 @@ test('interleaved solver sizes preserve ties and mandatory rewards after memory 
 test('complete grids reuse compact topology without carrying over mandatory cards, ties or costs',()=>{
  const factory=createGridPairingFactory();
  for(const width of [6,5,7,6])for(let seed=0;seed<12;seed++){
-  const members=[0,1,2,0,3,4,5,2].map((character,i)=>({character:seed*10+character,member:'m'+seed+'-'+i}));
+  const layout=seed%3?[0,1,2,0,3,4,5,2]:[0,1,0,2,3,4,5,0];
+  const members=layout.map((character,i)=>({character:seed*10+character,member:'m'+seed+'-'+i}));
   const supports=Array.from({length:width},(_,i)=>'s'+seed+'-'+i);
   const edges=members.flatMap(({character,member},i)=>supports.map((support,j)=>({
    key:member+'|'+support,member,support,character,weight:(i*17+j*11+seed*i*j)%23-12

@@ -35,11 +35,16 @@ export function ordinaryReplayApplicationLimit(timeline, profiles, frameRate = 6
 
 /** Bound the ideal ordinary replay, including native float32 rewind residue.
  * This is not a bound for dynamic player inputs or Gekisou task rewards. */
-export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input, metric, frameRate = 60, localRewinds = true, assignmentBound = true, jointPowerBound = false, bonusConstraintBound = false, inputWindows = null }) {
+export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input, metric, frameRate = 60, localRewinds = true, assignmentBound = true, jointPowerBound = false, bonusConstraintBound = false, inputWindows = null, profileIds }) {
   // Audit adapters before either the envelope or homogeneous-team shortcut.
   song.upperBound(0, 1, { eventContext: input.draft.modifiers?.event });
   const clock = createFrameClock({ frameRate }), profiles = new Map(), canonical = new Map(), cache = new Map();
+  // An event job interns identical live effects once. Expand their commands
+  // once per chart (cumulative caps depend on the chart's note count).
+  const compiled=new Map();
   for (const [key, skill] of pairSkills) {
+    const id=profileIds?.get(key);
+    if(id!==undefined&&compiled.has(id)){profiles.set(key,compiled.get(id));continue;}
     const effects = skill.liveEffects.filter(e => e.active).map(e => ({ type: e.type,
       value: Math.fround(Math.floor(Math.fround(Math.fround(e.rate) * 100000)) / 100000),
       durationRawMs: e.durationRawMs ?? e.durationMs, dynamic: Boolean(e.cumulative),
@@ -50,6 +55,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
       commands:2*effects.reduce((n,e)=>n+(e.dynamic?e.updates+1:1),0),
       magnitude:2*effects.reduce((n,e)=>n+Math.abs(e.value)*(e.dynamic?e.updates+1:1),0)});
     profiles.set(key,canonical.get(signature));
+    if(id!==undefined)compiled.set(id,canonical.get(signature));
   }
   const edgeProfiles=new WeakMap();
   const profileFor=edge=>{

@@ -74,6 +74,9 @@ python3 tools/preview_independent_site.py \
   --port 4392
 ```
 
+内容快照缺少独立发布的圆形乐队徽记时，可追加 `--band-icons /PRIVATE_SITE_PUBLIC/images/filter-bands`。
+预览服务按 `arena-band-icons.json` 校验五张 PNG 的摘要，只在清单指定的版本路径提供这五张图。
+
 该入口不写内容快照，修改源码后需构建新的预览目录并重启预览服务。`npm run dev` 属于依赖本地资源配置和生成数据的旧 Astro 开发入口，不是干净检出的默认验收方式。
 
 QQ 渲染器可按需从私有资源目录将字体材料化到 `backend/qqbot/fonts/`；本地 TTF 文件已忽略，不随源码或 CI 上传。必要恢复材料与当前运行资料分开管理，注明恢复对象和清理条件；不要改写已封存回执。普通改动历史由 Git 保存。

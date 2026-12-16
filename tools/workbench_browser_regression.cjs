@@ -237,7 +237,11 @@ async function checkTeamCenter(browser,base) {
   await page.getByRole('button',{name:'返回收益配队'}).click();
   assert.equal(await page.locator('[data-yield-songs]').inputValue(),'selected');
   await page.locator('[data-yield-run]').click();
-  await page.locator('.event-action-dock.tc-finished').waitFor();
+  const yieldDock=page.locator('.event-action-dock.tc-finished');
+  await yieldDock.locator('[data-calculation-progress=yield][data-state=complete]').waitFor();
+  const [modifyBox,saveBox]=await Promise.all(['修改条件','保存队伍'].map(name=>yieldDock.getByRole('button',{name}).boundingBox()));
+  assert.ok(modifyBox && saveBox && modifyBox.y===saveBox.y && modifyBox.height===saveBox.height &&
+    Math.abs(modifyBox.width-saveBox.width)<1 && modifyBox.x+modifyBox.width<=saveBox.x,'completed yield actions are aligned and equally sized');
   const yieldNav=page.locator('.tc-result-nav:visible');
   assert.equal(await yieldNav.count(),1);
   await yieldNav.getByRole('button',{name:'详细分析'}).click();

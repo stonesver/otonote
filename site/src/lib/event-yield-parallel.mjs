@@ -64,8 +64,8 @@ export function createEventYieldParallel({rules,eventId,input,onMessage,createWo
     const sum=key=>indices.reduce((total,i)=>total+(progress.get(i)?.[key]??(key==='groups'?tasks[i].groupCount:0)??0),0);
     return {goal,...latest,...Object.fromEntries(['groups','groupsCompleted','visited','expanded'].map(key=>[key,sum(key)]))};
    };
-   const report=(index,p)=>{
-    const goal=tasks[index].goal;progress.set(index,{...progress.get(index),...p});latestByGoal.set(goal,p);if(p.bestCandidate)onCandidate(goal,p.bestCandidate);
+   const report=(index,{bestCandidate,...p})=>{
+    const goal=tasks[index].goal;progress.set(index,{...progress.get(index),...p});latestByGoal.set(goal,p);if(bestCandidate)onCandidate(goal,bestCandidate);
     onMessage({type:'progress',done,total,goal,stage:p.stage??p.phase,detail:p,parallelism:Math.min(limit,tasks.length),parallelGoals:goals.map(combinedProgress)});
    };
    const proofs=await phase(tasks,

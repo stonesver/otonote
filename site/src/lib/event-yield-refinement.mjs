@@ -44,7 +44,7 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
   const key=precision+':'+signature(draft);
   if(scoreCache.has(key)){counters.scoreCacheHits=(counters.scoreCacheHits??0)+1;return scoreCache.get(key);}
   if(!evaluators.has(precision))evaluators.set(precision,createCandidateEvaluator({rules,chart,objective:'expected_song_score',
-   eventAdapters,performanceScenario:input.draft.modifiers?.performanceScenario,scorePrecision:precision}));
+   eventAdapters,sparseFactors:true,performanceScenario:input.draft.modifiers?.performanceScenario,scorePrecision:precision}));
   const raw=evaluators.get(precision).score(draft);scoreCache.set(key,raw);
   for(const field of ['scoreCalculations',precision==='full'?'fullScoreCalculations':'screenScoreCalculations'])counters[field]=(counters[field]??0)+1;
   return raw;

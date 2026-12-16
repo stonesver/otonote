@@ -102,6 +102,7 @@ export function createFormalSongCalculator(rules, chart, { eventAdapters = [], s
   // never on formation power. Reuse that history across candidate teams inside
   // this calculator, retaining native replay for every previously unseen stream.
   const factorHistories = new Map();
+  const historyLimit = sparseFactors ? 64 : 512;
   let factorHistoryBytes = 0;
   function calculate(draft, { includeTrace = false } = {}) {
     if (draft.slots?.length !== 5 || draft.slots.some((s) => !s.memberCardId || !s.supportCardId)) throw new Error("请选择五张成员卡和五张留影");
@@ -165,7 +166,7 @@ export function createFormalSongCalculator(rules, chart, { eventAdapters = [], s
           return { scoreUpFactor: factor, score: valueAt(event, factor) };
         } });
       if (factors) {
-        while (factorHistories.size && (factorHistories.size >= 512 || factorHistoryBytes + factors.byteLength > 4 * 1024 * 1024)) {
+        while (factorHistories.size && (factorHistories.size >= historyLimit || factorHistoryBytes + factors.byteLength > 4 * 1024 * 1024)) {
           const key = factorHistories.keys().next().value;
           factorHistoryBytes -= factorHistories.get(key).byteLength; factorHistories.delete(key);
         }

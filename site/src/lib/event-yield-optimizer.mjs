@@ -5,7 +5,7 @@ import {optimizePractical,PRACTICAL_SEARCH_WARNINGS} from './practical-optimizer
 import {createEventEfficiency} from './scoring-rules/event-efficiency.mjs';
 import {searchEventFormations} from './event-formation-search.mjs';
 import {resolveSearchInput} from './scoring-rules/formation-input.mjs';
-import {maximumPairing,partitionPairing} from './scoring-rules/maximum-pairing.mjs';
+import {maximumPairing,partitionPairing,createGridPairingFactory} from './scoring-rules/maximum-pairing.mjs';
 import {compilePairingModels,draftFromPairing} from './inventory-optimizer.mjs';
 import {createCandidateEvaluator} from './formation-candidate-evaluator.mjs';
 import {skillMechanismIssue} from '../../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
@@ -177,6 +177,7 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
      catch (error) { witnessReport.unsupported=skillMechanismIssue(error); models=[]; }
      // A failed witness proves nothing. The practical fallback reports the
      // precise unsupported leaders and retains fully supported teams.
+     const grid=input.constraints.lockedPairs.length?null:createGridPairingFactory({compact:false});
      let best;
      // Bonus is integer. Ten times the largest absolute edge power exceeds
      // every possible five-edge power difference; the matching therefore
@@ -187,7 +188,8 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
        const largest=Math.max(...model.edges.map(e=>Math.abs(weight(e))));
        // maximumPairing's own mandatory-vertex reward must also stay exact.
        if(!Number.isSafeInteger((10*largest+1)*11))continue;
-       const matching=maximumPairing({edges:model.edges,required:input.constraints.lockedPairs.map(p=>`${p.memberCardId}|${p.supportCardId}`),
+       const matching=grid?grid(model.edges,[...new Set([model.leader,...input.constraints.requiredMemberIds])],input.constraints.requiredSupportIds)(weight)
+         :maximumPairing({edges:model.edges,required:input.constraints.lockedPairs.map(p=>`${p.memberCardId}|${p.supportCardId}`),
          requiredMembers:[model.leader,...input.constraints.requiredMemberIds],requiredSupports:input.constraints.requiredSupportIds,weight});
        if(matching&&(!best||matching.weight>best.matching.weight))best={model,matching};
        onProgress?.({phase:'event-witness',stage:'尝试全局收益上界见证',completed:(models??[]).indexOf(model)+1,total:models.length});
@@ -202,7 +204,7 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
      const key='full:'+id;let raw=scoreCache?.get(key);
      try{
        if(raw)witnessReport.scoreCacheHits++;
-       else {witnessReport.fullScoreCalculations++;raw=createCandidateEvaluator({rules,chart,objective:'expected_song_score',eventAdapters}).score(team);scoreCache?.set(key,raw);}
+       else {witnessReport.fullScoreCalculations++;raw=createCandidateEvaluator({rules,chart,objective:'expected_song_score',eventAdapters,sparseFactors:true}).score(team);scoreCache?.set(key,raw);}
        const row={...transformScore(raw,team),draft:team,id,origins:['global-ceiling-witness'],delta:null,comparison:null};
        const ceiling=upperCandidate({scoreUpper:Number.MAX_VALUE,tieScoreUpper:Number.MAX_VALUE,...bonusCeiling});
        witnessReport.success=compare(ceiling,row)>=0;
@@ -227,7 +229,7 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
    certifiedSearch:{searchStatus:signal?.aborted?'cancelled':'witness_only',bestProven:false,topNComplete:false,fullScoreCalculations:0,
      boundScoreCalculations:0,expanded:0,globalUpperCandidate,objective:'reward_tuple',scoreTieOptimality:'not_proven'}};
  result??=await optimizePractical({rules,draft:next,chart,scope,inventory,constraints,objective:'expected_song_score',performanceScenario:next.modifiers.performanceScenario,
-   eventAdapters,extraProfiles,transformScore,candidateCache,scoreCache,modelCache,pairCache:candidateCache,
+   eventAdapters,extraProfiles,eventYield:true,transformScore,candidateCache,scoreCache,modelCache,pairCache:candidateCache,
    pairCacheKey:candidateCache?'power:'+eventCandidateKey(rules,next,inventory,scope,eventAdapters,false,constraints):null,
    candidateCacheKey:candidateCache?eventCandidateKey(rules,next,inventory,scope,eventAdapters,true,constraints)+':reward-event='+eventId:null,
    compareCandidates:(a,b)=>compareEventPlans(a,b,goal),finalistLimit:12,retainedOrigins:['bonus-items','bonus-points','bonus-both','mixed-items','mixed-points'],onProgress,yieldControl,signal});
@@ -294,7 +296,7 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
  const pairSkills=new Map(),resolver=createFormalSkillResolver(rules);
  for(const memberCardId of input.inventory.memberCardIds)for(const supportCardId of input.inventory.supportCardIds)
    pairSkills.set(`${memberCardId}|${supportCardId}`,resolver({slots:[{memberCardId,supportCardId}],modifiers:input.draft.modifiers})[0]);
- const song=createFormalSongCalculator(rules,chart,{eventAdapters});
+ const song=createFormalSongCalculator(rules,chart,{eventAdapters,sparseFactors:true});
  const bound=createOrdinaryScoreBound({song,pairSkills,legacyFactor:Infinity,input,metric:basis,bonusConstraintBound:true});
  const conditionalBounds=new Map();let conditionalMatchingCalls=0;
  const conditionalFor=(state,power)=>{
@@ -349,6 +351,7 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
  };
  const done=()=>{report.matchingCalls=bound.bonusConstraintStats.matchingCalls+conditionalMatchingCalls;report.boundScoreCalculations=bound.stats.fullScoreCalculations;return report;};
  const characterFor=new Map(rules.tables.MemberCard.map(r=>[`member-card-${r._id}`,r._characterID]));
+ const grid=createGridPairingFactory({compact:false});
  const incumbentLeader=result.results[0].draft.slots[2].memberCardId;
  // A strong incumbent can close later roots without enumerating pairings.
  // Keep every leader; visit the already useful one before weaker roots.
@@ -365,7 +368,8 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
      &&(!requiredCharacters.has(e.character)||requiredCharacters.get(e.character)===e.member)
      &&(state.memberRequired.length<5||state.memberRequired.includes(e.member))
      &&(state.supportRequired.length<5||state.supportRequired.includes(e.support)))};
-   const power=maximumPairing({edges:nodeModel.edges,required:state.required,forbidden:state.forbidden,
+   const power=!state.required.length&&!state.forbidden.length?grid(nodeModel.edges,state.memberRequired,state.supportRequired)()
+     :maximumPairing({edges:nodeModel.edges,required:state.required,forbidden:state.forbidden,
      requiredMembers:state.memberRequired,requiredSupports:state.supportRequired});if(!power)continue;
    const attainable=Object.fromEntries([primary,secondary].map(kind=>[kind,attainableBonusSums(nodeModel.edges,state,kind,cardBonus)]));
    // Minimum score is bounded by any fixed-order conditional average. Reuse

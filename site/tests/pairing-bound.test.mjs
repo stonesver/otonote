@@ -109,3 +109,22 @@ test('complete grids reuse compact topology without carrying over mandatory card
   }
  }
 });
+
+test('event seed grids retain full member arcs, required variants and exact tie order',()=>{
+ const grid=createGridPairingFactory({compact:false});
+ for(const layout of [[0,1,2,0,3,4,5,2],[0,1,0,2,3,4,5,0]]){
+  for(const width of [5,8,5])for(const requiredMembers of [[0],[3],[0,3],[2,4]]){
+   const edges=layout.flatMap((character,member)=>Array.from({length:width},(_,support)=>({
+    member,support,character,key:member+'|'+support,weight:(member*7+support*3)%13-6
+   })));
+   const requiredSupports=[width-1];
+   const solve=grid(edges,requiredMembers,requiredSupports);
+   const reference=createMaximumPairing({edges,requiredMembers,requiredSupports});
+   for(const weight of [undefined,()=>0,e=>-e.weight,Float64Array.from(edges,e=>e.weight)]){
+    assert.deepEqual(solve(weight),reference(weight));
+   }
+   // A nested power probe must not overwrite the caller's partial weights.
+   assert.deepEqual(solve(e=>{if(e===edges.at(-1))solve();return -e.weight;}),reference(e=>-e.weight));
+  }
+ }
+});

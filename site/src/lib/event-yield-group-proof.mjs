@@ -97,6 +97,9 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  // Filtering whole rows or columns preserves the grid. Locked or excluded
  // pairs need the general solver because individual edges can be missing.
  const gridPairing=createGridPairingFactory();
+ // Only the four LRU numeric workspaces survive a leader change.
+ // Do not retain solvers, their edges or any previous bonus bounds.
+ const buffers=[];
  const pairingFor=(edges,state)=>state.required.length||state.forbidden.length
   ?createMaximumPairing({edges,required:state.required,requiredMembers:state.memberRequired,requiredSupports:state.supportRequired,compact:true})
   :gridPairing(edges,state.memberRequired,state.supportRequired);
@@ -136,8 +139,8 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   group.entries.push(entry);entries.push(entry);onProgress({phase:'event-group-preparation',stage:'准备跨谱面评分上界',completed:entries.length,total:candidates.length});await yieldControl();
  }
  stats.groups=groups.size;
- // Native replay histories are disposable but can retain 4 MiB per
- // calculator. Keep them only for the current transfer chart/search group.
+ // Release replay histories as soon as the last seed for a chart is
+ // verified. The transfer and proof phases rebuild them only as needed.
  const songFor=entry=>entry.song??=createFormalSongCalculator(rules,entry.chart,{sparseFactors:true});
  const boundFor=entry=>entry.bound??=createOrdinaryScoreBound({song:songFor(entry),pairSkills:entry.group.pairSkills,profileIds:pairProfileIds,legacyFactor:Infinity,input:entry.resolved,metric:input.basis,bonusConstraintBound:true});
  const releaseEntry=entry=>{entry.evaluator=null;entry.screenEvaluator=null;entry.bound=null;entry.song=null;entry.envelopes.clear();};
@@ -169,6 +172,8 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  // Rebuild seeds with THIS run's growth, score basis, budget and CP planner.
  // Structural validity alone cannot make a stale result a safe incumbent.
  const seeds=rows;rows=[];
+ const pending=new Map();
+ for(const seed of seeds){const entry=seedEntry(seed);pending.set(entry,(pending.get(entry)??0)+1);}
  for(const seed of seeds){
   const entry=seedEntry(seed),edges=seed.draft.slots.map(s=>({member:s.memberCardId,support:s.supportCardId,key:s.memberCardId+'|'+s.supportCardId})).sort((a,b)=>a.key.localeCompare(b.key));
   const team=draftFromPairing(entry.resolved,seed.draft.slots[2].memberCardId,edges);
@@ -176,6 +181,8 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   const id=team.slots.map(s=>s.memberCardId+'|'+s.supportCardId).join(';');let raw=cache.get('full:'+id);
   if(raw)stats.scoreCacheHits++;else{entry.evaluator??=createCandidateEvaluator({rules,chart:entry.chart,objective:'expected_song_score'},{song:songFor(entry)});raw=entry.evaluator.score(team);cache.set('full:'+id,raw);stats.fullScoreCalculations++;}
   retain({...entry.transform(raw,team),draft:team,id,origins:['verified-current-group-seed'],recommendationGoals:[goal]});
+  pending.set(entry,pending.get(entry)-1);
+  if(!pending.get(entry))releaseEntry(entry);
  }
  rows.sort(compare);
  const envelopeFor=(entry,rank,requiredMembers=[],witness,requiredSupports=[])=>{
@@ -191,10 +198,10 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  // Blended envelopes use the same required cards and skill categories as
  // their components. Cache each category once, including during tightening.
  const cachedGain=(indexFor,compute)=>{
-  const values=new Float64Array(skillSignatures.size*6).fill(NaN);
+  const values=new Array(skillSignatures.size*6);
   return edge=>{
    const index=indexFor(edge);
-   if(Number.isNaN(values[index]))values[index]=compute(edge);
+   if(values[index]===undefined)values[index]=compute(edge);
    return values[index];
   };
  };
@@ -325,18 +332,17 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  };
  for(const group of groups.values()){
   const baseInput=group.resolved;
-  group.models=await compilePairingModels(rules,baseInput,{signal,yieldControl,pairCache:candidateCache,pairCacheKey:group.powerCacheKey,onProgress:p=>onProgress({...p,stage:'准备当前谱面组的配对能力'})});
+  group.models=await compilePairingModels(rules,baseInput,{groupedRows:true,signal,yieldControl,pairCache:candidateCache,pairCacheKey:group.powerCacheKey,onProgress:p=>onProgress({...p,stage:'准备当前谱面组的配对能力'})});
   if(!group.models)return finish(false,'cancelled');
   if(!group.models.length)return finish(false,'missing_pair_models');
   // Models share immutable weight variants across leaders. Attach the
   // chart-independent lookup results once per variant for the inner loop.
   const prepared=new WeakMap();
-  for(const model of group.models)model.edges=model.edges.map(edge=>{
-   let row=prepared.get(edge);
-   if(!row)prepared.set(edge,row={key:edge.key,member:edge.member,support:edge.support,character:edge.character,
+  for(const model of group.models)model.rows=model.rows.map(row=>{
+   if(!prepared.has(row))prepared.set(row,row.map(edge=>({key:edge.key,member:edge.member,support:edge.support,character:edge.character,weight:edge.weight,
     memberIndex:cardIndex.get(edge.member),supportIndex:cardIndex.get(edge.support),
-    weight:edge.weight,profile:pairProfileIds.get(edge.key),bonus:pairBonus(edge)});
-   return row;
+    profile:pairProfileIds.get(edge.key),bonus:pairBonus(edge)})));
+   return prepared.get(row);
   });
   const ceiling=eventBonusCeiling(baseInput.inventory,cardBonus);
   const minimumBonus=(rank,kind,target,attainable)=>{
@@ -352,10 +358,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
    const leader=modelRow.leader,c=baseInput.constraints;
    // Chart partitions share exactly the same card/edge domain. Cache only
    // chart-independent work, scoped to this immutable power model and leader.
-   // compilePairingModels emits one complete row per eligible member in
-   // inventory support order. Slice these rows before checking forbidden pairs.
-   const supports=baseInput.inventory.supportCardIds,memberRows=[];
-   for(let i=0;i<modelRow.edges.length;i+=supports.length)memberRows.push(i);
+   const supports=baseInput.inventory.supportCardIds;
    const memberDomains=new Map(),bonusSums=new Map();
    const cardDomains=new Map(),matchingDomains=new Map();
    const initial={leader,required:c.lockedPairs.map(p=>`${p.memberCardId}|${p.supportCardId}`),forbidden:[],
@@ -386,12 +389,10 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      let matrix=memberDomains.get(memberKey);
      if(!matrix){
       const requiredCharacters=new Map(state.memberRequired.map(id=>[characterFor.get(id),id]));
-      const offsets=memberRows.filter(i=>{
-       const {member,character}=modelRow.edges[i];
+      matrix=modelRow.rows.filter(([{member,character}])=>{
        return !state.memberExcluded.includes(member)&&(!requiredCharacters.has(character)||requiredCharacters.get(character)===member)
         &&(state.memberRequired.length<5||state.memberRequired.includes(member));
       });
-      matrix=offsets.map(i=>modelRow.edges.slice(i,i+supports.length));
       // Ordinary leader conditions and cumulative counts read members only.
       // Once the five members are fixed, the excess in the leader upper
       // bound is an additive constant per member across all support choices.
@@ -410,21 +411,25 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      const columns=[];
      for(const [i,id] of supports.entries())if(!state.supportExcluded.includes(id)
        &&(state.supportRequired.length<5||state.supportRequired.includes(id)))columns.push(i);
-     const forbidden=new Set(state.forbidden),edges=[];
-     if(!forbidden.size){
-      for(const row of matrix)for(const i of columns)edges.push(row[i]);
-     }else for(const row of matrix)for(const i of columns)if(!forbidden.has(row[i].key))edges.push(row[i]);
-     // Until Lawler exclusions, the first row and column contain every
-     // card. Only the additive bonus calculations can use this projection.
-     const cards=forbidden.size||!edges.length?edges:[...edges.slice(0,columns.length),...matrix.slice(1).map(row=>row[columns[0]])];
-     const sums=!forbidden.size&&edges.length?{values:bonusSums,member:memberKey,
-      support:JSON.stringify([state.supportRequired,state.supportExcluded])}:null;
+     // Until Lawler exclusions, one row and column cover all cards.
+     // Defer materializing the full grid until the cheap bonus bound passes.
+     let edges,cards,sums;
+     if(state.forbidden.length||!columns.length||!matrix.length){
+      const forbidden=new Set(state.forbidden);
+      edges=[];
+      for(const row of matrix)for(const i of columns)if(!forbidden.has(row[i].key))edges.push(row[i]);
+      cards=edges;
+     }else{
+      cards=columns.map(i=>matrix[0][i]);
+      for(let i=1;i<matrix.length;i++)cards.push(matrix[i][columns[0]]);
+      sums={values:bonusSums,member:memberKey,support:JSON.stringify([state.supportRequired,state.supportExcluded])};
+     }
      const attainable=Object.fromEntries([primary,secondary].map(kind=>[kind,attainableBonusSums(cards,state,kind,cardBonus,sums)]));
-     domain={edges,cards,attainable,constrained:new Map()};
+     domain={matrix,columns,edges,cards,attainable,constrained:new Map()};
      if(cardDomains.size>=16)cardDomains.delete(cardDomains.keys().next().value);
      cardDomains.set(domainKey,domain);
     }
-    const {edges,attainable}=domain;
+    const {attainable}=domain;
     const maxBP=Object.fromEntries([primary,secondary].map(kind=>[kind,attainable[kind]?.at(-1)??ceiling[kind]]));
     const shortest=Math.min(...state.charts.map(e=>e.candidate.seconds??Infinity));
     // Independent bonus maxima and the shortest chart form a lexicographic
@@ -437,6 +442,13 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
     if(!cheapCanWin){stats.prunedPartitions++;continue;}
     // The independent bonus ceiling needs no assignment graph. Build and
     // solve one only if this domain could still improve the reward tuple.
+    if(!domain.edges){
+     const {matrix,columns}=domain;
+     domain.edges=new Array(matrix.length*columns.length);
+     let index=0;
+     for(const row of matrix)for(const column of columns)domain.edges[index++]=row[column];
+    }
+    const {edges}=domain;
     if(!domain.solve){
      stats.powerMatchingCalls++;
      domain.solve=pairingFor(edges,state);
@@ -508,7 +520,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
         let matchingCache=matchingDomains.get(bonusDomain);
         if(matchingCache)matchingDomains.delete(bonusDomain);
         else {
-         matchingCache={solve:bonusDomain.solve};
+         matchingCache={solve:bonusDomain.solve,buffer:buffers.pop()};
          if(matchingDomains.size>=4){
           const key=matchingDomains.keys().next().value;
           matchingCache.buffer=matchingDomains.get(key).data?.buffer;
@@ -618,6 +630,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
     stats.expanded++;
     onProgress({phase:'event-group-proof',stage:individualProofs?'验证逐曲最优收益':'验证跨谱面收益第一名',group:stats.groupsCompleted+1,groups:stats.groups,groupsCompleted:stats.groupsCompleted,leader:leaderIndex+1,leaderTotal:group.models.length,frontier:states.length,leaders:stats.leaders,visited:stats.visited,expanded:stats.expanded,completed:stats.visited,bestCandidate:rows[0]});await yieldControl();
    }
+   for(const cache of matchingDomains.values())buffers.push(cache.data?.buffer);
    stats.leaders++;await yieldControl();
   }
   covered.push(...group.entries.map(e=>e.candidate.id));stats.groupsCompleted++;group.models=null;group.merged.clear();

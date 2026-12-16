@@ -2,7 +2,7 @@ import { resolveSearchInput } from './scoring-rules/formation-input.mjs';
 import { createFormationCalculator } from './scoring-rules/formation-power.mjs';
 import { createFormalSkillResolver } from './scoring-rules/formal-skills.mjs';
 import { pairingProfileBound } from './scoring-rules/pairing-bound.mjs';
-import { createMaximumPairing } from './scoring-rules/maximum-pairing.mjs';
+import { createMaximumPairing,createGridPairingFactory } from './scoring-rules/maximum-pairing.mjs';
 import { compilePairingModels, draftFromPairing, compareScoredFormations } from './inventory-optimizer.mjs';
 import { createEventPipeline } from './scoring-rules/event-rules.mjs';
 import { createCandidateEvaluator } from './formation-candidate-evaluator.mjs';
@@ -110,7 +110,7 @@ function refinementNeighbours(seeds, input, legal, excluded, limit, weights) {
 /** @param {import("./calculation/optimizer-types.ts").OptimizerOptions} options
  * @returns {Promise<import("./calculation/optimizer-types.ts").OptimizerReport>} */
 export async function optimizePractical({ rules, draft, scope = 'selected', inventory, constraints = {}, theoreticalGrowth, chart,
-  mode = 'ordinary', objective = 'expected_song_score', gekisouScenario = {}, performanceScenario, maxWindowCards = 1, resultLimit = 3, eventAdapters = [], extraProfiles = [], transformScore = value => value, compareCandidates = (a,b) => b.value-a.value || (b.apTimingPlan?.apMarginMs??0)-(a.apTimingPlan?.apMarginMs??0) || (a.apTimingPlan?.adjustments.length??0)-(b.apTimingPlan?.adjustments.length??0),
+  mode = 'ordinary', objective = 'expected_song_score', gekisouScenario = {}, performanceScenario, maxWindowCards = 1, resultLimit = 3, eventAdapters = [], extraProfiles = [], eventYield = false, transformScore = value => value, compareCandidates = (a,b) => b.value-a.value || (b.apTimingPlan?.apMarginMs??0)-(a.apTimingPlan?.apMarginMs??0) || (a.apTimingPlan?.adjustments.length??0)-(b.apTimingPlan?.adjustments.length??0),
   finalistLimit = mode === 'gekisou' && objective !== 'formation_power' ? PRACTICAL_PLAN.gekisouFinalists : PRACTICAL_PLAN.finalists,
   retainedOrigins = [], candidateCache, candidateCacheKey, pairCache, pairCacheKey, modelCache, scoreCache, fullEvaluator, signal, onProgress = () => {}, yieldControl = createCalculationScheduler() }) {
   if(!Number.isInteger(finalistLimit)||finalistLimit<2||finalistLimit>24)throw Error('Invalid finalist limit');
@@ -154,7 +154,7 @@ export async function optimizePractical({ rules, draft, scope = 'selected', inve
   if (prepared) {
     Object.assign(report,structuredClone(prepared.report),{candidateCacheHit:true});
   } else {
-    const candidates=await prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,extraProfiles,pairCache,pairCacheKey,modelCache,signal,yieldControl,update,report,objective,performanceScenario});
+    const candidates=await prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,extraProfiles,eventYield,pairCache,pairCacheKey,modelCache,signal,yieldControl,update,report,objective,performanceScenario});
     if(!candidates||signal?.aborted)return result('cancelled');
     prepared={...candidates,report:{directions:report.directions,neighbourChecks:report.neighbourChecks,neighbourGenerated:report.neighbourGenerated,unsupportedPairs:report.unsupportedPairs,unsupportedLeaders:report.unsupportedLeaders}};
     if(candidateCacheKey!=null)candidateCache?.set(candidateCacheKey,structuredClone(prepared));
@@ -169,7 +169,7 @@ export async function optimizePractical({ rules, draft, scope = 'selected', inve
   const rawScore = (draft, precision) => {
     const key=precision+':'+signature(draft);
     if(scoreCache?.has(key)){report.scoreCacheHits++;return scoreCache.get(key);}
-    if(!evaluators.has(precision))evaluators.set(precision,createCandidateEvaluator({rules,chart,mode,objective,eventAdapters,
+    if(!evaluators.has(precision))evaluators.set(precision,createCandidateEvaluator({rules,chart,mode,objective,eventAdapters,sparseFactors:eventYield,
       performanceScenario:precision==='verify'?verificationScenario:performanceScenario,scorePrecision:precision==='verify'?'screen':precision,
       gekisouScenario:practicalScoringScenario(gekisouScenario,precision)}));
     const evaluator=evaluators.get(precision), hits=evaluator.work.cacheHits;
@@ -278,7 +278,7 @@ export async function preparePracticalSongSeeds({rules,draft,inventory,constrain
   return prepared&&{draft:input.draft,rows:prepared.rows,complete:!report.unsupportedPairs.length&&!report.unsupportedLeaders.length};
 }
 
-async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,extraProfiles,pairCache,pairCacheKey,modelCache,signal,yieldControl,update,report,objective,performanceScenario,seedOnly=false}) {
+async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,extraProfiles,eventYield,pairCache,pairCacheKey,modelCache,signal,yieldControl,update,report,objective,performanceScenario,seedOnly=false}) {
   const calculator = createFormationCalculator(rules, { eventAdapters }), members = new Map(rules.tables.MemberCard.map(r => [`member-card-${r._id}`, r]));
   const supports = new Map(rules.tables.SupportCard.map(r => [`support-card-${r._id}`, r]));
   const characterFor = id => members.get(id)._characterID;
@@ -364,7 +364,9 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
   }
   // Exclude before seed generation so an unsupported high-power card cannot
   // occupy every seed and hide otherwise valid alternatives. Keep constraints.
-  models = models.map(model => ({ ...model, edges: model.edges.filter(e => features.has(e.key)) }));
+  const grid=eventYield&&mode==='ordinary'&&!report.unsupportedPairs.length&&!input.constraints.lockedPairs.length
+    ?createGridPairingFactory({compact:false}):null;
+  if(!grid)models = models.map(model => ({ ...model, edges: model.edges.filter(e => features.has(e.key)) }));
   const scale = Math.max(1, ...(models[0]?.edges ?? []).map(e => e.weight));
   const featureMax = field => Math.max(1, ...[...features.values()].map(f => f[field]));
   const liveMax = featureMax('live'), extensionMax = featureMax('extension'), cumulativeMax=featureMax('cumulative');
@@ -415,7 +417,7 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
           (b.weight + scale * 0.4 * profile.feature(features.get(b.key))) - (a.weight + scale * 0.4 * profile.feature(features.get(a.key))));
         for (const edge of ranked) { if (allowedWindows.size >= maxWindowCards) break; allowedWindows.add(edge.support); }
       }
-      const edges = model.edges.filter(e => !isWindow(e.support) || allowedWindows.has(e.support));
+      const edges = grid?model.edges:model.edges.filter(e => !isWindow(e.support) || allowedWindows.has(e.support));
       if (best && pairingProfileBound(edges,model.leader,5,weight) <= best.weight) {
         report.prunedLeaders=(report.prunedLeaders??0)+1; await yieldControl(); continue;
       }
@@ -423,7 +425,9 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
       // leader/window constraint; solve resets all residual capacities.
       if (!pairingSolvers.has(model)) pairingSolvers.set(model, new Map());
       const solvers = pairingSolvers.get(model), key = JSON.stringify([windowId, [...allowedWindows].sort()]);
-      if (!solvers.has(key)) solvers.set(key, createMaximumPairing({ edges,
+      if (!solvers.has(key)) solvers.set(key, grid
+        ? grid(edges,[...new Set([...input.constraints.requiredMemberIds,model.leader])],input.constraints.requiredSupportIds)
+        : createMaximumPairing({ edges,
         required: input.constraints.lockedPairs.map(p => `${p.memberCardId}|${p.supportCardId}`),
         requiredMembers: [...input.constraints.requiredMemberIds, model.leader], requiredSupports: [...input.constraints.requiredSupportIds, ...(windowId ? [windowId] : [])] }));
       const solution = solvers.get(key)(weight);

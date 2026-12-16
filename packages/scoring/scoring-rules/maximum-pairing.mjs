@@ -36,7 +36,7 @@ export function createMaximumPairing({edges,count=5,required=[],forbidden=[],req
   return bindPairing(topology,edges,candidates,forced,needM,needS);
 }
 
-function pairingTopology(candidates,indices,count,compact,needM,needS,requiredCharacters) {
+function pairingTopology(candidates,indices,count,compact,needM,needS,requiredCharacters,memberArcs) {
   const graph=[[],[]],to=[],initial=[],rewardArcs=[],arcs=[],source=0,sink=1;
   const node=()=>{graph.push([]);return graph.length-1;};
   const add=(a,b)=>{const i=to.length;to.push(b,a);initial.push(1,0);graph[a].push(i);graph[b].push(i+1);return i;};
@@ -56,7 +56,7 @@ function pairingTopology(candidates,indices,count,compact,needM,needS,requiredCh
     let s=supportNodes.get(e.support);const newS=s===undefined;
     if(newS){s=node();supportNodes.set(e.support,s);}
     if(newC){const arc=add(source,c);if(compact&&requiredCharacters.has(e.character))rewardArcs.push(arc);}
-    if(newM&&!compact){const arc=add(c,m);if(needM.has(e.member))rewardArcs.push(arc);}
+    if(newM&&!compact){const arc=add(c,m);memberArcs?.push(arc);if(needM.has(e.member))rewardArcs.push(arc);}
     if(newS){const arc=add(s,sink);if(needS.has(e.support))rewardArcs.push(arc);}
     if(compact){
       let arc=bySupport.get(e.support);if(arc===undefined){arc=add(m,s);bySupport.set(e.support,arc);}
@@ -76,7 +76,10 @@ function pairingTopology(candidates,indices,count,compact,needM,needS,requiredCh
 // A complete row-major member x support grid always creates the same
 // adjacency for a given character order and width. Only the mandatory
 // source/sink arcs change. Cache integer topology, never cards or costs.
-export function createGridPairingFactory(){
+export function createGridPairingFactory({compact=true}={}){
+  // The default power solve is synchronous and calls no user code.
+  // A custom weight function may re-enter another solver from this factory.
+  let scratch=new Float64Array(0);
   const layouts=new Map(),graphs=new Map();
   return (edges,members,supports)=>{
     let width=0;
@@ -91,6 +94,14 @@ export function createGridPairingFactory(){
     if(rowIds.size<5)return ()=>null;
     const key=width+':'+layout.join(',');
     let base=layouts.get(key);
+    if(!base&&!compact){
+      const memberArcs=[],empty=new Set(),indices=new Int32Array(edges.length);
+      for(let i=0;i<indices.length;i++)indices[i]=i;
+      const graph=pairingTopology(edges,indices,5,false,empty,empty,empty,memberArcs);
+      base={...graph,memberArcs};
+      if(layouts.size>=16)layouts.delete(layouts.keys().next().value);
+      layouts.set(key,base);
+    }
     if(!base){
       // Only the first member of each character creates arcs. Additional
       // variants map to that same row without rebuilding adjacency.
@@ -114,26 +125,31 @@ export function createGridPairingFactory(){
       layouts.set(key,base);
     }
     // Source adjacency follows first character appearance, sink adjacency
-    // follows support order (reverse arcs). Required members have already
-    // excluded every other variant of the same character from this grid.
+    // follows support order (reverse arcs). Compact proof grids exclude
+    // other variants of mandatory characters. Seed grids keep member arcs.
     for(let i=0;i<edges.length;i+=width){
       const edge=edges[i];
-      if(members.includes(edge.member))rewards.push(base.adjacency[rowIds.get(edge.character)]);
+      if(members.includes(edge.member))rewards.push(compact?base.adjacency[rowIds.get(edge.character)]:base.memberArcs[i/width]);
     }
     for(let i=0;i<width;i++)if(supports.includes(edges[i].support))rewards.push(base.adjacency[base.offsets[1]+i]^1);
     if(rewards.length!==members.length+supports.length)return ()=>null;
-    return bindPairing({...base,rewardArcs:Int32Array.from(rewards)},edges,edges,[],members,supports);
+    if(edges.length>scratch.length)scratch=new Float64Array(edges.length);
+    return bindPairing({...base,rewardArcs:Int32Array.from(rewards)},edges,edges,[],members,supports,scratch.subarray(0,edges.length));
   };
 }
 
-function bindPairing(topology,edges,candidates,forced,needM,needS){
-  const {indices,count}=topology,remaining=count-forced.length,weights=new Float64Array(edges.length);
+function bindPairing(topology,edges,candidates,forced,needM,needS,scratch){
+  const {indices,count}=topology,remaining=count-forced.length;
+  const weights=scratch??new Float64Array(edges.length);
   const forcedIndices=forced.map(e=>edges.indexOf(e));
   // Linear probes supply integer vectors in edge order. Their construction
   // already computes maximumWeight; other callers retain normal validation.
-  return function solve(weight=e=>e.weight,maximumWeight){
+  return function solve(weight,maximumWeight){
     let max=0,values=weights;
-    if(typeof weight==='function'){
+    if(weight===undefined){
+      for(let i=0;i<edges.length;i++){values[i]=edges[i].weight;max=Math.max(max,Math.abs(values[i]));}
+    }else if(typeof weight==='function'){
+      if(scratch)values=new Float64Array(edges.length);
       for(let i=0;i<edges.length;i++){values[i]=weight(edges[i]);max=Math.max(max,Math.abs(values[i]));}
     }else{
       if(weight?.length!==edges.length)throw new Error('Matching weight vector has the wrong size');

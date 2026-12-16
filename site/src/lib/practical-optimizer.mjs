@@ -325,7 +325,7 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
   const legal = d => leaderIds.includes(d.slots[2]?.memberCardId) && legalPracticalDraft(d,input,characterFor,isWindow,maxWindowCards) && d.slots.every(s => features.has(`${s.memberCardId}|${s.supportCardId}`));
   const memberCount = input.inventory.memberCardIds.length;
   let leaderCount = input.constraints.leaderId ? 1 : memberCount;
-  let models = await compilePairingModels(rules, input, { signal, yieldControl, eventAdapters, pairCache, pairCacheKey, modelCache, leaderIds,
+  let models = await compilePairingModels(rules, input, { eventYield, signal, yieldControl, eventAdapters, pairCache, pairCacheKey, modelCache, leaderIds,
     onProgress: p => {
       if (p.phase === 'leader_weights') leaderCount = p.total;
       update(0, p.completed + (p.phase === 'leader_weights' ? memberCount : 0), 2 * memberCount + leaderCount);
@@ -398,8 +398,9 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
       const [memberCardId,supportCardId] = key.split('|');
       return [key, scale * (profile.featureWeight??0.4) * profile.feature(feature,{memberCardId,supportCardId})];
     }));
-    const weights = new WeakMap();
+    const weights = eventYield ? null : new WeakMap();
     const weight = edge => {
+      if(!weights)return Math.round((profile.powerWeight??1)*edge.weight+featureWeights.get(edge.key));
       let value=weights.get(edge);
       if(value===undefined)weights.set(edge,value=Math.round((profile.powerWeight??1)*edge.weight+featureWeights.get(edge.key)));
       return value;

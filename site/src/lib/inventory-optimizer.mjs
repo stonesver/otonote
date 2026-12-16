@@ -43,7 +43,7 @@ function reweightModels(models, weight) {
   }) }));
 }
 
-export async function compilePairingModels(rules, input, { signal, yieldControl, onProgress, eventAdapters = [], pairCache, pairCacheKey, modelCache, leaderIds, groupedRows = false } = {}) {
+export async function compilePairingModels(rules, input, { signal, yieldControl, onProgress, eventAdapters = [], pairCache, pairCacheKey, modelCache, leaderIds, groupedRows = false, eventYield = false } = {}) {
   // A fresh token belongs to one optimizer call. Practical seeds and exact
   // refinement share immutable models without copying another full edge matrix.
   const modelKey = modelCache ? JSON.stringify({ input, leaderIds, groupedRows }) : null, saved = modelCache && jobModels.get(modelCache);
@@ -84,15 +84,17 @@ export async function compilePairingModels(rules, input, { signal, yieldControl,
     }
     return remember(reweightModels(cached.models, edge=>edge.weight+musicBonuses.get(edge.member)));
   }
+  const weights = eventYield ? calculator.eventPairWeights(input.draft) : null;
   const musicBonuses=new Map();
   for (const [i, member] of members.entries()) {
     if (signal?.aborted) return null;
     const pairs = [];
     variants.set(member, new Map([[0, pairs]]));
+    const base = weights && evaluateSlot(member,null,null);
     for (const support of supports) {
-      const slot=evaluateSlot(member,support,null);
+      const slot=base || evaluateSlot(member,support,null);
       musicBonuses.set(member,slot.breakdown.musicType.total+slot.breakdown.musicTag.total);
-      pairs.push({key:keyOf(member,support),member,support,character:memberRows.get(member)._characterID,weight:slot.total.total});
+      pairs.push({key:keyOf(member,support),member,support,character:memberRows.get(member)._characterID,weight:weights ? weights.pair(member,slot,support) : slot.total.total});
     }
     onProgress?.({ phase: "pair_weights", completed: i + 1, total: members.length });
     await yieldControl?.();
@@ -107,7 +109,7 @@ export async function compilePairingModels(rules, input, { signal, yieldControl,
     const rows = [];
     for (const member of members) {
       if (member !== leader && memberRows.get(member)._characterID === memberRows.get(leader)._characterID) continue;
-      const bonus = evaluateSlot(member, null, leader).breakdown.leader.total;
+      const bonus = weights ? weights.leaderBonus(member, leader) : evaluateSlot(member, null, leader).breakdown.leader.total;
       const byBonus = variants.get(member);
       if (!byBonus.has(bonus)) byBonus.set(bonus, byBonus.get(0).map(edge => ({ ...edge, weight: edge.weight + bonus })));
       rows.push(byBonus.get(bonus));
@@ -122,7 +124,7 @@ export async function compilePairingModels(rules, input, { signal, yieldControl,
   return remember(models);
 }
 
-export function draftFromPairing(input, leader, edges) {
+export function draftFromPairing(input, leader, edges, shareModifiers = false) {
   const slots = emptySlots();
   const others = edges.filter((e) => e.member !== leader);
   const captain = edges.find((e) => e.member === leader);
@@ -131,7 +133,7 @@ export function draftFromPairing(input, leader, edges) {
   for (const i of [0, 1, 3, 4]) {
     const e = others.shift(); slots[i] = { memberCardId: e.member, supportCardId: e.support };
   }
-  return { ...structuredClone(input.draft), slots };
+  return { ...(shareModifiers ? input.draft : structuredClone(input.draft)), slots };
 }
 
 /** Search full candidate inventory. A budgeted result is explicitly incomplete.

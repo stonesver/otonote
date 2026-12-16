@@ -161,3 +161,17 @@ test('bounded factor replay matches all order scores for ordinary and follow-up 
   }
  }
 });
+
+test('factored event power retains every member, support and leader weight including challenge modifiers',async()=>{
+ const {rules,draft,inventory}=fixture();
+ const model=createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:1});
+ for(const challenge of [false,true]){
+  const eventAdapters=challenge?[model.challengeAdapter(rules)]:[];
+  if(challenge)draft.modifiers.event={id:1,sourceReleaseId:rules.sourceReleaseId};
+  const input={draft,inventory,constraints:{}};
+  const full=await compilePairingModels(rules,input,{eventAdapters});
+  const cache=new Map(),options={eventAdapters,eventYield:true,pairCache:cache,pairCacheKey:'power'};
+  assert.deepEqual(await compilePairingModels(rules,input,options),full);
+  assert.deepEqual(await compilePairingModels(rules,input,options),full);
+ }
+});

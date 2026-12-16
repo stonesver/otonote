@@ -245,7 +245,57 @@ export function createIdealFactorReplay(events,frameRate){
   while(lo<hi){const mid=(lo+hi)>>>1;if(frames[mid]<frame)lo=mid+1;else hi=mid;}
   return lo;
  }
+ const clock=createFrameClock({frameRate});
+ const notesAt=events.map(event=>clock.indexAt(event.timeMs));
+ const arrivals=[];
  return (commands,factors)=>{
+  let previous=-1;
+  for(let i=0;i<commands.length;i++){
+   const c=commands[i],frame=c.arrivalFrame??clock.indexAt(c.arrivalTimeMs??c.timeMs);
+   // A late command crossing a newer command, or a non-skill phase, needs
+   // the general timeline. Normal AP skill commands are monotone arrivals.
+   if(frame<previous||frame<clock.indexAt(c.timeMs)||(c.phase??'skill')!=='skill')return replay(commands,factors);
+   arrivals[i]=previous=frame;
+  }
+  let general=1,perfect=0,start=0,note=0;
+  while(start<commands.length){
+   const bucket=scoreFrame(commands[start].timeMs);
+   const first=lowerBound(bucket),last=lowerBound(bucket+1);
+   factors.fill(f32(general+perfect),note,first);
+   let end=start+1;
+   while(end<commands.length&&scoreFrame(commands[end].timeMs)===bucket)end++;
+   // In one bucket, notes arrive before skills on each frame. Each update
+   // after the first command replays and undoes the preceding prefix ONCE.
+   // Intermediate note scores are overwritten, but the f32 residue survives.
+   let cursor=start,index=first;
+   while(cursor<end||index<last){
+    const input=index<last?notesAt[index]:Infinity;
+    const skill=cursor<end?arrivals[cursor]:Infinity;
+    if(cursor>start){
+     let dg=0,dp=0;
+     for(let i=start;i<cursor;i++){
+      const c=commands[i];
+      if(c.general!==undefined){general=f32(general+c.general);dg=f32(dg+c.general);}
+      if(c.perfect!==undefined){perfect=f32(perfect+c.perfect);dp=f32(dp+c.perfect);}
+     }
+     general=f32(general-dg);perfect=f32(perfect-dp);
+    }
+    if(input<=skill){do index++;while(index<last&&notesAt[index]===input);}
+    else {do cursor++;while(cursor<end&&arrivals[cursor]===skill);}
+   }
+   // Only the final execution of this bucket contributes note factors.
+   note=first;
+   for(let i=start;i<end;i++){
+    const c=commands[i];
+    while(note<last&&events[note].timeMs<c.timeMs)factors[note++]=f32(general+perfect);
+    if(c.general!==undefined)general=f32(general+c.general);
+    if(c.perfect!==undefined)perfect=f32(perfect+c.perfect);
+   }
+   start=end;
+  }
+  factors.fill(f32(general+perfect),note);
+ };
+ function replay(commands,factors){
   const notes=[events[0]];
   let last=-1;
   for(const command of commands){

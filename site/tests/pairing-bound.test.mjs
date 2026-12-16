@@ -128,3 +128,27 @@ test('event seed grids retain full member arcs, required variants and exact tie 
   }
  }
 });
+
+test('grid kernels preserve augmenting paths across interleaved shapes and tied support reassignments',()=>{
+ let seed=43;
+ const random=n=>(seed=(Math.imul(seed,1664525)+1013904223)>>>0)%n;
+ for(const compact of [false,true]){
+  const grid=createGridPairingFactory({compact}),jobs=[];
+  for(let i=0;i<80;i++){
+   const width=5+random(10),height=5+random(8);
+   const members=Array.from({length:height},(_,i)=>i);
+   const edges=members.flatMap(member=>Array.from({length:width},(_,support)=>({
+    key:member+'|'+support,member,support,character:member<5?member:2+member%3,
+    weight:random(7)-3+(support===0?30:0)
+   })));
+   const requiredMembers=[0,1],requiredSupports=[width-1];
+   jobs.push({solve:grid(edges,requiredMembers,requiredSupports),
+    reference:createMaximumPairing({edges,requiredMembers,requiredSupports,compact}),edges});
+  }
+  for(const {solve,reference,edges} of [...jobs,...jobs.reverse()]){
+   for(const weight of [undefined,new Float64Array(edges.length),e=>-e.weight]){
+    assert.deepEqual(solve(weight),reference(weight));
+   }
+  }
+ }
+});

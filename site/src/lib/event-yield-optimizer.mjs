@@ -172,7 +172,7 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
    const ceiling=eventBonusCeiling(input.inventory,cardBonus);
    if(!prepared){
      let models;
-     try { models=await compilePairingModels(rules,input,{eventAdapters,signal,yieldControl,modelCache,pairCache:candidateCache,
+     try { models=await compilePairingModels(rules,input,{eventYield:true,eventAdapters,signal,yieldControl,modelCache,pairCache:candidateCache,
        pairCacheKey:candidateCache?'power:'+eventCandidateKey(rules,next,inventory,scope,eventAdapters,false,constraints):null}); }
      catch (error) { witnessReport.unsupported=skillMechanismIssue(error); models=[]; }
      // A failed witness proves nothing. The practical fallback reports the
@@ -291,7 +291,7 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
  includeChallenge,continuationFor,pairBonus,cardBonus,bonusCeiling,result,transformScore,compare,scoreCache,modelCache,candidateCache,pairCacheKey,upperCandidate,partitionSearch,yieldControl,onProgress,signal}){
  const report={proven:false,leaders:0,expanded:0,cardPartitions:0,prunedPartitions:0,candidateBoundPruned:0,matchingCalls:0,boundScoreCalculations:0,witnessFullScoreCalculations:0,partitionFullScoreCalculations:0,witnessScoreCacheHits:0};
  const input=resolveSearchInput(rules,draft,{scope,inventory,constraints});
- const models=await compilePairingModels(rules,input,{eventAdapters,modelCache,pairCache:candidateCache,pairCacheKey,signal,yieldControl});
+ const models=await compilePairingModels(rules,input,{eventYield:true,eventAdapters,modelCache,pairCache:candidateCache,pairCacheKey,signal,yieldControl});
  if(!models||signal?.aborted)return report;
  const pairSkills=new Map(),resolver=createFormalSkillResolver(rules);
  for(const memberCardId of input.inventory.memberCardIds)for(const supportCardId of input.inventory.supportCardIds)
@@ -351,7 +351,7 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
  };
  const done=()=>{report.matchingCalls=bound.bonusConstraintStats.matchingCalls+conditionalMatchingCalls;report.boundScoreCalculations=bound.stats.fullScoreCalculations;return report;};
  const characterFor=new Map(rules.tables.MemberCard.map(r=>[`member-card-${r._id}`,r._characterID]));
- const grid=createGridPairingFactory({compact:false});
+ const grid=createGridPairingFactory({compact:false}),compactGrid=createGridPairingFactory();
  const incumbentLeader=result.results[0].draft.slots[2].memberCardId;
  // A strong incumbent can close later roots without enumerating pairings.
  // Keep every leader; visit the already useful one before weaker roots.
@@ -402,9 +402,11 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
            const edges=constrainBonusCards(nodeModel.edges,state,forCard,min);
            // Filtering preserves edge order. With no removals, both the
            // maximum and its tie order are the already solved power matching.
-           const constrainedPower=edges.length===nodeModel.edges.length?power:maximumPairing({edges,required:state.required,forbidden:state.forbidden,
+           const complete=!state.required.length&&!state.forbidden.length;
+           const constrainedPower=edges.length===nodeModel.edges.length?power:complete?grid(edges,state.memberRequired,state.supportRequired)():maximumPairing({edges,required:state.required,forbidden:state.forbidden,
              requiredMembers:state.memberRequired,requiredSupports:state.supportRequired});
-           domain={constrained:{...nodeModel,edges},constrainedPower,available:edges.filter(e=>!banned.has(e.key)),matchingCache:{}};
+           domain={constrained:{...nodeModel,edges},constrainedPower,available:banned.size?edges.filter(e=>!banned.has(e.key)):edges,
+             matchingCache:complete&&conditional?{solve:compactGrid(edges,state.memberRequired,state.supportRequired)}:{}};
            if(bonusDomains.size>=8)bonusDomains.delete(bonusDomains.keys().next().value);
            bonusDomains.set(domainKey,domain);
          }

@@ -208,3 +208,25 @@ test('ideal factor gaps preserve every native note multiplier after owner ties a
   }
  }
 });
+
+test('ideal bucket replay preserves f32 residues across tied inputs, late commands and buffer reuse',()=>{
+ let seed=913;
+ const random=n=>(seed=(Math.imul(seed,1664525)+1013904223)>>>0)%n;
+ for(const frameRate of [30,60,120]){
+  const events=Array.from({length:80},()=>random(400)).sort((a,b)=>a-b).map((timeMs,scoreIndex)=>({timeMs,scoreIndex}));
+  const replay=createIdealFactorReplay(events,frameRate),actual=new Float32Array(events.length);
+  for(let run=0;run<=70;run++){
+   const commands=Array.from({length:run%31},()=>{
+    const timeMs=random(440),arrivalFrame=Math.ceil(timeMs*frameRate/1000)+(run%3===0?random(2):0);
+    return {timeMs,arrivalFrame,ownerId:random(5)*100+1,[random(3)?'general':'perfect']:Math.fround((random(123)-61)/100)};
+   }).sort(compareScoreFactors);
+   const expected=new Float32Array(events.length);
+   replayScoreTimeline({events,commands,frameRate,retainNotes:false,scoreNote(note,state){
+    expected[note.scoreIndex]=Math.fround(state.general+state.perfect);
+    return {score:0};
+   }});
+   replay(commands,actual);
+   assert.deepEqual(actual,expected);
+  }
+ }
+});

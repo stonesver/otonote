@@ -25,6 +25,16 @@ export function createBonusConstrainedScoreBound({coefficients,spans,profileFor,
   return bound;
 }
 
+// Keep the hot numeric accumulator outside the closures retained by probes.
+function fillGains(available,gains,gainFor){
+  let largest=0;
+  for(let i=0;i<available.length;i++){
+    const gain=gainFor(available[i]);if(!Number.isFinite(gain)||gain<0)return -1;
+    gains[i]=gain;largest=Math.max(largest,gain);
+  }
+  return largest;
+}
+
 /** The same matching relaxation for an already conservative P-linear
  * envelope. A group may take per-edge and base maxima across normalized
  * charts. integerScore=false retains fractional score/threshold bounds. */
@@ -58,11 +68,8 @@ export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFo
       if(matchingCache)matchingCache.data=data;
     }
     const {powers,bonusValues,largestPower,largestBonus,gains,probeWeights}=data;
-    let largestGain=0;
-    for(let i=0;i<available.length;i++){
-      const gain=gainFor(available[i]);if(!Number.isFinite(gain)||gain<0)return Infinity;
-      gains[i]=gain;largestGain=Math.max(largestGain,gain);
-    }
+    const largestGain=fillGains(available,gains,gainFor);
+    if(largestGain<0)return Infinity;
     const remember=result=>{
       if(!result)return;
       const row={edges:result.edges,weight:result.edges.reduce((s,e)=>s+e.weight,0),bonus:result.edges.reduce((s,e)=>s+bonusFor(e),0)};

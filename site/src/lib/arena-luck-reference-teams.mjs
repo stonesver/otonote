@@ -1,5 +1,7 @@
 import { createFormationCalculator } from '../../../packages/scoring/scoring-rules/formation-power.mjs';
+import { createFormalSkillResolver } from '../../../packages/scoring/scoring-rules/formal-skills.mjs';
 import { compileGekisouEffects } from '../../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs';
+import { UnsupportedSkillMechanismError } from '../../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
 
 export const luckReferenceLevels = Object.freeze([
   { id: 'developing', label: '技能初阶', level: 1 },
@@ -7,27 +9,43 @@ export const luckReferenceLevels = Object.freeze([
   { id: 'maximum', label: '技能满级', level: 5 }
 ]);
 
+function referenceDraft(power, seed, level) {
+  const growth = {};
+  for (const { memberCardId, supportCardId } of seed.slots) {
+    growth[memberCardId] = { ...seed.modifiers.growth[memberCardId], skillLevel: level, gekisouSkillLevel: level };
+    const support = power.card(supportCardId, 'support');
+    const resolved = power.resolveGrowth(support, 'Support', { rank: level });
+    growth[supportCardId] = { rank: level, level: resolved.level };
+  }
+  return { ...seed, modifiers: { ...seed.modifiers, growth } };
+}
+
 /** Fixed before candidate exploration, independent of the player's inventory.
- * Four legal seed teams cover power, gauge, RUSH points, and RUSH scoring.
- * These are explicit benchmarks, not estimates of matchmaking frequencies. */
+ * Each benchmark position can use the same legal team. */
 export function createLuckReferenceTeams(rules, candidates) {
   const power = createFormationCalculator(rules);
-  const values = candidates.map(candidate => {
-    const effects = compileGekisouEffects(rules, candidate.draft, false, [2, 2, 2]).filter(effect => effect.active);
-    const total = type => effects.filter(effect => effect.definition._skillEffectType === type).reduce((sum, effect) => sum + effect.definition._effectValue, 0);
-    return { candidate, values: [candidate.power, total(11001), total(11002), total(2000)] };
-  });
-  const seeds = [0, 1, 2, 3].map(index => [...values].sort((a, b) => b.values[index] - a.values[index] || b.candidate.power - a.candidate.power || a.candidate.id.localeCompare(b.candidate.id))[0].candidate);
-  return luckReferenceLevels.map(scenario => ({ ...scenario, teams: seeds.map((seed, index) => {
-    const draft = structuredClone(seed.draft), growth = {};
-    for (const slot of draft.slots) {
-      growth[slot.memberCardId] = { ...draft.modifiers.growth[slot.memberCardId], skillLevel: scenario.level, gekisouSkillLevel: scenario.level };
-      const support = power.card(slot.supportCardId, 'support');
-      const resolved = power.resolveGrowth(support, 'Support', { rank: scenario.level });
-      growth[slot.supportCardId] = { rank: scenario.level, level: resolved.level };
+  const resolvers = [createFormalSkillResolver(rules), createFormalSkillResolver(rules, { judgement: 6 }),
+    createFormalSkillResolver(rules, { dynamic: true })];
+  return luckReferenceLevels.map(scenario => {
+    const choices = [];
+    for (const candidate of candidates) {
+      const draft = referenceDraft(power, candidate.draft, scenario.level);
+      try {
+        for (const resolve of resolvers) resolve(draft);
+        const effects = compileGekisouEffects(rules, draft, true, [2, 2, 2]).filter(effect => effect.active);
+        const total = type => effects.filter(effect => effect.definition._skillEffectType === type).reduce((sum, effect) => sum + effect.definition._effectValue, 0);
+        const value = power.calculate(draft).total.total;
+        choices.push({ id: candidate.id, draft, power: value, values: [value, total(11001), total(11002), total(2000)] });
+      } catch (error) {
+        if (!(error instanceof UnsupportedSkillMechanismError)) throw error;
+      }
     }
-    draft.modifiers.growth = growth;
-    return { id: `reference-${scenario.id}-${index}`, name: `${scenario.label} · ${['综合力', '涨槽', 'RUSH 点数', 'RUSH 得分'][index]}`,
-      draft, power: power.calculate(draft).total.total };
-  }) }));
+    if (!choices.length) throw Error(`LUCK ${scenario.label}（${scenario.level} 阶）没有可计算的完整参考对手，当前候选均包含暂不支持的技能。`);
+    const teams = ['综合力', '涨槽', 'RUSH 点数', 'RUSH 得分'].map((role, index) => {
+      const best = [...choices].sort((a, b) => b.values[index] - a.values[index] || b.power - a.power || a.id.localeCompare(b.id))[0];
+      return { id: `reference-${scenario.id}-${index}`, name: `${scenario.label} · ${role}`,
+        draft: structuredClone(best.draft), power: best.power };
+    });
+    return { ...scenario, teams };
+  });
 }

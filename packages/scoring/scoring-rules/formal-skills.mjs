@@ -1,4 +1,5 @@
 import { UnsupportedSkillMechanismError } from './skill-mechanism-error.mjs';
+import { nativeSkillDuration } from './formal-frame-clock.mjs';
 import { createFormationCalculator, requireInteger } from "./formation-power.mjs";
 
 export const requiresOrdinarySkillReplay = skills => skills.some(skill => skill.liveEffects.some(effect => effect.cumulative));
@@ -79,6 +80,17 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
         stepBP: row._effectValue, maximumBP: row._maxEffectValue };
     } else if (row._maxEffectValue) fail('_maxEffectValue');
     if (row._skillEffectType === 2001 && !cumulative) fail('_skillCumulativeConditionID');
+    if (kind === 'support' && row._skillEffectType === 3003) {
+      const sets = t.SkillConditionSet.filter(set => set._group === row._skillTriggerConditionGroup);
+      const trigger = sets.length === 1 && sets[0]._conditionIds.length === 1 && conditions.get(sets[0]._conditionIds[0]);
+      if (trigger?._conditionType !== 1020 || !trigger._isPositive || trigger._conditionValues.length
+        || trigger._conditionTargetIDs.length !== 1 || judgementTargets({ _skillTargetIDs: trigger._conditionTargetIDs })[0] !== 2
+        || row._skillTriggerType !== 1) fail('_skillTriggerConditionGroup');
+      if (row._effectExecuteLimitCount !== 1) fail('_effectExecuteLimitCount');
+      if (row._effectLimitCount) fail('_effectLimitCount');
+      if (row._skillTargetIDs.length || row._effectValue || !(row._activationTimeSecond > 0)) fail('life guard parameters');
+      return { guardThreshold: 2, executeLimit: 1 };
+    }
     const startup = kind === 'support' && row._skillTriggerConditionGroup !== 53;
     if (startup && (row._skillEffectType !== 12006 || row._effectExecuteLimitCount !== 1
       || row._skillTriggerConditionGroup !== row._skillConditionGroup
@@ -101,6 +113,13 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
       let extensionMs = 0;
       const supportTrace = supportEffects.map((r) => {
         const program = mechanism(r, 'support');
+        if (program.guardThreshold) {
+          const condition = conditionFor(r._skillConditionGroup, bandId);
+          if (condition.kind === 'life_at_least') throw new UnsupportedSkillMechanismError(`Unsupported life guard condition ${r._id}`);
+          const durationRawMs = nativeSkillDuration(r._activationTimeSecond);
+          return { ...program, id: r._id, type: r._skillEffectType, level: r._level, value: r._effectValue,
+            condition, active: false, durationRawMs, durationMs: Math.ceil(durationRawMs), contribution: 'life_guard' };
+        }
         if ((!program.startup && r._skillTriggerConditionGroup !== 53) || r._skillTriggerType !== 1
           || ![15000, 12006, 3001, 2001].includes(r._skillEffectType)) throw new UnsupportedSkillMechanismError(`Unsupported support effect ${r._id}`);
         const active = matches(r._skillConditionGroup, bandId);

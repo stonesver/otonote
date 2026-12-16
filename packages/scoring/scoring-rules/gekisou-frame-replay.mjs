@@ -312,7 +312,7 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
     judgementSequence += frameNotes.length;
     if (sparse && !changed) {
       while (cursor < scheduled.length && scheduled[cursor] <= frame) cursor++;
-      let next = Math.min(scheduled[cursor] ?? Infinity, Math.max(lastFrame, ordinary?.lastFrame ?? 0));
+      let next = Math.min(scheduled[cursor] ?? Infinity, ordinary?.nextGuardEndFrame ?? Infinity, Math.max(lastFrame, ordinary?.lastFrame ?? 0));
       for (const s of states) if (s.entered && !s.closed) {
         if (s.previousLots.length || s.luck.state.pendingLots && timeMs < s.endMs) { next = frame + 1; break; }
         for (const e of s.effects) if (e.executing) next = Math.min(next, e.endFrame);

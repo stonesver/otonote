@@ -120,3 +120,49 @@ test('failed rules integrity keeps a split-data tool locked', async () => {
     importModule: () => assert.fail('no partially initialized tool') });
   assert.equal(f.region.inert, true); assert.equal(f.ready(), 0); assert.equal(f.retry.hidden, false);
 });
+
+test('fixed-team restoration loads full cards before connection, empty drafts wait for the workspace', async t => {
+ const {loadTeamWorkspaceData}=await import('../src/lib/shared-team-loader.mjs');
+ const storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+ t.after(()=>{if(storage)Object.defineProperty(globalThis,'localStorage',storage);else delete globalThis.localStorage;});
+ for (const [suffix,stored,immediate] of [['',false,false],['#team-draft=members%3D%2C%2C%2C%2C',false,false],
+   ['?members=member-card-1',false,true],['#team-draft=supports%3Dsupport-card-1',false,true],['',true,true]]) {
+  const f=fixture(), node=f.nodes[0], reads=[];
+  const data={memberCards:[{id:'member-card-1'}],supportCards:[],rules:{},filterVisualOptions:{},growthIcons:{}};
+  const full={memberCards:[{id:'member-card-1',skills:['leader']}],supportCards:[]};
+  f.options.document.URL='https://example.org/global/zh-CN/tools/team/'+suffix;
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>stored?'saved':null}});
+  node.matches=()=>true;
+  Object.assign(node.dataset,{deferredCards:'details',cardsSha256:'digest'});
+  await prepareTool({...f.options,readJson:async(url,hash)=>{
+   if(url==='details'){reads.push(hash);return full;}
+   return url==='cards'?data:{};
+  },importModule:async()=>{}});
+  assert.equal(f.ready(),1);
+  assert.deepEqual(reads,immediate?['digest']:[]);
+  const input=readToolJson(node);
+  const workspace=await loadTeamWorkspaceData({data:input});
+  assert.equal(workspace.memberCards,full.memberCards);
+  assert.equal(input.memberCards,full.memberCards);
+  await loadTeamWorkspaceData({data:input});
+  assert.deepEqual(reads,['digest']);
+ }
+});
+
+test('cached team templates bind fresh workbench inputs and preserve the checked rule object',async()=>{
+ const {teamToolJson,bindTeamInputs}=await import('../src/runtime/tool-startup.mjs');
+ const teamInputs={},rules={tables:{}},value={rules,title:'</script>'};
+ assert.equal(teamToolJson({teamInputs},value),'');
+ const mount=()=>{
+  const node={textContent:''};
+  bindTeamInputs({querySelector:()=>node},teamInputs);
+  return readToolJson(node);
+ };
+ const first=mount();first.title='edited';
+ const second=mount();
+ assert.equal(second.title,value.title);
+ assert.equal(second.rules,rules);
+ const html=teamToolJson({},value);
+ assert.ok(!html.includes('</script>'));
+ assert.deepEqual(JSON.parse(html),value);
+});

@@ -40,6 +40,7 @@ async function component(name) {
       let mapped = projection;
       if (specifier.startsWith("astro/")) mapped = runtime;
       else if (specifier.endsWith("scoring-release-gate.mjs")) mapped = new URL("../src/lib/scoring-release-gate.mjs", import.meta.url).href;
+      else if (specifier.endsWith("tool-startup.mjs") || specifier.endsWith("shared-team-loader.mjs")) mapped = new URL(specifier, url).href;
       else if (specifier.endsWith("ScoringUnavailable.astro")) mapped = unavailable;
       return JSON.stringify(mapped);
     });

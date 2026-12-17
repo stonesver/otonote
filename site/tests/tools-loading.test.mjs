@@ -42,12 +42,34 @@ test('calculator data profiles exclude unrelated database archives',()=>{
  try {
   execFileSync(process.execPath,['tools/build_web_client.mjs',join(temp,'build')],{stdio:'pipe'});
   const manifest=JSON.parse(readFileSync(join(temp,'build/compiled/manifest.json')));
-  for(const pattern of ['tools/deck-builder','tools/song-calculator','tools/event-efficiency','tools/team']){
+  for(const pattern of ['tools/deck-builder','tools/song-calculator','tools/event-efficiency','tools/arena','tools/team']){
    const route=manifest.routes.find(row=>row.pattern===pattern),profile=manifest.dataProfiles[route.dataProfile];
    const unused=[...profile.files,...profile.groups].filter(name=>/database-shards\/(?:items|growth|conditions|targets|summary|skill-level-resources|skills-index)/.test(name));
    assert.deepEqual(unused,[],`${pattern} should load card and skill data only`);
+   if(pattern==='tools/team'||pattern==='tools/song-calculator'){
+    assert.deepEqual(profile.groups,[], 'an empty fixed team needs no card or skill archives');
+    assert.ok(!profile.files.includes('projection/game-modes.json'));
+    assert.ok(profile.files.includes('supplemental/formal-scoring-rules.json'));
+    continue;
+   }
    assert.ok(profile.groups.includes('@projection-data/database-shards/skills/*.json'));
    assert.ok(profile.groups.includes('@projection-data/database-shards/member-cards/*.json'));
   }
  } finally {rmSync(temp,{recursive:true,force:true});}
+});
+
+test('opening the editor shares pending card reads and retries a failed prefetch',async()=>{
+ const {deferredTeamCards}=await import('../src/lib/fixed-team-inputs.mjs');
+ let reads=0;
+ const cards=[{id:'member-card-1',skills:['leader']}];
+ const data={rules:{},filterVisualOptions:{},growthIcons:{},
+  ...deferredTeamCards({memberCards:[],supportCards:[]},async()=>{
+   if(++reads===1)throw Error('offline');
+   return {memberCards:cards,supportCards:[]};
+  })};
+ await assert.rejects(data.loadCards(),/offline/);
+ const [,workspace]=await Promise.all([data.loadCards(),loadTeamWorkspaceData({data})]);
+ assert.equal(reads,2);
+ assert.equal(workspace.memberCards,cards);
+ assert.equal(data.memberCards,cards);
 });

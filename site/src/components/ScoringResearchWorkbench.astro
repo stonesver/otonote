@@ -1,12 +1,12 @@
 ---
+import {teamToolJson} from '../runtime/tool-startup.mjs';
 import "../styles/calculator-workflow.css";
 import CalculatorSongPicker from "./CalculatorSongPicker.astro";
 import GekisouOpponentInputs from "./GekisouOpponentInputs.astro";
 import CalculatorStrategyGuide from "./CalculatorStrategyGuide.astro";
-import {memberCards,supportCards} from "../lib/inventory-catalog";
+import {fixedTeamCards} from '../lib/shared-team-loader.mjs';
 import {bandItemDatabase} from "../lib/band-items";
 import { catalog, getAsset } from "../lib/catalog";
-import { cardDetailProjections } from "../lib/game-card-data";
 import { scoringEvidence } from "../lib/scoring-capability";
 import { globalSystems } from "../lib/global-systems";
 import { activeReleaseContext } from "../lib/release-context";
@@ -24,7 +24,7 @@ const runtimeUi = getRuntimeUiLabels(activeReleaseContext.locale);
 const vipRanks = globalSystems.sourceReleaseId === catalog.release.id
   ? globalSystems.vipRanks
   : [];
-const clientData = JSON.stringify({
+const clientData = rulesAvailable ? teamToolJson(Astro.locals, {
   ...sharedTeamPresentation(),
   locale:runtimeUi.locale,
   bands:catalog.bands.map(b=>({id:b.masterId,name:b.displayName})),
@@ -33,15 +33,7 @@ const clientData = JSON.stringify({
   sourceReleaseId: catalog.release.id,
   formalRules,
   vipRanks,
-  memberCards,
-  supportCards,
-  projections: [
-    ...cardDetailProjections.memberCards,
-    ...cardDetailProjections.supportCards
-  ].map((projection) => ({
-    cardId: projection.cardId,
-    skillSummaries: projection.skillSummaries
-  })),
+  ...await fixedTeamCards(Astro.locals,catalog,true),
   tracks: catalog.musicTracks,
   charts: catalog.musicCharts.map((chart) => ({
     id: chart.id,
@@ -54,7 +46,7 @@ const clientData = JSON.stringify({
   })),
   evidence: scoringEvidence,
   labels: runtimeUi.scoringResearch
-}).replaceAll("<", "\\u003c");
+}) : '';
 ---
 
 {rulesAvailable ? <scoring-research-workbench class="scoring-research-workbench">

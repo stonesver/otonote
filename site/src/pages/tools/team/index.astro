@@ -1,14 +1,14 @@
 ---
+import {teamToolJson} from '../../../runtime/tool-startup.mjs';
 import {activeReleaseContext} from '../../../lib/release-context';
 import BaseLayout from '../../../layouts/BaseLayout.astro';
 import TeamCenterNav from '../../../components/TeamCenterNav.astro';
 import ScoringUnavailable from '../../../components/ScoringUnavailable.astro';
 import {catalog,getAsset} from '../../../lib/catalog';
-import {gameModeDatabase} from '../../../lib/game-modes';
+import {fixedTeamCards} from '../../../lib/shared-team-loader.mjs';
 import {globalSystems} from '../../../lib/global-systems';
 import {bandItemDatabase} from '../../../lib/band-items';
 import {sharedTeamPresentation} from '../../../lib/shared-team-presentation.mjs';
-import {memberCards,supportCards} from '../../../lib/inventory-catalog';
 import formalRules from '../../../data/formal-scoring-rules.json';
 import {withAPScoreThresholds} from '../../../lib/ap-grade.mjs';
 import {scoringRulesAvailable} from '../../../lib/scoring-release-gate.mjs';
@@ -21,17 +21,27 @@ import '../../../styles/skill-activation.css';
 import '../../../styles/skill-replay-compact.css';
 
 const available=scoringRulesAvailable(formalRules,catalog.release.id);
-const data=available?JSON.stringify({
+// Only the initial client page knows the requested mode. Cached templates
+// and static HTML must also support later challenge entries.
+const initial=Astro.locals.teamInputs?.initial;
+const challenge=!initial || Astro.url.searchParams.get('eventMode')==='challenge';
+const [modes,inventory]=await Promise.all([
+  available && challenge ? import('../../../lib/game-modes') : null,
+  available ? fixedTeamCards(Astro.locals,catalog) : null
+]);
+const data=available?teamToolJson(Astro.locals, {
   ...sharedTeamPresentation(), locale:catalog.release.locale, sourceReleaseId:catalog.release.id,
-  rules:withAPScoreThresholds(formalRules,catalog.musicTracks),memberCards,supportCards,
+  rules:withAPScoreThresholds(formalRules,catalog.musicTracks),
+  ...inventory,
   instruments:bandItemDatabase.items.map(i=>({id:i.masterId,name:i.name})),
   bands:catalog.bands.map(b=>({id:b.masterId,name:b.displayName})),
   characters:catalog.characters.map(c=>({id:c.masterId,name:c.displayName})),
-  tracks:catalog.musicTracks.map(track=>({...track,jacketUrl:getAsset(track.jacketAssetId)?.previewUrl})),
+  tracks:catalog.musicTracks.map(({id,title,bandIds,bandLabels,musicType,musicTypeLabel,audioDuration,jacketAssetId})=>
+    ({id,title,bandIds,bandLabels,musicType,musicTypeLabel,audioDuration,jacketUrl:getAsset(jacketAssetId)?.thumbnailUrl??getAsset(jacketAssetId)?.previewUrl})),
   charts:catalog.musicCharts.map(({id,trackId,difficulty,level,duration,analysisDataUrl})=>({id,trackId,difficulty,level,duration,analysisDataUrl})),
   vipRanks:globalSystems.sourceReleaseId===catalog.release.id?globalSystems.vipRanks:[]
-}).replaceAll('<','\\u003c'):'';
-const events=available?((formalRules.tables.Event??[]) as Array<{_id:number;_eventType:number}>).filter(e=>e._eventType===1):[];
+}):'';
+const events=modes?((formalRules.tables.Event??[]) as Array<{_id:number;_eventType:number}>).filter(e=>e._eventType===1):[];
 ---
 <BaseLayout title={activeReleaseContext.locale==='en'?'Team Center':'配队中心'}>
   <div class="tool-studio" data-tool-kind="team">
@@ -48,7 +58,7 @@ const events=available?((formalRules.tables.Event??[]) as Array<{_id:number;_eve
                 <button aria-pressed="true" type="button">队伍选曲</button>
               </div>
               <p data-tc-goal>普通演出 · 固定队伍预测 AP 档位</p>
-              <label data-tc-event-label hidden>挑战活动<select data-tc-event>{events.map(e=><option value={e._id}>{gameModeDatabase.events.records?.find(r=>r.id===e._id)?.name??`活动 ${e._id}`}</option>)}</select></label>
+              <label data-tc-event-label hidden>挑战活动<select data-tc-event>{events.map(e=><option value={e._id}>{modes?.gameModeDatabase.events.records?.find(r=>r.id===e._id)?.name??`活动 ${e._id}`}</option>)}</select></label>
               <label><span data-tc-basis-label>判档依据</span><select data-tc-basis><option value="expectedScore">正拍平均分</option><option value="minimumScore">正拍最低分</option><option value="maximumScore">正拍最高分</option><option value="ap_timing">AP 微操</option></select></label>
             </section>
             <section>

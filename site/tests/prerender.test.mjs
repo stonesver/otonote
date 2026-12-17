@@ -177,3 +177,22 @@ test('large ordinary route stylesheets and shared prerender runtime scripts stay
   assert.equal(config.app.routes, undefined);
   assert.equal(config.app.scripts, undefined);
 });
+
+test('fixed-team pages share checked card details without preloading them for empty teams', () => {
+ const cards={memberCards:[{id:'member-card-1',skills:['leader']}],supportCards:[{id:'support-card-1',skills:[]}]};
+ const urls=[];
+ for (const [tag,route,field] of [['team-center','team','rules'],['scoring-research-workbench','song-calculator','formalRules']]) {
+  const data={...cards,[field]:{tables:{}},tracks:[{id:'music-1'}]};
+  const result=prepareHtml(`<main><${tag}><script type="application/json">${JSON.stringify(data)}</script></${tag}></main>`,{...args,route:'tools/'+route});
+  const hash=result.html.match(/data-cards-sha256="([^"]+)"/)[1];
+  const url=args.derivedRoot+'payloads/'+hash+'.json';
+  urls.push(url);
+  assert.ok(result.html.includes(`data-deferred-cards="${url}"`));
+  assert.ok(!result.html.includes(`href="${url}"`));
+  assert.deepEqual(JSON.parse(result.payloads.find(p=>p.name===hash+'.json').bytes),cards);
+  const page=result.payloads.map(p=>JSON.parse(p.bytes)).find(p=>p.tracks);
+  assert.deepEqual(page.memberCards,[{id:'member-card-1'}]);
+  assert.deepEqual(page.supportCards,[{id:'support-card-1'}]);
+ }
+ assert.equal(urls[0],urls[1]);
+});

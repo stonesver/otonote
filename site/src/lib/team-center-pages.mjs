@@ -1,3 +1,4 @@
+import {bindTeamInputs} from '../runtime/tool-startup.mjs';
 import {loadStylesheet} from '../runtime/page-readiness.mjs';
 import {resolvePageUrls} from '../runtime/page-urls.mjs';
 
@@ -7,7 +8,7 @@ const pages = new Map();
 let activeStyle;
 
 async function prepare(url) {
-  const {html,css,initialCss}=await globalThis[Symbol.for('ournotes.team-page.v1')](url);
+  const {html,css,initialCss,teamInputs}=await globalThis[Symbol.for('ournotes.team-page.v1')](url);
   const page=new DOMParser().parseFromString(html,'text/html');
   const main=page.querySelector('main');
   resolvePageUrls(main,globalThis.__OURNOTES_BASE__,globalThis[Symbol.for('ournotes.code-root.v1')],
@@ -24,7 +25,7 @@ async function prepare(url) {
   // Release the rest of the parsed site shell.
   page.head.replaceChildren();
   page.body.replaceChildren(main,switcher,...(editions?[editions]:[]));
-  return {main,style,editions,switcher};
+  return {main,style,editions,switcher,teamInputs};
 }
 
 export function teamPage(url) {
@@ -37,9 +38,10 @@ export function teamPage(url) {
   return pages.get(url.pathname);
 }
 
-export function showTeamPage({main,style,editions,switcher}) {
+export function showTeamPage({main,style,editions,switcher,teamInputs}) {
   window.scrollTo({top:0,behavior:'instant'});
   const next=main.cloneNode(true);
+  bindTeamInputs(next,teamInputs);
   const current=document.querySelector('main');
   const notice=current.querySelector('[data-game-service-notice]');
   if (notice) next.querySelector('[data-game-service-notice]').replaceWith(notice);

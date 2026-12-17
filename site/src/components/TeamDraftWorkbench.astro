@@ -1,4 +1,5 @@
 ---
+import {teamToolJson} from '../runtime/tool-startup.mjs';
 import "../styles/recommendation-team.css";
 import {filterVisual, bandCircleIcon} from '../lib/filter-visuals';
 const optionVisual = (kind: string, value: string | number) => {
@@ -43,7 +44,7 @@ const vipRanks = globalSystems.sourceReleaseId === catalog.release.id
   ? globalSystems.vipRanks
   : [];
 const runtimeUi = getRuntimeUiLabels(activeReleaseContext.locale);
-const clientData = JSON.stringify({
+const clientData = rulesAvailable ? teamToolJson(Astro.locals, {
   ...sharedTeamPresentation(),
   sourceReleaseId: catalog.release.id,
   formalRules,
@@ -66,7 +67,7 @@ const clientData = JSON.stringify({
     title: track.title, jacketUrl:getAsset(track.jacketAssetId)?.previewUrl,
     maxLevel: track.maxLevel, attributeCode:track.musicType
   }))
-}).replaceAll("<", "\\u003c");
+}) : '';
 const attributes = [...new Set([...memberCards, ...supportCards].map((card) => card.attributeCode))]
   .sort((left, right) => left - right);
 ---

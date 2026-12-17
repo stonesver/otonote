@@ -95,7 +95,7 @@ export function setupTaskWorkbench(host,kind) {
   const designControls=setupWorkbenchControls(host);
   const conditionSelector='select,input:not([type=file]):not([type=search]),textarea',conditionFields=new Set([...conditionBody.querySelectorAll(conditionSelector),...(kind==='event'?[...context.querySelectorAll(conditionSelector),q('[data-yield-basis]')]:[])]);
   expandWorkbenchSettings(conditionBody);
-  for(const details of host.querySelectorAll('[data-performance-settings],[data-performance-panel] > details,[data-gekisou-scenario],[data-gekisou-settings],.tool-help,.scoring-snapshot-details,.team-help,.calculator-notes'))if(!conditionBody.contains(details))modalizeDetails(host,details);
+  for(const details of host.querySelectorAll('[data-performance-settings],[data-performance-panel] > details,[data-gekisou-scenario],[data-gekisou-settings],.tool-help,.scoring-snapshot-details,.calculator-notes'))if(!conditionBody.contains(details))modalizeDetails(host,details);
   enhanceNumericInputs(conditionBody);
   function refresh() {
     const draft=host.draft,track=host.data.tracks?.find(t=>t.id===draft.selectedSongId);songLabel.textContent=track?`${track.title} · ${draft.selectedDifficulty?.toUpperCase()??'未选难度'}`:'未选谱面';songButton.textContent=track?'更换谱面':'选择歌曲 / 谱面';songRow.querySelector('.task-song-cover')?.remove();const jacket=track&&picker?.querySelector(`[data-song-row="${track.id}"] .song-picker-jacket`);if(jacket){const cover=jacket.cloneNode();cover.className='task-song-cover';cover.alt='';songRow.prepend(cover);}

@@ -209,7 +209,6 @@ export const teamPlanningEnglish = {
   "推荐编成":"Recommended teams",
   "等待开始":"Ready to start",
   "搜索详情与计算条件":"Search details and calculation settings",
-  "配队攻略与计算说明":"Team-building guide and calculation notes",
   "卡库已更新，请重新搜索。":"Collection updated. Run the search again.",
   "条件已更新，请重新比较。":"Settings changed. Run the comparison again.",
   "输入已更新，请重新搜索。":"Inputs changed. Run the search again.",

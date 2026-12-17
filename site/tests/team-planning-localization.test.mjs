@@ -81,7 +81,7 @@ test('bounded planning and cancellation never advertise resumable exhaustive sea
 });
 
 test('main journey controls and runtime readiness remain English after updates',()=>{
-  const controls=['帮我配一队','比较队伍 / 换卡','选择歌曲与难度','用哪些卡来配？','这次想打普通，还是激奏？','普通自由演出','激奏演出','账号加成：乐器、角色评级与 TGW','限定乐队、属性或调整目标（可选）','比较这首歌的出分','推荐编成','等待开始','搜索详情与计算条件','配队攻略与计算说明'];
+  const controls=['帮我配一队','比较队伍 / 换卡','选择歌曲与难度','用哪些卡来配？','这次想打普通，还是激奏？','普通自由演出','激奏演出','账号加成：乐器、角色评级与 TGW','限定乐队、属性或调整目标（可选）','比较这首歌的出分','推荐编成','等待开始','搜索详情与计算条件'];
   for(const label of controls)assert.doesNotMatch(planningUiText(label,'en'),/[\u4e00-\u9fff]/,label);
   const empty={slots:Array.from({length:5},()=>({}))};
   const waiting=optimizerReadiness({draft:empty,locale:'en'});assert.equal(waiting.ready,false);assert.match(waiting.message,/Choose a song/);

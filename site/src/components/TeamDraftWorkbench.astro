@@ -11,7 +11,6 @@ import "../styles/calculator-workflow.css";
 import "../styles/score-visuals.css";
 import CalculatorSongPicker from "./CalculatorSongPicker.astro";
 import PresetPortfolio from "./PresetPortfolio.astro";
-import CalculatorStrategyGuide from "./CalculatorStrategyGuide.astro";
 import GekisouOpponentInputs from "./GekisouOpponentInputs.astro";
 import FilterPanel from "./FilterPanel.astro";
 import "../styles/calculator-selection.css";
@@ -22,14 +21,12 @@ import {
   getCardAttribute
 } from "../lib/catalog";
 import { globalSystems } from "../lib/global-systems";
-import { TEAM_RULE_SET } from "../lib/team-draft.mjs";
 import {sharedTeamPresentation} from "../lib/shared-team-presentation.mjs";
 import "../styles/task-workbench.css";
 import "../styles/task-prototype-theme.css";
 import formalRules from "../data/formal-scoring-rules.json";
 import { scoringRulesAvailable } from "../lib/scoring-release-gate.mjs";
 import ScoringUnavailable from "./ScoringUnavailable.astro";
-import ScoringModelNotice from './ScoringModelNotice.astro';
 import { bandItemDatabase } from "../lib/band-items";
 import { activeReleaseContext } from "../lib/release-context";
 import { getRuntimeUiLabels } from "../lib/runtime-ui-labels";
@@ -159,26 +156,6 @@ const attributes = [...new Set([...memberCards, ...supportCards].map((card) => c
     <ol data-pairing-results></ol>
     <details class="calculator-notes"><summary>搜索记录</summary><p data-search-diagnostics></p><p>待排查分支是尚未排除的组合分组，搜索过程中还会继续拆分，不代表剩余队伍数量或完成百分比。</p><p data-search-limits></p></details>
   </section>
-
-      <details class="team-help"><summary>配队攻略与计算说明</summary>
-        <CalculatorStrategyGuide ruleVersion={formalRules.ruleSetVersion} />
-  <details class="tool-capability workbench-rules"><summary>计算规则与默认养成</summary>
-    <div>
-      <span class="tool-status tool-status--experimental">正式包代码复算</span>
-      <p>选择 5 张成员卡与 5 张留影，设置成长、角色评级、乐器和 T.G.W CARD，按正式包规则逐槽位计算综合能力。</p>
-    </div>
-    <dl>
-      <div><dt>规则版本</dt><dd>{formalRules.ruleSetVersion}</dd></div>
-      <div><dt>编成位置</dt><dd>{TEAM_RULE_SET.officialSlotCount} 组</dd></div>
-      <div><dt>核验方式</dt><dd>代码与 Master</dd></div>
-    </dl>
-    <p id="team-capability-title" class="tool-boundary">
-      第三槽为队长。未填写时按未突破、未觉醒的当前等级上限计算；角色评级与 T.G.W 默认为 1，乐器默认为 0。不含活动能力加成。
-    </p>
-  </details>
-
-        <ScoringModelNotice />
-      </details>
     </section><section data-team-saved hidden><PresetPortfolio /></section></div>
   <div data-workbench-part="song"><div class="team-context-controls">
       <label hidden>

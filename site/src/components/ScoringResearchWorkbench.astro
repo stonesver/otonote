@@ -3,7 +3,6 @@ import {teamToolJson} from '../runtime/tool-startup.mjs';
 import "../styles/calculator-workflow.css";
 import CalculatorSongPicker from "./CalculatorSongPicker.astro";
 import GekisouOpponentInputs from "./GekisouOpponentInputs.astro";
-import CalculatorStrategyGuide from "./CalculatorStrategyGuide.astro";
 import {fixedTeamCards} from '../lib/shared-team-loader.mjs';
 import {bandItemDatabase} from "../lib/band-items";
 import { catalog, getAsset } from "../lib/catalog";
@@ -17,7 +16,6 @@ import "../styles/task-prototype-theme.css";
 import formalRules from "../data/formal-scoring-rules.json";
 import { scoringRulesAvailable } from "../lib/scoring-release-gate.mjs";
 import ScoringUnavailable from "./ScoringUnavailable.astro";
-import ScoringModelNotice from './ScoringModelNotice.astro';
 
 const rulesAvailable = scoringRulesAvailable(formalRules, catalog.release.id);
 const runtimeUi = getRuntimeUiLabels(activeReleaseContext.locale);
@@ -120,7 +118,6 @@ const clientData = rulesAvailable ? teamToolJson(Astro.locals, {
   </div>
 
   </details>
-  <details class="tool-help"><summary>配队攻略与估算说明</summary><ScoringModelNotice /><CalculatorStrategyGuide ruleVersion={formalRules.ruleSetVersion} /></details>
   <details class="scoring-snapshot-details">
     <summary>查看输入、技能与逐音符计分 JSON（本次样本）</summary>
     <pre data-scoring-snapshot-json>{}</pre>

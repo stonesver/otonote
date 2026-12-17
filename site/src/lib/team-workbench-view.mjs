@@ -169,7 +169,6 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
     q('#optimizer-results').hidden=!resultCount;
     q('#optimizer-results-title').closest('header').hidden=!resultCount||finished;
     notes.hidden=state==='running'||state==='error'||!optimizer.finished;
-    const help=q('.team-help');if(help)help.hidden=comparing;
   }
   const observer=new MutationObserver(refresh);
   observer.observe(results,{childList:true});

@@ -53,7 +53,7 @@ test("P0 pages use the site title without duplicate module headings and retain c
   }
   for (const component of ["TeamDraftWorkbench", "ScoringResearchWorkbench"]) {
     const source = await readSource(`../src/components/${component}.astro`);
-    assert.match(source, /<ScoringModelNotice\s*\/>/, `${component} lacks model assumptions`);
+    assert.doesNotMatch(source, /CalculatorStrategyGuide|配队攻略|计算规则与默认养成|<ScoringModelNotice\b/, `${component} still renders the strategy guide`);
   }
 });
 

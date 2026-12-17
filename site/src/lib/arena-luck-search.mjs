@@ -49,7 +49,7 @@ export function createArenaLuckSearch(input, {
   const reference = comparisonMode === 'reference';
   const summaries = songs.map(({ chart, ...song }) => ({ ...song, chartHash: stableSnapshotHash(chart) }));
   const inputHash = stableSnapshotHash({ rules: stableSnapshotHash(input.sourceRules), profile, cardScope, stage: context, songs: summaries, performance: playing,
-    ...(fixed ? {fixedTeam:true} : {}), ...(comparisonTeam ? { comparisonTeam: { name: comparisonTeam.name, slots: comparisonTeam.draft.slots } } : {}), searchVersion: reference ? 'luck-reference-3' : 'luck-4' });
+    ...(fixed ? {fixedTeam:true} : {}), ...(comparisonTeam ? { comparisonTeam: { name: comparisonTeam.name, slots: comparisonTeam.draft.slots } } : {}), searchVersion: reference ? 'luck-reference-4' : 'luck-4' });
   const archives = Array.from({ length: 4 }, () => new Map()), omitted = new Map(), expanded = new Set(), rankingCache = [null, null];
   const rankers = reference ? [null, null] : [0, 1].map(() => createLuckCandidateRanker(summaries));
   const blocks = Array.from({ length: 4 }, () => new Map()), byId = new Map();

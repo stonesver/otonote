@@ -3,6 +3,7 @@ import { createGekisouLuckMachine, createScoringRandom } from './gekisou-luck.mj
 import { formalJudgementType } from './formal-judgement.mjs';
 import { createGekisouEffectState, advanceGekisouEffect } from './gekisou-skill-runtime.mjs';
 import { createTimingJudgementResolver } from './performance-scenarios.mjs';
+import { gekisouPreviousScoreFrameEnd } from './gekisou-timing.mjs';
 import { createLifeReplay, createComboReplay, createOrdinarySkillLifecycle } from './formal-performance-state.mjs';
 
 const f32 = Math.fround;
@@ -18,6 +19,11 @@ export function prepareGekisouEventFrames(rules, timeline, ranges, scenario, per
     wake.add(frame); wake.add(frame + 1);
     // Early input may insert a life command with a future authored time.
     wake.add(clock.indexAt(event.timeMs));
+    // Querying LIFE at an early note's authored time advances its cached
+    // prefix. A COMBO tier can change when the clock first reuses that
+    // prefix, at the start of the note's 40 ms bucket, before the note.
+    const bucketStart = clock.indexAt(gekisouPreviousScoreFrameEnd(event.timeMs) + 1);
+    if (frame < bucketStart) wake.add(bucketStart);
   }
   const delay = Math.max(...rules.tables.LiveJudgementTiming.map(r => r._afterMs));
   for (const range of ranges) {
@@ -28,7 +34,7 @@ export function prepareGekisouEventFrames(rules, timeline, ranges, scenario, per
   return [...wake].sort((a, b) => a - b);
 }
 
-/** Proven fixed PERFECT arrivals for ranking-only LUCK replay. Skills must
+/** Proven fixed PERFECT arrivals for ranking-only replay. Skills must
  * preserve these judgements and the truth of every life-dependent condition. */
 export function prepareGekisouPerfectInput(ranges, scenario, performanceInput) {
   const clock = createFrameClock({ frameRate: scenario.frameRate });
@@ -108,7 +114,8 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
     history: [], comboHistory: [], countCommands: [], previousLots: [], rushFactor: 0,
     effects: effects.filter(e => e.active && e.missionType === range.missionType).map(e => createGekisouEffectState(e, budgets.get(e.key))), luck: createGekisouLuckMachine(rules, { random }) }));
   const allEffects = states.flatMap(s => s.effects);
-  const sparse = eventDriven && !clock.frames && ranges.every(r => r.missionType === 2) && allEffects.every(e => e.eventDriven);
+  const sparse = eventDriven && !clock.frames && (ranges.every(r => r.missionType === 1) ||
+    ranges.every(r => r.missionType === 2)) && allEffects.every(e => e.eventDriven);
   let changed = false;
   // Operators consume the context synchronously. Reuse its callbacks instead
   // of allocating a context and four closures for every effect on every frame.

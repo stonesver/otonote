@@ -106,3 +106,24 @@ test('COMBO seeds retain lower-power count members alongside score and guard sup
   assert.ok(candidates.some(({ draft }) => draft.slots.some(s => s.memberCardId === 'member-card-6') &&
     [6, 7, 8].every(id => draft.slots.some(s => s.supportCardId === `support-card-${id}`))));
 });
+
+test('COMBO score teams can use an ordinary break correction from a different mission', async () => {
+  const { rules, chart } = fixture({ copies: 0, missions: [1, 1, 1] });
+  const t = rules.tables;
+  // The low-power snap's arena skill belongs to LUCK. Its ordinary skill
+  // converts GREAT by default, which cannot prevent a COMBO break.
+  t.SupportCard.push({ ...t.SupportCard[0], _id: 6, _supportSkillId01: 31, _gekisouSupportSkillId01: 31,
+    _performancePowerMax: 1, _technicPowerMax: 1, _visualPowerMax: 1 });
+  for (const id of [7, 8, 9]) t.SupportCard.push({ ...t.SupportCard[0], _id: id,
+    _gekisouSupportSkillId01: 16 + id - 7, _performancePowerMax: 2, _technicPowerMax: 2, _visualPowerMax: 2 });
+  const generate = () => generateArenaCandidates(rules, null, { ...stage, missions: [1, 1, 1] },
+    songsOf(chart), { cardScope: 'reference' });
+  const usesCorrection = c => c.draft.slots.some(s => s.supportCardId === 'support-card-6');
+  assert.equal((await generate()).some(usesCorrection), false);
+  for (const e of t.SupportSkillEffect.filter(e => e._supportSkillID === 31)) {
+    e._skillTargetIDs = t.SkillTarget.filter(t => t._skillTargetType === 4 && [1, 2].includes(t._judgement)).map(t => t._id);
+    e._effectValue = 3;
+  }
+  assert.ok((await generate()).some(c => usesCorrection(c) &&
+    [7, 8, 9].every(id => c.draft.slots.some(s => s.supportCardId === `support-card-${id}`))));
+});

@@ -28,9 +28,18 @@ export async function generateArenaCandidates(rules, profile, context, songs, { 
   const missionMembers = new Set(t.GekisouSkill.filter(s => s._gekisouMissionType === mission).map(s => s._id));
   const missionSupports = new Set(t.GekisouSupportSkill.filter(s => s._gekisouMissionType === mission).map(s => s._id));
   const members = input.inventory.memberCardIds.filter(id => missionMembers.has(power.card(id, 'member')._gekisouSkillID));
+  // Ordinary conversion precedes the task judgement. Even a support from
+  // another mission can turn a break into a hit and keep the LIFE tier.
+  const corrections = new Set();
+  if (mission === 1) {
+    const breaks = new Set(t.SkillTarget.filter(r => r._skillTargetType === 4 && [1, 2].includes(r._judgement)).map(r => r._id));
+    for (const e of t.SupportSkillEffect) if (e._skillEffectType === 12006 && e._effectValue >= 3 &&
+      e._skillTargetIDs.some(id => breaks.has(id))) corrections.add(e._supportSkillID);
+  }
+  const correctsBreak = card => corrections.has(card._supportSkillId01) || corrections.has(card._supportSkillId02);
   const supports = input.inventory.supportCardIds.filter(id => {
     const card = power.card(id, 'support');
-    return [card._gekisouSupportSkillId01, card._gekisouSupportSkillId02].some(id => missionSupports.has(id));
+    return correctsBreak(card) || [card._gekisouSupportSkillId01, card._gekisouSupportSkillId02].some(id => missionSupports.has(id));
   });
   const withEffect = type => supports.filter(id => {
     const card = power.card(id, 'support'), skills = [card._gekisouSupportSkillId01, card._gekisouSupportSkillId02];
@@ -46,7 +55,8 @@ export async function generateArenaCandidates(rules, profile, context, songs, { 
     if (score.size) {
       const prefer = edge => Number(score.has(edge.support));
       tasks.push({ name: '连击得分', members: [], supports: [], prefer });
-      for (const id of new Set([...withEffect(12006), ...withEffect(12004)]))
+      const ordinary = supports.filter(id => correctsBreak(power.card(id, 'support')));
+      for (const id of new Set([...withEffect(12006), ...withEffect(12004), ...ordinary]))
         tasks.push({ name: '连击得分与容错组合', members: [], supports: [id], prefer });
     }
   } else {
@@ -161,10 +171,11 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
   if (!evaluated.length) throw Error('候选队伍的技能暂不能完整计算，未生成推荐。');
   const summaries = songs.map(({ chart, ...song }) => ({ ...song, chartHash: stableSnapshotHash(chart) }));
   const ranked = rankArenaCandidates(evaluated, summaries);
-  return { version: 4, sourceReleaseId: rules.sourceReleaseId, stage: context, songs: summaries, performance,
+  const version = mission === 1 ? 5 : 4;
+  return { version, sourceReleaseId: rules.sourceReleaseId, stage: context, songs: summaries, performance,
     cardScope, skillPreferences: settings, preferredCandidateId: arenaPreferredCandidate(ranked, settings.preference),
     poolMode: 'one_difficulty_per_song', weightMeaning: 'evaluation_importance',
-    inputHash: stableSnapshotHash({ rules: stableSnapshotHash(sourceRules), profile, cardScope, skillPreferences: settings, stage: context, songs: summaries, performance, searchVersion: 4 }),
+    inputHash: stableSnapshotHash({ rules: stableSnapshotHash(sourceRules), profile, cardScope, skillPreferences: settings, stage: context, songs: summaries, performance, searchVersion: version }),
     method: 'pairwise_rank_envelope', generated: candidates.length, omitted, candidates: ranked,
     orderCount: 120, opponentModel: 'independent_rank_envelope', optimality: 'candidate_set_only' };
 }

@@ -18,6 +18,8 @@ const preferences={stable:'稳定达标',together:'尽量合做',easy:'低难度
 const profiles={ideal:'理想发挥',steady:'稳定发挥',practice:'练习发挥'};
 const modes={smart:'智能安排',single:'单项配队',multiple:'多项合做'};
 const title=t=>trialNames[t.group-1]??t.label;
+const sectionNames=['','COMBO','LUCK','JUST'];
+const songIds=plan=>[...new Set(plan.groups.flatMap(g=>g.charts.map(c=>c.trackId)))];
 const summary=tasks=>tasks.map(title).join('、');
 const hits=n=>n+' 局达标';
 const simulated=v=>'模拟 '+v.count+' 局，'+hits(v.joint);
@@ -397,8 +399,8 @@ export function openTrialTasks(host){
     const ids=new Set(plan.groups.flatMap(p=>p.charts.map(c=>c.id)));
     const songs=box('tt-column',line(node('h3','歌曲'),tabs({auto:'自动选歌',one:'指定歌曲'},opts.trackId?'one':'auto',v=>v==='auto'?change({trackId:''}):pickSong())));
     const picker=btn(null,pickSong,'tt-picker');
-    const pool=[...new Set(plan.groups.flatMap(g=>g.charts.map(c=>c.trackId)))];
-    picker.append(box('tt-covers',...pool.slice(0,4).map(id=>songArtwork(tracks.get(id)))),text(opts.trackId?tracks.get(opts.trackId)?.title:'全部可用歌曲',ids.size+' 张可选谱面'),'编辑');
+    const pool=songIds(plan);
+    picker.append(box('tt-covers',...pool.slice(0,4).map(id=>songArtwork(tracks.get(id)))),text(opts.trackId?tracks.get(opts.trackId)?.title:'当前分组可选 '+pool.length+' 首',ids.size+' 张可选谱面'),'编辑');
     const difficultyButtons=box('tt-tabs tool-options');
     for(const v of difficulties){
       const toggle=btn(v.toUpperCase(),()=>{
@@ -428,14 +430,37 @@ export function openTrialTasks(host){
   function pickSong(){
     const d=pop(host,'选择歌曲');
     const search=node('input');search.placeholder='搜索歌曲';search.type='search';
-    const pool=planTrials(data,selected,{...opts,trackId:''});
+    const pool=opts.trackId?planTrials(data,selected,{...opts,trackId:''}):plan;
+    const ids=songIds(pool);
+    const allowed=difficulties.filter(v=>opts.allowed.includes(v)).join(' / ').toUpperCase();
+    const scope=node('p',allowed+' · '+ids.length+' 首可选');
+    if(pool.groups.length===1){
+      const {mode,tasks}=pool.groups[0];
+      const sections=tasks.filter(t=>t.section).map(t=>sectionNames[t.section]);
+      const limits=[mode==='trial'?'仅限本期试炼曲':names[mode]];
+      const level=Math.max(...tasks.map(t=>t.levelFloor));
+      const difficulty=difficulties.findLast(v=>tasks.some(t=>t.difficulty===v));
+      for(const band of data.bands)if(tasks.some(t=>t.band===Number(band.id)))limits.push(band.name);
+      if(difficulty)limits.push(difficulty.toUpperCase()+' 及以上');
+      if(level)limits.push('Lv.'+level+' 及以上');
+      if(sections.length)limits.push('同一首歌需包含 '+sections.join('、')+' 段落');
+      scope.append(node('br'),limits.join(' · '));
+    }else if(pool.groups.length){
+      scope.append(node('br'),'合并显示各组可选歌曲，指定后会重新分组。');
+    }
     const list=box('tt-list');
-    for(const id of new Set(pool.groups.flatMap(p=>p.charts.map(c=>c.trackId)))){
+    for(const id of ids){
       const t=tracks.get(id),b=btn(null,()=>{d.close();change({trackId:id});},'tt-picker',opts.trackId===id);
       b.append(songArtwork(t),t.title);list.append(b);
     }
-    search.oninput=()=>{for(const b of list.children)b.hidden=!b.textContent.toLowerCase().includes(search.value.toLowerCase());};
-    d.body.append(search,btn('恢复自动选歌',()=>{d.close();change({trackId:''});}),list);d.open();
+    const empty=node('p',ids.length?'当前范围内没有匹配的歌曲。':selected.length?'请调整演出方式、任务或难度。':'请先选择任务。');
+    empty.hidden=ids.length>0;
+    search.oninput=()=>{
+      const term=search.value.trim().toLowerCase();
+      for(const b of list.children)b.hidden=!b.textContent.toLowerCase().includes(term);
+      empty.hidden=!!list.querySelector('button:not([hidden])');
+    };
+    d.body.append(scope,search,btn('恢复自动选歌',()=>{d.close();change({trackId:''});}),empty,list);d.open();
   }
   async function stagePicker(targets){
     const d=pop(host,'带入激奏舞台');
@@ -463,7 +488,7 @@ export function openTrialTasks(host){
         const hasScore=matched.some(t=>t.kind===123);
         const carry=memberBands?.every(id=>id===Number(band.id));
         const a=node('a',null,'tt-picker');
-        const mission=['','COMBO','LUCK','JUST'][resolved.stage.missions[0]];
+        const mission=sectionNames[resolved.stage.missions[0]];
         const goals=matched.map(t=>title(t)+' ≥ '+t.target.toLocaleString()).join(' · ');
         a.append(text(band.name+' · '+mission+' ×3',goals+' · '+(carry?'保留配对与队长':'按乐队重配')));
         a.onclick=()=>{

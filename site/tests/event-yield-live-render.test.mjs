@@ -278,7 +278,7 @@ test('challenge song switching preserves the selected cost and isolates re-pairi
  pick('points');assert.match(text(challenge()),/比默认推荐相同/);assert.doesNotMatch(text(challenge()),/比默认推荐(?:少|多)/,'pt comparison uses its own default continuation');
  // Use the selected cost for the single-chart handoff, and keep the ordinary team unchanged.
  pick('points');costs().children.find(n=>n.dataset.yieldStageCost==='200').listeners.click();
- const visibleStage=()=>costs().parentElement.children.find(n=>n.children.some(c=>c.className==='event-result-actions')&&!n.hidden);
+ const visibleStage=()=>costs().parentElement.children.find(n=>!n.hidden&&n.querySelectorAll('.event-result-actions').length);
  for (const cost of ['400','200']) {
   costs().children.find(n=>n.dataset.yieldStageCost===cost).listeners.click();
   const link=new URL(nodes(visibleStage()).find(n=>n.textContent==='本曲判档').href,globalThis.location);

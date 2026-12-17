@@ -199,7 +199,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  on(bySong,'click',()=>resultPage('songs'));
  on(analysis,'click',()=>resultPage('analysis'));
  on(yieldResults,'click',event=>{
-   if(event.target.closest('.task-event-plan-choice')){
+   if(!desktop.matches&&event.target.closest('.task-event-plan-choice')){
      resultPage('overview');
      resultTitle.scrollIntoView({block:'start'});
      overview.focus({preventScroll:true});
@@ -289,6 +289,10 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   }
   collapseBtn.querySelector('span').textContent=wide?'收起设置':'收起';
   footer.hidden=wide;
+  if(yieldResults.dataset.page){
+    resultTitle.hidden=wide;
+    resultPage(wide?'combined':'overview');
+  }
  }
  layoutSettings();
  on(desktop,'change',layoutSettings);
@@ -380,7 +384,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   if(!hasResults && !running && !q('.event-results-empty') && previous==='results')collapsed=false;
   if(hasResults && !isRush && !isQuick){
     set(bySong,yieldResults.querySelectorAll('.task-event-plan-choice').length>1?'逐曲结果':'方案筛选');
-    if(!yieldResults.dataset.page)resultPage('overview');
+    if(!yieldResults.dataset.page)resultPage(desktop.matches?'combined':'overview');
     else q('.event-alternatives').open=true;
   }
   previous=state;host.dataset.eventView=state;
@@ -461,7 +465,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   poolWarn.hidden=!needCards;
   poolWarn.title=needCards?(hasTeam?'可切换当前队伍':'卡库不足 5 成员/5 留影，请完善养成或切全卡库'):'';
 
-  resultTitle.hidden=isQuick||isRush||!hasResults;
+  resultTitle.hidden=desktop.matches||isQuick||isRush||!hasResults;
   rushTabs.hidden=!isRush||!hasResults;
   if(rushTabs.hidden)setRushPage(false);
   q('.task-challenge-result').hidden=!isRush||!hasResults;

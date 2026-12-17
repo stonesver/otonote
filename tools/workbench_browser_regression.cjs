@@ -168,6 +168,53 @@ async function checkPerformanceTabs(page, screen) {
   }
 }
 
+async function checkDesktopEventResults(browser,base){
+  const page=await browser.newPage({viewport:{width:1440,height:960}});
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const url=new URL('/global/zh-CN/tools/event-efficiency/?server=global-hmt&eventId=6',base);
+  for(const kind of ['member','support'])url.searchParams.set(kind+'s',[1,2,3,4,5].map(i=>kind+'-card-'+i).join(','));
+  await page.goto(url.href);
+  await page.locator('event-efficiency-tool.task-workbench:not([data-tool-pending])').waitFor();
+  await page.locator('[data-pool]').selectOption('selected',{force:true});
+  await page.locator('[data-yield-run]').click();
+  await page.locator('.event-action-dock.tc-finished').waitFor({timeout:90000});
+  const results=page.locator('[data-yield-results]');
+  const team=results.locator('.task-event-result-team:visible');
+  const pick=results.locator('.task-event-plan-choice').nth(12);
+  const heading=results.locator('.event-result-song:visible h4');
+  const breakdown=results.locator('.event-plan-details summary');
+  await breakdown.click();
+  await pick.click();
+  assert.equal(await pick.getAttribute('aria-pressed'),'true');
+  assert.equal(await pick.locator('.task-event-choice-title').textContent(),await heading.textContent());
+  assert.ok(await results.locator('.event-yield-table').isVisible());
+  assert.ok(await pick.evaluate(n=>n.parentElement.scrollTop>0));
+  assert.ok((await team.boundingBox()).x>(await pick.boundingBox()).x);
+  await breakdown.click();
+  await results.getByRole('tab',{name:'后续挑战'}).click();
+  assert.ok(await team.isVisible()&&await pick.isVisible());
+  await page.setViewportSize({width:390,height:860});
+  await page.locator('[data-yield-results][data-page=overview]').waitFor();
+  assert.ok(await team.isVisible()&&await pick.isHidden());
+  assert.equal(await pick.getAttribute('aria-pressed'),'true');
+  await page.setViewportSize({width:1101,height:860});
+  await pick.waitFor();
+  assert.ok(await team.isVisible());
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.locator('[data-event-task=challenge]').click();
+  await page.locator('.task-event-rush-levels button:visible').first().click();
+  await page.locator('[data-challenge-opt-scope]').selectOption('selected',{force:true});
+  await page.locator('[data-challenge-opt-objective]').selectOption('maximum_song_score',{force:true});
+  await page.locator('[data-challenge-opt-run]').click();
+  const choice=page.locator('.challenge-opt-tabs button').last();
+  await choice.click();
+  assert.ok((await page.locator('.challenge-opt-heading:visible').innerText()).includes(await choice.getAttribute('data-score')));
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('PASS desktop event results: chart selection, breakdown, phase, responsive layout and rush scores');
+}
+
 async function checkTeamCenter(browser,base) {
   const options={viewport:{width:360,height:760},isMobile:true,hasTouch:true};
   let page=await browser.newPage(options);
@@ -632,6 +679,7 @@ async function main() {
     }
     if(process.argv.includes('--trial'))return await checkTrial(browser,base);
     await checkTeamCenter(browser,base);
+    await checkDesktopEventResults(browser,base);
     for (const width of [1512,820,390,320]) {
       const page = await browser.newPage({viewport:{width,height:982}}), errors=[];
       page.on('pageerror', error => errors.push(error.message));

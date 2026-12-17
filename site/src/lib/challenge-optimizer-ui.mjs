@@ -69,7 +69,9 @@ export function setupChallengeOptimizer(tool){
       const title=`${label} · ${row.apTimingPlan?(hasApTimingInstructions(row.apTimingPlan)?'微操预计分':'正拍预计分'):maximum?'最高估计分':'平均估计分'}`;
       if(!reuse||cached.title!==title)heading.textContent=`${title}\n${fmt(row.value)}`;
       let tab=tabCache.get(id);if(!tab){tab=el('button');tab.type='button';tab.dataset.challengeTeamKey=id;tab.addEventListener('click',()=>{selectedTeam=id;render();});}
-      if(tab.textContent!==label)tab.textContent=label;tab.setAttribute('aria-pressed',String(row===selected));buttons.push(tab);nextTabs.set(id,tab);
+      if(tab.textContent!==label)tab.textContent=label;
+      tab.dataset.score=fmt(row.value);
+      tab.setAttribute('aria-pressed',String(row===selected));buttons.push(tab);nextTabs.set(id,tab);
       if(!reuse){
         card.append(heading);
         const chips=el('div',null,'challenge-opt-metrics');

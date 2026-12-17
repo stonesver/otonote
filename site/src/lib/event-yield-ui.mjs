@@ -23,6 +23,12 @@ const fmt=n=>Number(n).toLocaleString('zh-CN',{maximumFractionDigits:1});
 const gapText=n=>n===0?'相同':`${n>0?'少':'多'} ${fmt(Math.abs(n))}`;
 const selectedDifficulties=field=>field.multiple?[...field.selectedOptions].map(o=>o.value).filter(value=>value!=='all'):field.value;
 
+function teamColumn(tool,row,actions){
+ const column=el('div',null,'event-team-column');
+ column.append(eventTeamDetails(tool,row),actions);
+ return column;
+}
+
 export function eventYieldCompletionText(data){
  const complete=data.coverageComplete??data.complete,proofs=Object.values(data.globalProofs??{});
  const proven=complete&&!data.failures.length&&proofs.length>0&&proofs.every(p=>p.bestProven);
@@ -125,6 +131,8 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
  }
  function render(){
    scopeControls?.refresh?.();
+   const container=q('results'),combined=container.dataset.page==='combined';
+   const listTop=combined&&container.querySelector('.event-alternatives > .task-event-result-tabs')?.scrollTop;
    const view=[],focusedPlan=document.activeElement?.dataset?.yieldPlanKey,focusedFilter=document.activeElement?.dataset?.yieldResultFilter;
    const scopeNotes=[];
    if(q('rewards')?.checked&&tool.q('pool').value!=='reference')scopeNotes.push(`本期兑换 / pt 奖励卡已纳入候选，并不保证入选队伍。${eventRewardGrowthNote(q('reward-growth').value)}按获取后队伍比较，未扣兑换成本。`);
@@ -151,6 +159,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
    view.push(alternatives);
    const toolbar=el('div',null,'task-event-plan-sort');
    if(q('goal').value==='both'){const goals=el('div',null,'task-event-result-tabs task-event-goal-tabs');goals.setAttribute('role','group');goals.setAttribute('aria-label','收益优先候选');for(const [goal,name] of [['badges','道具优先'],['eventPoints','pt 优先']]){const button=el('button',name);button.type='button';button.setAttribute('aria-pressed',String(target===goal));button.addEventListener('click',()=>{displayGoal=goal;selectedPlan=null;render();});goals.append(button);}toolbar.append(goals);}
+   toolbar.append(el('strong',eligible.length>1?'逐曲结果':'方案筛选','event-list-title'));
    const controls=eventResultFilterControls({rows:eligible,tracks:tool.data.tracks,filters:displayFilters,open:filtersOpen,onOpen:open=>{filtersOpen=open;if(open)mountEventBandIcons(q('results'),bandIcons);},onChange:changeFilters});
    const count=el('small');toolbar.append(controls.trigger,count);
    if(scopeNotes.length){
@@ -201,7 +210,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
      tab.setAttribute('aria-pressed',String(row===selected));
      tab.addEventListener('click',()=>{
        selectedPlan=plan;render();
-       mountedPlan?.article.scrollIntoView({block:'start',behavior:'instant'});
+       if(container.dataset.page!=='combined')mountedPlan?.article.scrollIntoView({block:'start',behavior:'instant'});
      });
      tabs.append(tab);
      const gapRow=el('span',null,'task-event-choice-gap');for(const [key,label] of [['badges','道具'],['eventPoints','pt']]){const value=differenceLabel[key],cell=el('span');cell.dataset.gap=value===0?'equal':value>0?'less':'more';cell.append(el('small',label),el('b',value===0?'持平':`${value>0?'−':'+'}${fmt(Math.abs(value))}`));gapRow.append(cell);}tab.append(gapRow);
@@ -224,11 +233,13 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
      const perUnit=cost>0?`${ordinary?'每火道具':'道具 / 挑战 pt'} ${fmt(row.total.badges/cost)}`:'';
      const factsParts=[eventName,ordinary?`${row.spentFire} 火 · ${row.normalPlays} 次${trialSong?'试炼':'普通'}${row.continuation?' · '+row.continuation.plays+' 次挑战':''}`:`每次 ${row.reward.challengeCost} 挑战 pt`,perUnit].filter(Boolean);
      const factsBar=el('div',null,'event-plan-facts-bar');
-     factsBar.append(el('p',factsParts.join(' · '),'event-plan-facts'),eventYieldBreakdown(row));
+     const detail=eventYieldBreakdown(row);
+     detail.open=container.dataset.page==='analysis'||(combined&&!!container.querySelector('.event-plan-details')?.open);
+     factsBar.append(el('p',factsParts.join(' · '),'event-plan-facts'),detail);
      metrics.append(factsBar);
      const ordinaryPanel=el('section',null,'event-stage-panel');
-     ordinaryPanel.append(eventPlanHeading(tool.data,row,{label:trialSong?'试炼演出':ordinary?'普通演出':'挑战演出',referenceCache}),eventTeamDetails(tool,row));
-     const apply=el('button',row.reward.mode==='challenge'?'使用挑战方案':trialSong?'使用试炼方案':'使用普通方案','ui-btn-soft');apply.type='button';apply.addEventListener('click',()=>applyEventPlan(tool,row,row.reward.mode));const actions=el('div',null,'event-result-actions');actions.append(apply,eventTeamSaveButton(row.draft,`${row.song.title} · 收益队伍`));if(!trialSong)actions.append(stageLink(row));ordinaryPanel.append(actions);
+     ordinaryPanel.append(eventPlanHeading(tool.data,row,{label:trialSong?'试炼演出':ordinary?'普通演出':'挑战演出',referenceCache}));
+     const apply=el('button',row.reward.mode==='challenge'?'使用挑战方案':trialSong?'使用试炼方案':'使用普通方案','ui-btn-soft');apply.type='button';apply.addEventListener('click',()=>applyEventPlan(tool,row,row.reward.mode));const actions=el('div',null,'event-result-actions');actions.append(apply,eventTeamSaveButton(row.draft,`${row.song.title} · 收益队伍`));if(!trialSong)actions.append(stageLink(row));ordinaryPanel.append(teamColumn(tool,row,actions));
      if(row.continuation){
        const section=el('section',null,'event-recommendations event-stage-panel');
        const switcherBar=el('div',null,'event-challenge-song-switcher');
@@ -276,7 +287,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
            const panel=el('section');panel.hidden=String(stage.cost)!==activeCost;stagePanels.push(panel);
            const stageTab=el('button',`${stage.cost} pt × ${stage.plays} 次`);stageTab.type='button';stageTab.dataset.yieldStageCost=String(stage.cost);stageTab.setAttribute('aria-pressed',String(String(stage.cost)===activeCost));stageTab.addEventListener('click',()=>{for(const n of stagePanels)n.hidden=n!==panel;for(const b of stageTabs.children)b.setAttribute('aria-pressed',String(b===stageTab));rememberChoice('cost',String(stage.cost));});stageTabs.append(stageTab);
            const r=stage.row;
-           panel.append(eventPlanHeading(tool.data,r,{label:'挑战演出',plays:stage.plays,referenceCache}),eventChallengeBreakdown(stage),eventTeamDetails(tool,r));
+           panel.append(eventPlanHeading(tool.data,r,{label:'挑战演出',plays:stage.plays,referenceCache}),eventChallengeBreakdown(stage));
            const use=el('button','用这十张重配挑战','ui-btn-soft');use.type='button';
            use.addEventListener('click',()=>{
              q('challenge-scope').value='saved';
@@ -288,7 +299,7 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
            });
            const stageActions=el('div',null,'event-result-actions');
            stageActions.append(use,eventTeamSaveButton(r.draft,`${r.song.title} · 后续挑战`),stageLink(r,stage.cost));
-           panel.append(stageActions);stageArea.append(panel);
+           panel.append(teamColumn(tool,r,stageActions));stageArea.append(panel);
          }
        };
        for(const option of options){
@@ -321,7 +332,8 @@ export function setupEventYieldOptimizer(tool,{createScopeControls=setupEventSco
      const cached=viewCache.get(index);if(cached?.signature===signature&&node.outerHTML!==undefined)view[index]=cached.node;
      nextView.set(index,{signature,node:view[index]});
    }
-   const container=q('results');reconcileCalculationView(container,view);
+   reconcileCalculationView(container,view);
+   if(listTop&&tabs.isConnected)tabs.scrollTop=listTop;
    if(filtersOpen)mountEventBandIcons(container,bandIcons);
    if(focusedPlan)for(const button of container.querySelectorAll('.task-event-plan-choice'))if(button.dataset.yieldPlanKey===focusedPlan&&document.activeElement!==button)button.focus({preventScroll:true});
    if(focusedFilter)for(const control of container.querySelectorAll('.event-result-filter-control'))if(control.dataset.yieldResultFilter===focusedFilter&&document.activeElement!==control)control.focus({preventScroll:true});

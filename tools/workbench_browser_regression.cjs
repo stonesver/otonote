@@ -101,6 +101,14 @@ async function checkEventSettings(page, width) {
   const phase=page.locator('.tc-phase');
   const disclosure=phase.locator('summary').first();
   const challenge=page.locator('[data-yield-challenge-settings]');
+  const follow=page.locator('.event-col-right .tc-follow-songs');
+  const custom=follow.locator('[data-yield-custom-range]');
+  assert.ok(await custom.isChecked()&&await custom.isVisible());
+  assert.ok(await follow.locator('.tc-follow-track').first().isVisible());
+  assert.ok(await follow.locator('.calculation-scope').isHidden());
+  await follow.locator('.tc-follow-edit').click();
+  assert.ok(await follow.getByLabel('后续挑战歌单').isVisible());
+  await follow.locator('.tc-follow-edit').click();
   assert.equal(await challenge.isVisible(),desktop);
   assert.equal(await page.locator('[data-yield-level]').isVisible(),desktop);
   assert.equal(await page.locator('[data-yield-card-bands]').isVisible(),desktop);
@@ -113,11 +121,12 @@ async function checkEventSettings(page, width) {
   await disclosure.click();
   assert.equal(await phase.locator('[data-yield-basis]').inputValue(),'expectedScore');
   await phase.getByRole('button',{name:'只比较当前阶段'}).click();
-  assert.ok(await challenge.isHidden());
+  assert.ok(await challenge.isHidden()&&await follow.isHidden());
   await phase.getByRole('button',{name:'普通＋后续挑战'}).click();
-  assert.ok(await challenge.isVisible());
+  assert.ok(await challenge.isVisible()&&await follow.isVisible());
 
   await clickPinnedEventTab(page,'[data-event-task=challenge]');
+  assert.ok(await follow.isHidden());
   assert.ok(await page.locator('.task-event-rush-songs').isVisible());
   await page.locator('[data-event-task=team]').click();
 }
@@ -177,6 +186,20 @@ async function checkDesktopEventResults(browser,base){
   await page.goto(url.href);
   await page.locator('event-efficiency-tool.task-workbench:not([data-tool-pending])').waitFor();
   await page.locator('[data-pool]').selectOption('selected',{force:true});
+  const follow=page.locator('.tc-follow-songs');
+  const tracks=follow.locator('.tc-follow-track');
+  const ordinary=page.locator('[data-event-calculation-scope] .calculation-scope-summary');
+  const mainCount=await ordinary.textContent();
+  await tracks.first().click();
+  const chosen=await follow.locator('.tc-follow-track[aria-pressed=true]').allTextContents();
+  assert.ok(chosen.length>0&&chosen.length===await tracks.count()-1);
+  assert.equal(await ordinary.textContent(),mainCount);
+  const custom=follow.locator('[data-yield-custom-range]');
+  await custom.uncheck();
+  assert.ok(await tracks.first().isHidden());
+  assert.ok((await follow.locator('header small').textContent()).startsWith((chosen.length+1)+' 首'));
+  await custom.check();
+  assert.equal(await tracks.first().getAttribute('aria-pressed'),'false');
   await page.locator('[data-yield-run]').click();
   await page.locator('.event-action-dock.tc-finished').waitFor({timeout:90000});
   const results=page.locator('[data-yield-results]');
@@ -194,6 +217,8 @@ async function checkDesktopEventResults(browser,base){
   await breakdown.click();
   await results.getByRole('tab',{name:'后续挑战'}).click();
   assert.ok(await team.isVisible()&&await pick.isVisible());
+  const options=await results.locator('.event-challenge-song-name:visible').allTextContents();
+  assert.deepEqual(options.slice(1).sort(),chosen.sort());
   await page.setViewportSize({width:390,height:860});
   await page.locator('[data-yield-results][data-page=overview]').waitFor();
   assert.ok(await team.isVisible()&&await pick.isHidden());

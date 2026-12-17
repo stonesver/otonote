@@ -1,3 +1,4 @@
+import {eventScoreSongs} from './scoring-rules/event-efficiency.mjs';
 import {eventTimestamp,eventCountdown,formatEventTime,eventTimeLabel} from './event-time.mjs';
 import {currentServerContext} from './game-servers.mjs';
 import {heading,mountRange} from './team-settings.mjs';
@@ -121,7 +122,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  planHeader.append(goalTitle);
  colLeft.append(planHeader,fields,quickError);
 
- // Column 2: Song card & filters + collapsible follow-up challenge fold (and challenge conditions in rush mode)
+ // Keep score and roster settings in the plan. Both song pools share the song column.
  const filters=el('details',null,'task-condition-group event-song-filters-group'),filtersHeading=el('summary','等级、乐队与属性筛选');
  filters.append(filtersHeading,field('[data-yield-level]'),q('[data-yield-song-filters]'));
  context.querySelector('.task-event-song-footer').hidden=true;
@@ -137,7 +138,75 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  challengeConditions.classList.add('event-rush-options');
  context.querySelector('header h2').replaceWith(heading('song','歌曲'));
  rushSongs.querySelector('h2').replaceWith(heading('song','本期活动曲'));
- colRight.append(context,...(sharedScope?[sharedScope]:[]),filters,rushSongs);
+ const challengeSongs=el('section',null,'tc-follow-songs');
+ const challengeHeader=el('header'),challengeCount=el('small');
+ challengeCount.setAttribute('role','status');
+ const customRange=continuation.querySelector('[data-yield-custom-range]');
+ challengeHeader.append(el('h3','后续挑战曲'),challengeCount,customRange.closest('label'));
+ const choices=el('div',null,'tc-follow-tracks');
+ choices.setAttribute('role','group');choices.setAttribute('aria-label','本期挑战曲多选');
+ const rangeOptions=el('div',null,'tc-follow-playlist'),rangeLabel=button('歌单筛选','tc-follow-edit');
+ rangeOptions.id='tc-follow-playlist';
+ rangeLabel.setAttribute('aria-controls',rangeOptions.id);
+ function expandPlaylist(open){
+   rangeOptions.hidden=!open;
+   rangeLabel.setAttribute('aria-expanded',String(open));
+ }
+ on(rangeLabel,'click',()=>expandPlaylist(rangeOptions.hidden));
+ const scopeRoot=continuation.querySelector('.calculation-scope'),challengeScope=scopeRoot.playlistController;
+ rangeOptions.append(scopeRoot);
+ const challengeDifficulty=continuation.querySelector('[data-yield-challenge-difficulty]').closest('label');
+ const challengeLevel=continuation.querySelector('[data-yield-challenge-level]').closest('label');
+ challengeDifficulty.firstChild.textContent='可打难度';
+ challengeLevel.firstChild.textContent='最高谱面等级';
+ challengeSongs.append(challengeHeader,choices,challengeDifficulty,challengeLevel,rangeLabel,rangeOptions);
+ colRight.append(context,...(sharedScope?[sharedScope]:[]),filters,challengeSongs,rushSongs);
+ let songsEvent;
+ function refreshChallengeSongs(){
+   const eventId=Number(q('[data-event]').value);
+   if(songsEvent!==eventId){
+     songsEvent=eventId;
+     expandPlaylist(false);
+     choices.replaceChildren();
+     for(const id of new Set(eventScoreSongs(host.data.rules.tables,eventId).map(r=>'music-'+r._liveMusicId))){
+       const track=host.data.tracks.find(t=>t.id===id);
+       if(!track)continue;
+       const choice=button(null,'tc-follow-track');
+       choice.dataset.track=id;
+       if(track.jacketUrl){
+         const cover=el('img');cover.src=track.jacketUrl;cover.alt='';choice.append(cover);
+       }
+       choice.append(el('span',track.title),svgIcon('M3 8l3 3 7-7'));
+       choices.append(choice);
+     }
+   }
+   const pool=challengeScope.snapshot;
+   const custom=customRange.checked;
+   choices.hidden=rangeLabel.hidden=!custom;
+   const entries=custom&&pool&&pool.source.kind!=='all'?challengeScope.currentEntries():null;
+   set(challengeCount,pool?.chartCount?pool.songCount+' 首 · '+pool.chartCount+' 张谱面':
+     entries?.length===0?'请选择歌曲':'暂无匹配谱面');
+   challengeCount.classList.toggle('is-empty',!pool?.chartCount);
+   if(!custom){expandPlaylist(false);return;}
+   for(const choice of choices.children){
+     const selected=!!pool&&(!entries||entries.some(e=>e.trackId===choice.dataset.track));
+     const filtered=selected&&!pool.candidates.some(c=>c.trackId===choice.dataset.track);
+     choice.toggleAttribute('data-filtered',filtered);
+     choice.title=choice.textContent+(filtered?' · 当前条件下无匹配谱面':'');
+     choice.setAttribute('aria-pressed',String(selected));
+     choice.disabled=!pool;
+   }
+   const named=pool?.source.kind==='playlist'||pool?.source.kind==='recommended';
+   set(rangeLabel,named?pool.title:'歌单筛选');
+   if(!pool)expandPlaylist(true);
+ }
+ on(choices,'click',event=>{
+   const choice=event.target.closest('button');
+   if(!choice)return;
+   const trackId=choice.dataset.track,entries=challengeScope.currentEntries();
+   challengeScope.applyEntries(choice.getAttribute('aria-pressed')==='true'
+     ?entries.filter(e=>e.trackId!==trackId):[...entries,{trackId,difficulties:'all'}]);
+ });
  const poolField=field('[data-pool]'),rushPoolField=field('[data-challenge-opt-scope]');
  const updateRange=sharedScope && mountRange(host,sharedScope,filters);
  if(sharedScope)context.querySelector('header').after(sharedScope.parentElement);
@@ -426,7 +495,8 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   const songFilters=q('[data-yield-song-filters]');if(songFilters)songFilters.hidden=q('[data-mode]').value!=='ordinary'||q('[data-yield-songs]').value==='selected';
   const showCont=!trial&&!isQuick&&!isRush&&ordinary&&q('[data-yield-stages]').value==='cycle';
   field('[data-yield-starting]').hidden=trial||isQuick||isRush||!ordinary;
-  continuation.hidden=!showCont;continuationFold.hidden=isQuick||isRush;
+  challengeSongs.hidden=continuation.hidden=!showCont;continuationFold.hidden=isQuick||isRush;
+  if(showCont)refreshChallengeSongs();
   continuationSummary.firstElementChild.textContent=trial||!ordinary?'判档方式':'判档与后续挑战';
 
   const bandCount=isRush?multiCount('[data-challenge-opt-member-band]')+multiCount('[data-challenge-opt-support-band]'):multiCount('[data-yield-member-band]')+multiCount('[data-yield-support-band]');

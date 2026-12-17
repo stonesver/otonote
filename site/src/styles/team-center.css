@@ -34,7 +34,6 @@ team-center-nav { display:grid; gap:8px; margin:0 auto 12px; color:var(--theme-t
 .tc-target-report { padding:12px; }
 .tc-target-report select { max-width:100%; width:100%; }
 .tc-target-report p { display:grid; gap:2px; font-size:13px; }
-.event-simple-view [data-yield-challenge-settings] .tc-challenge-range { display:flex; align-items:center; flex-direction:row; gap:8px; }
 .event-simple-view [data-yield-independent] { min-width:0; padding:8px; }
 .event-simple-view [data-yield-independent] select { max-width:100%; }
 .event-simple-view [data-yield-team-preview] .task-pairing { max-height:240px; overflow:auto; }

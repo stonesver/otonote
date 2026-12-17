@@ -1,4 +1,5 @@
 ---
+import {teamToolJson} from '../runtime/tool-startup.mjs';
 import { catalog, getAsset } from '../lib/catalog';
 import { sharedTeamData } from '../lib/shared-team-data.mjs';
 const covers = [81, 69, 68, 58, 60].map(id => getAsset(catalog.supportCards.find(card => card.masterId === id)?.primaryAssetId)?.previewUrl);
@@ -8,11 +9,11 @@ import { arenaSkillRoles } from '../lib/arena-skill-policy.mjs';
 import formalRules from '../data/formal-scoring-rules.json';
 const available = scoringRulesAvailable(formalRules, catalog.release.id);
 const data = available ? sharedTeamData() : { bands: [] };
-const client = JSON.stringify({ ...data,
+const client = available ? teamToolJson(Astro.locals, { ...data,
   tracks: catalog.musicTracks.map(t => ({ id:t.id, title:t.title, bandIds:t.bandIds, jacketUrl:getAsset(t.jacketAssetId)?.previewUrl })),
   charts: catalog.musicCharts.map(c => ({ id:c.id, trackId:c.trackId, difficulty:c.difficulty, displayLevel:c.displayLevel, analysisDataUrl:c.analysisDataUrl })),
   attributes: catalog.cardTaxonomy.attributes.map(a => ({ code:a.code, name:a.names[catalog.release.locale] }))
-}).replaceAll('<', '\\u003c');
+}) : '';
 ---
 {available ? <arena-team-workbench>
   <script is:inline type="application/json" data-arena-data set:html={client} />

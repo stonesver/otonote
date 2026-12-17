@@ -144,6 +144,17 @@ export function registerToolTeamContext(host, spec) {
   host.teamWorkspaceContext = context;
   activeContext = context;
   const listen = (target, type, fn) => target.addEventListener(type, fn, {signal:abort.signal});
+  if (spec.data.loadCards) {
+    // Share the read with the editor, which owns visible loading and errors.
+    const warm = () => spec.data.loadCards?.().catch(() => {});
+    listen(document, 'team-workspace:open', warm);
+    // Leave immediate song navigation free of optional card traffic.
+    if (typeof requestIdleCallback === 'function' && !navigator.connection?.saveData) {
+      setTimeout(() => requestIdleCallback(() => {
+        if (host.isConnected && !document.hidden) warm();
+      }), 500);
+    }
+  }
   listen(host, 'click', event => {
     const open = event.target.closest('[data-open-team-workspace]');
     if (open) { event.preventDefault(); openTeamWorkspace(open.dataset.openTeamWorkspace || 'teams'); }

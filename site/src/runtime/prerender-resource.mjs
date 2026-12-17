@@ -1,5 +1,5 @@
 import {renderToString, renderContext} from './astro.mjs';
-import {localizeHtmlWithStats} from '../lib/html-localizer.ts';
+import {artifact,artifactGlob} from './content.mjs';
 import {routeParams} from './routes.mjs';
 
 export async function renderPageResource(input, app, context, options = {}) {
@@ -17,7 +17,7 @@ export async function renderPageResource(input, app, context, options = {}) {
   const entry = (await page.getStaticPaths({})).find(p => Object.entries(params).every(([key, value]) => p.params[key] === value));
   if (!entry) return new Response('', {status:404});
   let html = await renderToString(renderContext(url, params, app), page.default, entry.props, {}, false);
-  if (context.locale === 'en') html = localizeHtmlWithStats(html, 'en').html;
+  if (context.locale === 'en') html = (await import('../lib/html-localizer.ts')).localizeHtmlWithStats(html, 'en').html;
   options.signal?.throwIfAborted();
   return new Response(html, {headers:{'Content-Type':'text/html; charset=utf-8'}});
 }
@@ -27,8 +27,16 @@ export async function renderPageResource(input, app, context, options = {}) {
 export async function renderTeamPage(url, app, context) {
   const find = path => app.routes.find(item => item.pattern === path.replace(/^\/|\/$/g, ''));
   const route = find(url.pathname.slice(context.base.length));
-  const page = await import(new URL(route.module, app.root).href);
-  let html = await renderToString(renderContext(url, {}, app), page.default, {}, {}, true);
-  if (context.locale === 'en') html = localizeHtmlWithStats(html, 'en').html;
-  return {html, css:new URL(route.css, app.root).href, initialCss:new URL(find(context.route).css, app.root).href};
+  const profile=app.dataProfiles[route.dataProfile];
+  // The first visit may still need the card and skill collections. Start
+  // them together instead of discovering each after the previous await.
+  const [page] = await Promise.all([
+    import(new URL(route.module, app.root).href),
+    ...profile.files.map(name=>artifact(name,{optional:true})),
+    ...profile.groups.map(pattern=>artifactGlob(pattern))
+  ]);
+  const teamInputs = {};
+  let html = await renderToString(renderContext(url, {}, app, {teamInputs}), page.default, {}, {}, true);
+  if (context.locale === 'en') html = (await import('../lib/html-localizer.ts')).localizeHtmlWithStats(html, 'en').html;
+  return {html, teamInputs, css:new URL(route.css, app.root).href, initialCss:new URL(find(context.route).css, app.root).href};
 }

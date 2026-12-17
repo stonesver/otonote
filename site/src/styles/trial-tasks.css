@@ -31,6 +31,18 @@ event-efficiency-tool[data-trial-active] {
     &:focus{outline:none}
   }
   & .tt-guide-entry{white-space:nowrap}
+  & .tt-spotlight{
+    position:fixed;z-index:90;pointer-events:none;border-radius:var(--ds-radius-md);
+    outline:2px solid var(--theme-accent);
+    box-shadow:0 0 0 150vmax color-mix(in srgb,var(--theme-shadow-color) 26%,transparent);
+    &[data-outside]{visibility:hidden}
+  }
+  & .tt-dock:has(.tt-guide){
+    flex-wrap:wrap;row-gap:6px;
+    & .tt-guide{flex:0 0 100%}
+    & .tt-guide button{min-height:28px;font-size:13px}
+    & .tt-text{flex:1}
+  }
   & .tt-pages button.tt-guide-entry{color:var(--theme-accent)}
   & :is(.tt-line,.tt-buttons,.tt-bar,.tt-dock,.tt-track){display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
   & .tt-presets{flex-wrap:wrap}
@@ -224,6 +236,7 @@ event-efficiency-tool[data-trial-active] {
     & .tt-column>.tt-line:first-child .tt-tabs{flex-basis:60%}
     & .tt-column+.tt-column{border-left:none;border-top:1px solid var(--edge);margin-top:12px;padding:12px 0 0}
     & .tt-dock{padding:8px 44px 8px 11px}
+    & .tt-dock:has(.tt-guide){left:10px;right:52px;width:auto;transform:none;padding-inline:9px}
     & .tt-dock button{font-size:14px}
     & .tt-dock .tt-text{font-size:13px}
   }

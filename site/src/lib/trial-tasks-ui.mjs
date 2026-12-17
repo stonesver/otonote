@@ -75,7 +75,7 @@ export function openTrialTasks(host){
   const cards=new Map([...data.memberCards,...data.supportCards].map(c=>[c.id,c]));
   let profile,event,levels,open,selected=[],plan,undo,worker,group=0,page='top',song=0,variant=0;
   const results=new Map();
-  let guideStep=0,invite=true;
+  let guideStep=0,invite=true,guideTimer,clearSpotlight;
   let saving=false,batchHome=null;
   const opts={how:'smart',ids:[],partitions:[],mode:'auto',strategy:'stable',allowed:['hard','expert'],scope:'owned',
     profile:'steady',sectionRank:3,trackId:'',bandId:0,allHeal:false,team:''};
@@ -83,9 +83,8 @@ export function openTrialTasks(host){
     profile=currentServerContext().serverId?store.read():null;
     event=readTrial(profile,eventId);
     levels=completedLevels(tasks,event);
-    const waiting=guideStep===1&&!open?.length;
     open=availableTasks(tasks,levels);
-    if(waiting&&open.length)guideStep=2;
+    if(guideStep===1&&open.length)guideStep=2;
   }
   function check(expected=event??null){
     const current=readTrial(store.read(),eventId);
@@ -128,7 +127,7 @@ export function openTrialTasks(host){
   let reportDraft;
   host.trialView={
     suspend(){
-      stop();guideStep=0;
+      stop();endStep();guideStep=0;
       host.classList.remove('tt-show-report');root.remove();
     },
     resume(){
@@ -231,7 +230,10 @@ export function openTrialTasks(host){
       }
       if(choose.children.length>1)d.body.append(choose);
     }
-    d.body.append(box('tt-bar',btn('账号同步',()=>{d.close();sync();}),main('完成',()=>d.close())));
+    d.body.append(box('tt-bar',btn('账号同步',()=>{d.close();sync();}),main('完成',()=>{
+      d.close();
+      if(guideStep===1&&open.length)moveGuide(2);
+    })));
     d.open();
   }
   function syncLabel(){
@@ -309,24 +311,29 @@ export function openTrialTasks(host){
     }
     d.body.append(box('tt-bar',btn('取消',()=>d.close()),submit));d.open();
   }
-  function change(patch){
+  function change(patch,advanceFrom,allowMore=false){
     if(['ids','how','strategy','mode'].some(k=>k in patch))opts.partitions=[];
-    Object.assign(opts,patch);reset();
+    const advance=guideStep===advanceFrom;
+    if(advance&&!allowMore)guideStep++;
+    Object.assign(opts,patch);reset(false,advance&&allowMore);
+    if(advance&&allowMore&&selected.length&&(guideStep===2||!plan.blocked.length)){
+      // Leave time for another task or difficulty before moving the focus.
+      guideTimer=setTimeout(()=>moveGuide(advanceFrom+1),1400);
+    }
   }
-  function reset(top=false){
+  function reset(top=false,keepScroll=false){
     worker?.terminate();worker=null;batchHome=null;results.clear();group=song=variant=0;page='top';
     const min=Math.min(...open.map(t=>t.level));
     selected=opts.how==='smart'?open.filter(t=>t.level===min):open.filter(t=>opts.ids.includes(t.id));
     opts.ids=selected.map(t=>t.id);
     plan=planTrials(data,selected,opts);
     try{sessionStorage.setItem(key,JSON.stringify(opts));}catch{ /* Keep the current plan in memory. */ }
-    render();
-    if(guideStep)revealGuide();
-    else if(top)scrollTop();
+    render(!keepScroll);
+    if(top&&!guideStep)scrollTop();
   }
   function scrollTop(){window.scrollTo({top:0,behavior:'instant'});}
   function taskGrid(){
-    const choices=tabs(modes,opts.how,how=>change({how,ids:how==='single'?[selected[0]?.id??open[0]?.id]:opts.ids,trackId:''}));
+    const choices=tabs(modes,opts.how,how=>change({how,ids:how==='single'?[selected[0]?.id??open[0]?.id]:opts.ids,trackId:''},how==='smart'?2:null));
     const cells=box('tt-cards');
     for(const p of levels){
       const t=tasks.find(t=>t.group===p.group&&t.level===p.level+1);
@@ -334,13 +341,13 @@ export function openTrialTasks(host){
       const on=opts.ids.includes(t.id);
       const b=btn(null,()=>{
         const multi=opts.how==='multiple';
-        change({how:multi?'multiple':'single',ids:multi?(on?opts.ids.filter(id=>id!==t.id):[...opts.ids,t.id]):[t.id],trackId:''});
+        change({how:multi?'multiple':'single',ids:multi?(on?opts.ids.filter(id=>id!==t.id):[...opts.ids,t.id]):[t.id],trackId:''},2,multi);
       },'tt-task',on);
       b.disabled=!open.includes(t);b.dataset.group=t.group;
       b.append(line(node('b',title(t)),node('strong',trialLevel(t.level))),node('small',b.disabled?'等待其他类别解锁':details(t)));
       cells.append(b);
     }
-    const action=opts.how==='multiple'?btn(selected.length===open.length?'清空':'全选可做',()=>change({ids:selected.length===open.length?[]:open.map(t=>t.id),trackId:''})):btn('全部进度',progress);
+    const action=opts.how==='multiple'?btn(selected.length===open.length?'清空':'全选可做',()=>change({ids:selected.length===open.length?[]:open.map(t=>t.id),trackId:''},2,true)):btn('全部进度',progress);
     const hint=line(node('small',opts.how==='smart'?'已选进度最低的 '+selected.length+' 项':'已选 '+selected.length+' 项'),action);
     hint.classList.add('tt-selection');
     return box('tt-target',line(node('h2','本局目标'),choices),cells,hint);
@@ -407,7 +414,7 @@ export function openTrialTasks(host){
     if(opts.partitions.length)config.append(line(node('small','已按回放拆分任务'),btn('恢复自动分组',()=>change({partitions:[]}))));
     if(plan.blocked.length)config.append(line(node('p',summary(plan.blocked)+' 暂无匹配谱面，请调整演出方式或难度。'),btn('重设选曲',()=>change({mode:'auto',trackId:'',allowed:difficulties}))));
     const ids=new Set(plan.groups.flatMap(p=>p.charts.map(c=>c.id)));
-    const songs=box('tt-column tt-songs',line(node('h3','歌曲'),tabs({auto:'自动选歌',one:'指定歌曲'},opts.trackId?'one':'auto',v=>v==='auto'?change({trackId:''}):pickSong())));
+    const songs=box('tt-column tt-songs',line(node('h3','歌曲'),tabs({auto:'自动选歌',one:'指定歌曲'},opts.trackId?'one':'auto',v=>v==='auto'?change({trackId:''},3):pickSong())));
     const picker=btn(null,pickSong,'tt-picker');
     const pool=songIds(plan);
     picker.append(box('tt-covers',...pool.slice(0,4).map(id=>songArtwork(tracks.get(id)))),text(opts.trackId?tracks.get(opts.trackId)?.title:'当前分组可选 '+pool.length+' 首',ids.size+' 张可选谱面'),'编辑');
@@ -415,7 +422,7 @@ export function openTrialTasks(host){
     for(const v of difficulties){
       const toggle=btn(v.toUpperCase(),()=>{
         const allowed=opts.allowed.includes(v)?opts.allowed.filter(x=>x!==v):[...opts.allowed,v];
-        if(allowed.length)change({allowed});else showWorkbenchToast('至少保留一种难度');
+        if(allowed.length)change({allowed},3,true);else showWorkbenchToast('至少保留一种难度');
       },'',opts.allowed.includes(v));
       toggle.dataset.difficulty=v;
       difficultyButtons.append(toggle);
@@ -427,9 +434,9 @@ export function openTrialTasks(host){
     team.append(fields);
     if(fixed){
       const saved=teams.read().teams;
-      fields.append(select('固定队伍',{'':'当前活动队伍',...Object.fromEntries(saved.map(t=>[t.id,t.name]))},opts.team,team=>change({team})));
+      fields.append(select('固定队伍',{'':'当前活动队伍',...Object.fromEntries(saved.map(t=>[t.id,t.name]))},opts.team,team=>change({team},4)));
     }else{
-      fields.append(select('卡库范围',{owned:'我的卡库',reference:'全卡库 · 满养成参考',selected:'当前十张卡重配',charts:'只推荐谱面'},opts.scope,scope=>change({scope})));
+      fields.append(select('卡库范围',{owned:'我的卡库',reference:'全卡库 · 满养成参考',selected:'当前十张卡重配',charts:'只推荐谱面'},opts.scope,scope=>change({scope},4)));
       if(opts.scope==='owned'&&!profile?.inventory?.memberCardIds.length)team.append(line(node('small','尚未导入卡库，可选全卡库参考。'),btn('同步',sync)));
       if(selected.some(t=>t.kind===156))fields.append(select('恢复偏好',{auto:'智能生存',heal:'全奶 · 5 张恢复留影'},opts.allHeal?'heal':'auto',v=>change({allHeal:v==='heal'})));
       if(selected.some(isGekisouGoal))fields.append(select('成员范围',{0:'允许混编',...Object.fromEntries(data.bands.map(b=>[b.id,b.name]))},opts.bandId,v=>change({bandId:+v})));
@@ -460,7 +467,7 @@ export function openTrialTasks(host){
     }
     const list=box('tt-list');
     for(const id of ids){
-      const t=tracks.get(id),b=btn(null,()=>{d.close();change({trackId:id});},'tt-picker',opts.trackId===id);
+      const t=tracks.get(id),b=btn(null,()=>{d.close();change({trackId:id},3);},'tt-picker',opts.trackId===id);
       b.append(songArtwork(t),t.title);list.append(b);
     }
     const empty=node('p',ids.length?'当前范围内没有匹配的歌曲。':selected.length?'请调整演出方式、任务或难度。':'请先选择任务。');
@@ -470,7 +477,7 @@ export function openTrialTasks(host){
       for(const b of list.children)b.hidden=!b.textContent.toLowerCase().includes(term);
       empty.hidden=!!list.querySelector('button:not([hidden])');
     };
-    d.body.append(scope,search,btn('恢复自动选歌',()=>{d.close();change({trackId:''});}),empty,list);d.open();
+    d.body.append(scope,search,btn('恢复自动选歌',()=>{d.close();change({trackId:''},3);}),empty,list);d.open();
   }
   async function stagePicker(targets){
     const d=pop(host,'带入激奏舞台');
@@ -627,7 +634,11 @@ export function openTrialTasks(host){
       else if(!item||page==='songs')result.append(node('small',summary(p.tasks)));
     }
     if(plan.groups.length>results.size)result.append(btn('计算其余 '+(plan.groups.length-results.size)+' 组',runRemaining,'ui-btn-outline'));
-    result.append(tabs({top:'推荐方案',songs:'逐曲结果',analysis:'详细分析'},page,v=>{page=v;render();scrollTop();},'tt-pages'));
+    result.append(tabs({top:'推荐方案',songs:'逐曲结果',analysis:'详细分析'},page,v=>{
+      page=v;
+      if(guideStep===6)guideStep=7;
+      render();scrollTop();
+    },'tt-pages'));
     const pool=report.pool;
     if(page!=='songs'&&(item?.excluded.length||item?.omitted)){
       const coverage=node('details');
@@ -754,19 +765,47 @@ export function openTrialTasks(host){
     }
     result.append(box('tt-split',info,team));return result;
   }
-  function revealGuide(){
-    const bar=root.querySelector('.tt-guide');
-    bar?.scrollIntoView({block:matchMedia('(max-width:760px)').matches?'start':'nearest',behavior:'instant'});
+  function endStep(){
+    clearTimeout(guideTimer);
+    clearSpotlight?.();
+    clearSpotlight=null;
+  }
+  function spotlight(bar,area){
+    const frame=box('tt-spotlight');
+    frame.setAttribute('aria-hidden','true');
+    const nav=host.querySelector('.tc-modes'),dock=root.querySelector('.tt-dock');
+    const events=new AbortController();
+    const {signal}=events;
+    function align(){
+      const rect=area.getBoundingClientRect(),hint=bar.getBoundingClientRect();
+      const top=Math.max(nav.getBoundingClientRect().bottom+3,Math.min(rect.top,hint.top)-4);
+      const bottom=Math.min(dock&&dock!==area?dock.getBoundingClientRect().top-4:innerHeight,rect.bottom+4);
+      const left=Math.min(rect.left,hint.left)-4,right=Math.max(rect.right,hint.right)+4;
+      Object.assign(frame.style,{top:top+'px',left:left+'px',width:(right-left)+'px',height:Math.max(0,bottom-top)+'px'});
+      frame.toggleAttribute('data-outside',bottom<=top);
+    }
+    const observer=new ResizeObserver(align);
+    for(const el of [area,bar,nav,dock])if(el)observer.observe(el);
+    window.addEventListener('scroll',align,{signal,passive:true});
+    window.addEventListener('resize',align,{signal});
+    window.addEventListener('pointerdown',()=>clearTimeout(guideTimer),{signal});
+    window.addEventListener('keydown',e=>{
+      clearTimeout(guideTimer);
+      if(e.key==='Escape'&&!document.querySelector('dialog[open],:popover-open'))moveGuide(0);
+    },{signal});
+    root.append(frame);
+    align();
+    clearSpotlight=()=>{events.abort();observer.disconnect();frame.remove();};
   }
   function moveGuide(step){
+    endStep();
     guideStep=step;
     root.querySelector('.tt-guide')?.remove();
     root.querySelector('.tt-guide-entry')?.remove();
-    const current=showGuide();
+    const current=showGuide(true);
     current.focus({preventScroll:true});
-    if(step)revealGuide();
   }
-  function showGuide(){
+  function showGuide(reveal){
     const report=results.get(group);
     const unknown=levels.some(p=>p.level==null);
     if(!report&&!open.length&&!unknown){guideStep=0;return;}
@@ -784,18 +823,20 @@ export function openTrialTasks(host){
           return;
         }
       }
-      const entry=btn('使用引导',()=>moveGuide(report?5:1),'tt-link tt-guide-entry');
+      const entry=btn('使用引导',()=>moveGuide(report?6:1),'tt-link tt-guide-entry');
       if(report)root.querySelector('.tt-pages').append(entry);
       else if(unknown)root.querySelector('.tt-buttons').prepend(entry);
       else root.querySelector('.tt-progress>.tt-line:last-child small').after(entry);
       return entry;
     }
-    if(report&&guideStep<5)guideStep=5;
-    if(!report&&(guideStep>=5||guideStep>2&&!selected.length))guideStep=2;
-    if(guideStep===4&&plan.blocked.length)guideStep=3;
+    const missing=opts.scope==='owned'&&!profile?.inventory?.memberCardIds.length;
+    if(report&&guideStep<6)guideStep=6;
+    if(!report&&(guideStep>=6||guideStep>2&&!selected.length))guideStep=2;
+    if(guideStep===5&&missing)guideStep=4;
+    if((guideStep===4||guideStep===5)&&plan.blocked.length)guideStep=3;
     if(unknown)guideStep=1;
     const step=guideStep;
-    const heading=['','确认进度','本局目标','选歌范围','生成推荐','看懂推荐','打完再记录'][step];
+    const heading=['','确认进度','本局目标','选歌范围','选择队伍','生成推荐','看懂推荐','打完再记录'][step];
     let target=root,description,next;
     if(step===1){
       description=unknown?
@@ -804,41 +845,54 @@ export function openTrialTasks(host){
       if(!unknown)next='选目标';
     }else if(step===2){
       target=root.querySelector('.tt-setup');
-      description=selected.length?'「智能安排」优先选进度最低的类别。「单项配队」专攻一类，「多项合做」可勾选几项一起打。':'请勾选至少一项任务，或点「智能安排」自动选目标。';
+      description=!selected.length?'请勾选至少一项任务，或点「智能安排」自动选目标。':
+        opts.how==='multiple'?'连续勾选想合做的任务，停一下就会进入选歌。':
+        opts.how==='single'?'点选这局想完成的一类任务，选好后会自动进入选歌。':
+        '点「智能安排」优先做进度最低的任务，也可选「单项配队」专攻一类，或「多项合做」一起打。';
       if(selected.length)next='选歌曲';
     }else if(step===3){
       target=root.querySelector('.tt-songs');
       description=plan.blocked.length?'有任务找不到匹配谱面。试试多选几种难度，或点「重设选曲」放宽范围。':
-        '勾选能稳定通过的难度。「自动选歌」按任务筛选，「指定歌曲」只能从本次可选曲目里挑。';
+        '勾选能稳定通过的难度，或点「自动选歌」沿用当前难度。「指定歌曲」只能从本次可选曲目里挑。';
       if(!plan.blocked.length)next='选队伍';
     }else if(step===4){
       target=root.querySelector('.tt-roster');
-      const missing=opts.scope==='owned'&&!profile?.inventory?.memberCardIds.length;
       description=missing?'还没有卡库。把「卡库范围」改为「只推荐谱面」就能先选歌，或选「全卡库」看满养成参考。':
-        (opts.scope==='charts'?'只筛选谱面，不模拟队伍。':opts.scope==='fixed'?'选一支已有队伍，按原阵容评估。':
-          opts.scope==='reference'?'满养成参考可能用到你没有的卡。':'按所选卡库配队，也可以改为「只推荐谱面」。')+
-        '点底部「'+root.querySelector('.tt-dock .ui-btn-primary').textContent+'」开始。';
+        opts.scope==='charts'?'只筛选谱面，不模拟队伍。':opts.scope==='fixed'?'选一支已有队伍，按原阵容评估。':
+          opts.scope==='reference'?'满养成参考可能用到你没有的卡。':'按所选卡库配队，也可以改为「只推荐谱面」。';
+      if(!missing)next='沿用';
     }else if(step===5){
+      target=root.querySelector('.tt-dock');
+      description='点下方「'+target.querySelector('.ui-btn-primary').textContent+'」'+
+        (opts.scope==='charts'?'筛选符合条件的谱面，不模拟队伍。':'开始模拟。任务不兼容时会分组推荐。');
+    }else if(step===6){
       const groups=plan.groups.length;
       description=(groups>1?'任务分成 '+groups+' 组，点「总览」切换，每组分开打。':'')+
         (report.evaluations.length?'同一局通关并完成本组所有目标才算达标。「详细分析」可逐局查看，达标局数不代表个人成功率。':
           opts.scope==='charts'?'这里只列出符合条件的谱面。想看同局达标情况，点「修改条件」换成配队模式。':'本组未能评估队伍，请查看原因并修改条件。');
       next='如何记录';
     }else{
-      description='在游戏里打完本组后，点底部「记录本局结果」，只勾选实际通过的项目。确认后每类升一级，仅保存在本机。';
+      target=root.querySelector('.tt-dock');
+      description='打完再点「记录本局结果」，只勾选实际通过的项目。每类升一级，仅保存在本机。';
     }
-    const close=btn(step===6?'完成引导':'关闭',()=>moveGuide(0));
-    if(step!==6)close.setAttribute('aria-label','关闭引导');
-    const bar=box('tt-guide',node('span',step+' / 6','ui-tag ui-tag--accent'),node('b',heading),
-      step!==1&&step!==5&&btn('上一步',()=>moveGuide(step-1)),
+    const close=btn(step===7?'完成引导':'关闭',()=>moveGuide(0));
+    if(step!==7)close.setAttribute('aria-label','关闭引导');
+    const bar=box('tt-guide',node('span',step+' / 7','ui-tag ui-tag--accent'),node('b',heading),
+      step!==1&&step!==6&&btn('上一步',()=>moveGuide(step-1)),
       next&&btn(next,()=>moveGuide(step+1),'ui-btn-soft'),close,node('p',description));
     bar.tabIndex=-1;
     bar.setAttribute('role','region');
     bar.setAttribute('aria-label','试炼引导 · '+heading);
     target.prepend(bar);
+    const area=step===2?root.querySelector('.tt-target'):target===root?root.querySelector('.tt-panel'):target;
+    if(reveal&&!target.matches('.tt-dock')){
+      bar.scrollIntoView({block:matchMedia('(max-width:760px)').matches?'start':'nearest',behavior:'instant'});
+    }
+    spotlight(bar,area);
     return bar;
   }
-  function render(){
+  function render(reveal=false){
+    endStep();
     const dock=box('tt-dock ui-dock');
     host.classList.toggle('tt-show-report',root.isConnected&&results.has(group));
     root.replaceChildren();
@@ -867,7 +921,7 @@ export function openTrialTasks(host){
       root.append(status());
       if(!open.length){
         if(levels.every(r=>r.level!=null))root.append(box('tt-panel',node('h2','本期任务已全部完成')));
-        showGuide();
+        showGuide(reveal);
         return;
       }
       root.append(settings());
@@ -876,7 +930,7 @@ export function openTrialTasks(host){
       dock.append(text(selected.length+' 项任务 · '+plan.groups.length+' 组',plan.groups.map(p=>names[p.mode]).join(' / ')),runButton);
     }
     root.append(dock);
-    if(!worker)showGuide();
+    if(!worker)showGuide(reveal);
     const current=root.querySelector('.tt-groups [aria-pressed=true]');
     if(current){
       const rail=current.parentElement;

@@ -57,7 +57,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     listen(this.q('edit'), 'click', () => { this.q('settings').open = true; this.q('settings').scrollIntoView({ block: 'start' }); this.q('settings').querySelector('summary').focus(); });
     listen(this.q('method-open'), 'click', () => {
       this.q('method-intro').textContent = this.missionType === 2 ? '按随机抽样计算整场平均分，兼顾 LUCK 点数与 RUSH 得分。'
-        : this.missionType === 1 ? '各段按最高 COMBO 比名次。断连会清零当前计数，已达到的最高值保留。'
+        : this.missionType === 1 ? '各段按最高 COMBO 比名次。断连会清零当前计数，已达到的最高值保留。会尝试换队长、换卡和重配留影，最终按完整复算的候选推荐。'
         : '看整场得分，也看 JUST 带来的名次奖励。';
       this.q('method-comparison').textContent = this.missionType === 2
         ? '使用固定完整队伍作为参考对手，分别比较技能初阶、进阶与满级三个场景。逐次抽样保留 LUCK 点数与 RUSH 得分的关联，按名次结算后取平均；推荐在三个场景中选错队损失较小的方案，同时保留各场景高分队。分别更换我方、对手抽样并交叉复核，只给仍影响推荐的一侧补算。可加入保存的自配队，在相同条件下比较并探索替换。参考对手不是实际匹配人群，第一率不是实战胜率。自动完成后结束，停止后可续接。'
@@ -467,9 +467,10 @@ class ArenaTeamWorkbench extends HTMLElement {
         if (data.type === 'progress') {
           const p = data.progress; this.q('progress').value = p.completed / p.total;
           if (this.stopRequested) return;
-          const phases = { 'luck-reference-generate': '生成完整参考对手', 'luck-reference': '回放参考对手', 'luck-reference-validate': '复核参考对手', 'luck-screen': 'LUCK 初筛', 'luck-expand': '探索新的配队组合', 'luck-neighbours': '比较替换方案', 'luck-refine': '复算前列队伍', 'luck-validate': '独立抽样复核' };
+          const phases = { 'combo-screen': `第 ${p.round} 轮初筛换卡与队长方案`, 'combo-refine': `第 ${p.round} 轮复算入围队伍`,
+            'luck-reference-generate': '生成完整参考对手', 'luck-reference': '回放参考对手', 'luck-reference-validate': '复核参考对手', 'luck-screen': 'LUCK 初筛', 'luck-expand': '探索新的配队组合', 'luck-neighbours': '比较替换方案', 'luck-refine': '复算前列队伍', 'luck-validate': '独立抽样复核' };
           const progressText = p.phase === 'generate' ? `生成候选 ${p.completed} / ${p.total} · 已保留 ${p.candidates} 队`
-            : `${phases[p.phase] ?? '比较队伍'} ${p.completed} / ${p.total}${p.candidates ? ` · 已比较 ${p.candidates} 队` : ''}${p.pending ? ` · 待探索 ${p.pending} 队` : ''}`;
+            : `${phases[p.phase] ?? '比较队伍'} ${p.completed} / ${p.total}${p.candidates ? ` · ${p.round ? '本批' : '已比较'} ${p.candidates} 队` : ''}${p.pending ? ` · 待探索 ${p.pending} 队` : ''}`;
           this.status(progressText);
           if (!this.report?.candidates?.length) {
             this.updateLoadingState(p.phase === 'generate' ? '正在生成候选队伍…' : `${phases[p.phase] ?? '正在比较候选队伍'}…`, progressText);
@@ -678,6 +679,10 @@ class ArenaTeamWorkbench extends HTMLElement {
       }
     } else {
       chips.push(`已比较 ${report.evaluated ?? report.candidates.length} 队`, `展示 ${report.candidates.length} 支候选`, `${report.songs.length} 首评估曲`);
+    }
+    if (report.refinement) {
+      const { rounds, screened, rescored } = report.refinement;
+      detailNotes.push(`围绕推荐队调整队长、成员和留影，共 ${rounds} 轮。用 10 种技能顺序初筛 ${screened} 队，${rescored} 队进入完整复算。最终只比较跑完 120 种顺序的队伍，未穷举全部组合。`);
     }
     if (report.search?.completion) {
       const { status, tolerance } = report.search.completion;

@@ -13,46 +13,77 @@ export function arenaRankingSample(rules, sample, missions, participantCount) {
  * cannot rank below weaker tuples; identical tuples must share rank. We allow
  * all other rank pairs, including unproven opponent realizations. This is an
  * upper bound on regret, not a distribution or an exact feasible-match model. */
-export function sectionRegret(candidate, alternative) {
+function sectionLoss(candidate, alternative, ranks) {
   const comparison = compareGekisouSection(candidate, alternative, candidate.missionType);
-  let loss = -Infinity, ranks;
-  for (let a = 0; a < candidate.bonuses.length; a++) for (let b = 0; b < alternative.bonuses.length; b++) {
-    if (comparison === 0 ? a !== b : comparison < 0 ? a > b : a < b) continue;
-    const next = alternative.bonuses[b] - candidate.bonuses[a];
-    if (next > loss) { loss = next; ranks = [a + 1, b + 1]; }
+  let loss = -Infinity;
+  for (let a = 0; a < candidate.bonuses.length; a++) {
+    const start = comparison > 0 ? 0 : a;
+    const end = comparison < 0 ? alternative.bonuses.length : a + 1;
+    for (let b = start; b < end; b++) {
+      const next = alternative.bonuses[b] - candidate.bonuses[a];
+      if (next > loss) {
+        loss = next;
+        if (ranks) { ranks[0] = a + 1; ranks[1] = b + 1; }
+      }
+    }
   }
-  return { loss, ranks };
+  return loss;
+}
+
+export function sectionRegret(candidate, alternative) {
+  const ranks = [];
+  return { loss: sectionLoss(candidate, alternative, ranks), ranks };
+}
+
+// Materialize the per-song witness only for the worst alternative. Screening
+// hundreds of replacements otherwise allocates ranks for every pair/sample.
+function songLoss(row, other, witness) {
+  let subtotal = 0;
+  for (let i = 0; i < row.samples.length; i++) {
+    const a = row.samples[i], b = other.samples[i];
+    let delta = b.noteScore - a.noteScore;
+    for (let j = 0; j < a.sections.length; j++) delta += sectionLoss(a.sections[j], b.sections[j]);
+    subtotal += delta;
+    if (witness && (!witness.worstSample || delta > witness.worstSample.delta)) {
+      witness.worstSample = { sampleIndex: i, delta, ranks: a.sections.map((section, j) => sectionRegret(section, b.sections[j]).ranks) };
+    }
+  }
+  return subtotal / row.samples.length;
 }
 
 /** Each candidate has rows in the same song/sample/order sequence. Opponents
  * can vary across those rows. Maximize over ONE alternative after aggregating
  * the entire pool, never splice per-song winners into an unattainable team. */
 export function rankArenaCandidates(candidates, songs) {
+  return extendArenaRanking([], candidates, songs);
+}
+
+// For unchanged songs and samples, each incumbent already has its maximum
+// over all other incumbents. Only pairs involving a new team can change it.
+export function extendArenaRanking(previous, additions, songs) {
+  const candidates = previous.concat(additions);
   if (!candidates.length) throw Error('没有完整可计算的候选队伍');
   const totalWeight = songs.reduce((sum, song) => sum + song.weight, 0);
   const aggregate = (candidate, fn) => candidate.songs.reduce((sum, row, s) =>
     sum + songs[s].weight / totalWeight * row.samples.reduce((n, sample) => n + fn(sample), 0) / row.samples.length, 0);
-  const result = candidates.map(candidate => {
-    let worstLoss = 0, alternativeId = candidate.id, witness = [];
-    for (const alternative of candidates) {
+  const result = candidates.map((candidate, index) => {
+    const incumbent = index < previous.length;
+    let worstLoss = incumbent ? candidate.worstLoss : 0, worst = candidate;
+    for (const alternative of incumbent ? additions : candidates) {
       if (alternative.id === candidate.id) continue;
       let loss = 0;
-      const differences = candidate.songs.map((row, s) => {
-        let subtotal = 0, worstSample = null;
-        for (let i = 0; i < row.samples.length; i++) {
-          const a = row.samples[i], b = alternative.songs[s].samples[i];
-          const sections = a.sections.map((section, j) => sectionRegret(section, b.sections[j]));
-          const delta = b.noteScore - a.noteScore + sections.reduce((n, section) => n + section.loss, 0);
-          subtotal += delta;
-          if (!worstSample || delta > worstSample.delta) worstSample = { sampleIndex: i, delta, ranks: sections.map(section => section.ranks) };
-        }
-        const meanLoss = subtotal / row.samples.length;
-        loss += meanLoss * songs[s].weight / totalWeight;
-        return { songIndex: s, meanLoss, worstSample };
-      });
-      if (loss > worstLoss) { worstLoss = loss; alternativeId = alternative.id; witness = differences; }
+      for (let s = 0; s < songs.length; s++) {
+        loss += songLoss(candidate.songs[s], alternative.songs[s]) * songs[s].weight / totalWeight;
+      }
+      if (loss > worstLoss) { worstLoss = loss; worst = alternative; }
     }
-    return { ...candidate, worstLoss, alternativeId, witness,
+    if (incumbent && worst === candidate) return candidate;
+    const witness = worst === candidate ? [] : candidate.songs.map((row, songIndex) => {
+      const detail = { songIndex };
+      detail.meanLoss = songLoss(row, worst.songs[songIndex], detail);
+      return detail;
+    });
+    return { ...candidate, worstLoss, alternativeId: worst.id, witness,
       sameRankScore: aggregate(candidate, sample => sample.noteScore + sample.sections.reduce((sum, section) => sum + section.bonuses.at(-1), 0)),
       firstRankScore: aggregate(candidate, sample => sample.noteScore + sample.sections.reduce((sum, section) => sum + section.bonuses[0], 0)),
       noteScore: aggregate(candidate, sample => sample.noteScore)

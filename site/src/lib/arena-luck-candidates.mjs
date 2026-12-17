@@ -1,3 +1,4 @@
+import { arenaSlotReplacements } from './arena-team-replacements.mjs';
 import { createFormationCalculator } from './scoring-rules/formation-power.mjs';
 import { resolveSearchInput } from './scoring-rules/formation-input.mjs';
 import { maximumPairing } from './scoring-rules/maximum-pairing.mjs';
@@ -163,17 +164,8 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
           // visited. Interrupted proposals must not enter `seen` or disappear
           // from the next attempt when the session resumes.
           if (shouldStop()) return null;
-          if (i !== 2) { const slots = structuredClone(candidate.draft.slots); [slots[i], slots[2]] = [slots[2], slots[i]]; propose(candidate, slots, '队长调整'); }
-          for (let j = i + 1; j < 5; j++) {
-            const slots = structuredClone(candidate.draft.slots);
-            [slots[i].supportCardId, slots[j].supportCardId] = [slots[j].supportCardId, slots[i].supportCardId]; propose(candidate, slots, '留影重配');
-          }
-          const character = power.card(candidate.draft.slots[i].memberCardId, 'member')._characterID;
-          for (const id of members.filter(id => power.card(id, 'member')._characterID === character)) {
-            const slots = structuredClone(candidate.draft.slots); slots[i].memberCardId = id; propose(candidate, slots, cardRoles.get(id).join('＋') || '普通成员替换');
-          }
-          for (const id of supports.filter(id => !candidate.draft.slots.some(s => s.supportCardId === id))) {
-            const slots = structuredClone(candidate.draft.slots); slots[i].supportCardId = id; propose(candidate, slots, cardRoles.get(id).join('＋') || '普通留影替换');
+          for (const { slots, name, id } of arenaSlotReplacements(candidate.draft.slots, i, input.inventory, power)) {
+            propose(candidate, slots, id ? cardRoles.get(id).join('＋') || `普通${name}` : name);
           }
           await yieldControl();
         }

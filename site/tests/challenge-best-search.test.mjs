@@ -194,8 +194,27 @@ test('card-domain challenge search matches a native oracle with optional members
  }
  assert.ok(count>=7200);
  for(const [objective,metric] of [['maximum_song_score','maximumScore'],['expected_song_score','expectedScore']]){
-  const result=await optimizeChallenge({...f,objective,maxEvaluations:0});
+  const progress=[];
+  const result=await optimizeChallenge({...f,objective,maxEvaluations:0,onProgress:p=>{
+    if(p.phase==='practical-result'||p.phase==='event-exact')progress.push(p.bestCandidate);
+  }});
   assert.equal(result.certifiedSearch.bestProven,true);assert.equal(result.results[0].value,maxima[metric]);
+  assert.ok(progress.length);
+  for(const [i,row] of progress.entries()){
+    assert.equal(row.orderCount,120);
+    assert.equal(row.value,row[metric]);
+    if(i)assert.ok(row.value>=progress[i-1].value);
+  }
+  for(const [i,row] of result.results.entries()){
+    if(i)assert.ok(row.value<=result.results[i-1].value);
+    assert.deepEqual(row.draft.modifiers.growth,f.inventory.growth);
+    const replay=song.calculate(row.draft);
+    assert.equal(row.value,replay[metric]);
+    assert.equal(row.expectedScore,replay.expectedScore);
+    assert.equal(row.maximumScore,replay.maximumScore);
+    assert.equal(row.minimumScore,replay.minimumScore);
+    assert.deepEqual(row.bestOrder,replay.bestOrder);
+  }
   const session=createChallengeSearchSession({...f,objective,maxEvaluations:1});
   let paused=await session.run();
   for(let i=0;i<2000&&!paused.certifiedSearch.bestProven;i++)paused=await session.run();

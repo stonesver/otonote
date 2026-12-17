@@ -31,7 +31,7 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
   const characterFor = cardDomains ? new Map(rules.tables.MemberCard.map(row=>[`member-card-${row._id}`,row._characterID])) : null;
   const models = await compilePairingModels(rules, input, { eventAdapters, signal, yieldControl, pairCache, pairCacheKey, modelCache });
   if (!models) return { results: seeds, optimality: 'incomplete', searchStatus: 'cancelled', evaluated: 0 };
-  const song = createFormalSongCalculator(rules, chart, { eventAdapters });
+  const song = createFormalSongCalculator(rules, chart, { eventAdapters, sparseFactors: cardDomains });
   const evaluator = createCandidateEvaluator({ rules, chart, objective, eventAdapters,
     performanceScenario:draft.modifiers?.performanceScenario }, apTiming ? {} : { song });
   const resolver = createFormalSkillResolver(rules, {dynamic:apTiming}), pairSkills = new Map(), maxima = [];
@@ -122,9 +122,21 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
       const characters=new Map(members.map(id=>[characterFor.get(id),id]));
       // Every required card remains compulsory in the exact power matching.
       // Other cards of its character cannot belong to any legal team here.
-      model={...model,edges:model.edges.filter(e=>!state.memberExcluded.includes(e.member)&&!state.supportExcluded.includes(e.support)
-        &&(!characters.has(e.character)||characters.get(e.character)===e.member)
-        &&(members.length<5||members.includes(e.member))&&(supports.length<5||supports.includes(e.support)))};
+      // compilePairingModels flattens one complete support row per member.
+      // Filter each axis once, preserving the original edge and tie order.
+      const columns = [];
+      const pool = input.inventory.supportCardIds;
+      for (let i = 0; i < pool.length; i++) {
+        if (!state.supportExcluded.includes(pool[i]) && (supports.length < 5 || supports.includes(pool[i]))) columns.push(i);
+      }
+      const edges = [];
+      for (let i = 0; i < model.edges.length; i += pool.length) {
+        const { member, character } = model.edges[i];
+        if (state.memberExcluded.includes(member) || (characters.has(character) && characters.get(character) !== member)
+          || (members.length === 5 && !members.includes(member))) continue;
+        for (const column of columns) edges.push(model.edges[i + column]);
+      }
+      model = { ...model, edges };
       options.requiredMembers=members;options.requiredSupports=supports;
     }
     const hint=!state.required.length&&!state.forbidden.length?rootHints.get(state.leader):null;
@@ -180,16 +192,18 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
       active.delete(state);
       if(worst&&compareCandidates(state.upper,worst)>=0)continue;
       if(state.needsBonusCandidate){state.solution=solveBonus(state,primary);state.needsBonusCandidate=false;}
-      const candidate = draftFromPairing(input, state.leader, state.solution.edges);
-      const key = 'full:' + signature(candidate);
+      let draft;
+      const candidateDraft = () => draft ??= draftFromPairing(input, state.leader, state.solution.edges);
       // A partition's bound covers many teams; its maximum-power representative
       // can be much weaker. Bound THIS complete team before paying for 120
       // native order replays. Still partition the state when it cannot win.
       const candidateUpper = !bonusFor && scoreBoundOptions.jointPowerBound && worst
-        ? scoreBound.withCutoff({...state,required:state.solution.edges.map(e=>e.key)},{...models.find(m=>m.leader===state.leader),edges:state.solution.edges},state.solution,()=>candidate,worst.value)
+        ? scoreBound.withCutoff({...state,required:state.solution.edges.map(e=>e.key)},{...byLeader.get(state.leader),edges:state.solution.edges},state.solution,candidateDraft,worst.value)
         : Infinity;
       if (worst && candidateUpper <= worst.value) candidateBoundPruned++;
       else {
+        const candidate = candidateDraft();
+        const key = 'full:' + signature(candidate);
         let raw = scoreCache?.get(key);
         if (raw) { scoreCacheHits++; if(scoreCounters)scoreCounters.scoreCacheHits++; }
         else { fullScoreCalculations++; raw=evaluator.score(candidate);scoreCache?.set(key,raw);if(scoreCounters)scoreCounters.scoreCalculations++; }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {timingFixture,fixedBoostTimingFixture} from './helpers/ap-timing-fixture.mjs';
 import {createApTimingCalculator,apTimingPerformance,apTimingClocks} from '../../packages/scoring/scoring-rules/ap-timing-plan.mjs';
+import {createApTimingReplay} from '../../packages/scoring/scoring-rules/ap-timing-replay.mjs';
 import {createPerformanceSongCalculator} from '../../packages/scoring/scoring-rules/formal-performance-replay.mjs';
 import {createFormalSongCalculator} from '../../packages/scoring/scoring-rules/formal-song-score.mjs';
 import {createFormalSkillResolver} from '../../packages/scoring/scoring-rules/formal-skills.mjs';
@@ -22,14 +23,40 @@ test('score-only AP replay equals the full frame-by-frame replay, including roll
     const empty={order:[0,1,2,3,4],adjustments:[]};
     const calculator=createPerformanceSongCalculator(rules,chart,{performance:apTimingPerformance(timeline,empty)});
     const prepared=calculator.prepare(draft);
+    const score=createApTimingReplay(rules,timeline,prepared);
     for(const frameRate of [60,120])for(const phaseMs of [0,1/6,frameRate===60?16.5:8.166666666666666]){
       for(const order of [[0,1,2,3,4],[4,3,2,1,0]])for(const offsets of [[0],[-40,20],[20,-20,0]]){
         const adjustments=timeline.events.filter(e=>e.type===1 && e.kind==='authored').map((e,i)=>({scoreIndex:e.scoreIndex,timingOffsetMs:offsets[i%offsets.length]}));
         const replay=calculator.withPerformance(apTimingPerformance(timeline,{order,adjustments},{frameRate,phaseMs}));
-        assert.equal(replay.calculateScore(draft,prepared),replay.calculate(draft).expectedScore,`${make.name} ${frameRate} ${phaseMs} ${order} ${offsets}`);
+        const expected=replay.calculate(draft).expectedScore;
+        const label=`${make.name} ${frameRate} ${phaseMs} ${order} ${offsets}`;
+        assert.equal(replay.calculateScore(draft,prepared),expected,label);
+        assert.equal(score({order,adjustments},{frameRate,phaseMs}),expected,label);
       }
     }
   }
+});
+
+test('generated AP scores match every clock and bias with dense, reversed and simultaneous inputs',()=>{
+  const {rules,chart,draft}=timingFixture();
+  chart.notes=[944,971,991,1001,1011,1011,1039,1050,1078,1090,1120,1159,1180,1210].map((tick,i)=>
+    ({id:String(i),type:'tap',tick,position:(i%4)*4,size:4}));
+  rules.tables.LiveComboScoreBonus=[{_comboBonusType:0,_requiredComboCount:3,_bonusFactor:.3}];
+  for(const row of rules.tables.LiveSkillEffect){row._effectValue=3001;row._activationTimeSecond=.109;}
+  const timeline=createFormalSongCalculator(rules,chart).timeline;
+  const plan={order:[0,1,2,3,4],adjustments:timeline.events.map(({scoreIndex})=>
+    ({scoreIndex,timingOffsetMs:scoreIndex%2===0?20:-40}))};
+  const engine=createPerformanceSongCalculator(rules,chart,{performance:apTimingPerformance(timeline,plan)});
+  const prepared=engine.prepare(draft),score=createApTimingReplay(rules,timeline,prepared);
+  for(const frameRate of [60,120])for(const phaseMs of apTimingClocks(frameRate))for(const biasMs of [-5,0,5]){
+    const condition={frameRate,phaseMs,biasMs};
+    const replay=engine.withPerformance(apTimingPerformance(timeline,plan,condition));
+    assert.equal(score(plan,condition),replay.calculate(draft).expectedScore,JSON.stringify(condition));
+  }
+  const outside={...plan,adjustments:[{scoreIndex:0,timingOffsetMs:200}]};
+  assert.equal(score(outside,{frameRate:60}),null);
+  prepared.skills[0].supportEffects.push({type:12006,targets:[5],value:3});
+  assert.equal(createApTimingReplay(rules,timeline,prepared),null);
 });
 
 test('complete order/policy score covers independent native replay of every declared uniform policy',()=>{

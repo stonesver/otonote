@@ -47,7 +47,9 @@ export function arenaSongPreview(song, { rank, opponents }) {
   return {
     score: samples.reduce((sum, sample) => sum + sample.score, 0) / samples.length,
     sections: song.samples[0].sections.map((section, j) => ({
-      just: song.samples.reduce((sum, sample) => sum + sample.sections[j].just, 0) / samples.length,
+      ...(section.missionType === 1
+        ? { combo: song.samples.reduce((sum, sample) => sum + sample.sections[j].combo, 0) / samples.length }
+        : { just: song.samples.reduce((sum, sample) => sum + sample.sections[j].just, 0) / samples.length }),
       ...(section.missionType === 2 ? (() => {
         const points = song.samples.map(sample => sample.sections[j].luckPoints).sort((a, b) => a - b);
         return { luckPoints: points.reduce((sum, n) => sum + n, 0) / points.length,

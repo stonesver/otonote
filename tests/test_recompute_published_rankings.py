@@ -10,7 +10,7 @@ from tests.test_r2_content import fixture
 from tests.test_r2_shared_media import TrackedBucket, reseal
 
 
-MODEL = 'ournotes-native-score-v10'
+MODEL = 'ournotes-native-score-v11'
 
 
 def reference_rules():

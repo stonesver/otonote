@@ -60,8 +60,6 @@ PREDICATES = {
 REASONS = {
     'leader_cumulative_required': '本来源版本尚无累计条件 ID=0 的默认求值依据；保留原码，不从其他版本自动继承倍率 1',
     'leader_zero_cumulative_runtime_mismatch': 'global build 86 的累计条件 ID=0 返回恒等倍率 1；当前网站执行器却拒绝。需补该分支及搜索上界，不能修改原始 1503 或伪造人数计数器',
-    'combo_threshold_lifetime_runtime_mismatch': '修复持续条件失效撤销、清理重入及双档切换；接入原生命令回归',
-    'compound_trigger_timestamp_runtime_mismatch': '按根 AND 检查器取当前更新时间，不继承子 COMBO 判定时间',
     'missing_effects': '只有父定义／卡片引用，没有效果行，不能补成无效果',
     'new_combination_review': '组合未出现在基线快照；登记现有实现／测试证据或补组合回归后再开放自动接入，不等于必然缺实现',
     'ordinary_trigger_adapter': '普通执行器需支持该触发程序；现有路径只接受成员发动或受限开局条件',
@@ -258,9 +256,8 @@ class Inventory:
                 timestamp = 'last_combo_judgement' if pure else 'current_skill_update_root_AND'
                 if len(programs['trigger']['anyOf']) > 1:
                     issues.add('combo_OR_lifecycle_and_root_time')
-                adapters.add('combo_threshold_lifetime_runtime_mismatch')
-                if not pure:
-                    adapters.add('compound_trigger_timestamp_runtime_mismatch')
+                if typ != 2 or trigger_types - {7005, 2001}:
+                    issues.add('new_lifecycle_combination')
         setting = next((s for s in self.t['SkillEffectSetting'] if s['_skillEffectType'] == op), None)
         if not setting:
             issues.add(f'missing_effect_phase:{op}')

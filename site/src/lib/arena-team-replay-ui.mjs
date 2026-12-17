@@ -1,3 +1,5 @@
+import { arenaMissionNames } from './arena-team-skills.mjs';
+import { gekisouCountKey } from './scoring-rules/gekisou-ranking.mjs';
 import { renderSkillActivation } from './skill-activation-view.mjs';
 
 const el = (tag, text = '', className = '') => {
@@ -25,7 +27,8 @@ export function createArenaTeamReplay({ input, candidate, cards, data, preview, 
   }
 
   const participants = input.stage.participantCount;
-  const luck = input.stage.missions.every(m => m === 2) || candidate.songs[0]?.samples[0]?.sections[0]?.missionType === 2;
+  const mission = candidate.songs[0].samples[0].sections[0].missionType;
+  const luck = mission === 2;
   const maxSample = luck ? 9999 : (input.performanceScenario?.samples ?? 1) * 120 - 1;
 
   state.songIndex = Math.min(state.songIndex ?? preview?.songIndex ?? 0, input.songs.length - 1);
@@ -110,7 +113,7 @@ export function createArenaTeamReplay({ input, candidate, cards, data, preview, 
   const hasValidOpponents = () => {
     const opp = preview?.opponents?.get?.(state.songIndex);
     if (!opp || opp.length !== 3 || opp.some(rows => rows.length !== participants - 1)) return false;
-    const key = luck ? 'luckPoints' : 'just';
+    const key = gekisouCountKey[mission];
     return !opp.flat().some(o => !Number.isSafeInteger(o[key]) || o[key] < 0 || o[key] > 0x7fffffff);
   };
 
@@ -162,7 +165,7 @@ export function createArenaTeamReplay({ input, candidate, cards, data, preview, 
     const contribHeader = el('div', '', 'arena-contributions-head');
     contribHeader.append(
       el('h3', '单卡技能贡献（关闭该卡技能后的分差）'),
-      el('small', `${luck ? 'LUCK' : 'JUST'} 模拟 · 样本 #${sample.sampleIndex}`)
+      el('small', `${arenaMissionNames[mission]} 模拟 · 样本 #${sample.sampleIndex}`)
     );
     contribSection.append(contribHeader);
 
@@ -226,7 +229,7 @@ export function createArenaTeamReplay({ input, candidate, cards, data, preview, 
     );
     output.append(contribSection);
 
-    // 3. Full JUST/LUCK playback via shared renderSkillActivation
+    // 3. Full mission playback via shared renderSkillActivation
     const playbackSection = el('section', '', 'arena-replay-playback');
     const playbackHost = el('div', '', 'arena-replay-host');
     playbackSection.append(playbackHost);

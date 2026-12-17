@@ -12,11 +12,13 @@ export function normalizeGekisouOpponents(input = []) {
   });
 }
 
+export const gekisouCountKey = { 1: 'combo', 2: 'luckPoints', 3: 'just' };
+
 // GekisouRankingCalculator.CompareCombo/LuckTotalPoint/JustCount first compare
 // their mission count; CommonCompare (0x60ab284) then compares Score (interface
 // slot 7), PerfectCount (slot 6), both descending. All AP players have input.
 export function compareGekisouSection(a, b, missionType) {
-  const primary = { 1: 'combo', 2: 'luckPoints', 3: 'just' }[missionType];
+  const primary = gekisouCountKey[missionType];
   if (!primary) throw new Error('Unknown Gekisou mission');
   for (const field of [primary, 'noteScore', 'perfectCount']) {
     requireInteger(a[field], field, 0, 0x7fffffff); requireInteger(b[field], field, 0, 0x7fffffff);

@@ -5,7 +5,7 @@ import { applyArenaContext } from '../../packages/scoring/scoring-rules/arena-co
 import { arenaRankingSample, sectionRegret, rankArenaCandidates } from '../../packages/scoring/scoring-rules/arena-comparison.mjs';
 import { createGekisouSongCalculator } from '../../packages/scoring/scoring-rules/gekisou-song-score.mjs';
 import { createPerformanceTemplate } from '../../packages/scoring/scoring-rules/formal-performance-replay.mjs';
-import { generateJustCandidates, searchArenaTeams } from '../src/lib/arena-team-search.mjs';
+import { generateArenaCandidates, searchArenaTeams } from '../src/lib/arena-team-search.mjs';
 import { createInventoryManager } from '../src/lib/inventory-manager.mjs';
 import { rankGekisouSection } from '../../packages/scoring/scoring-rules/gekisou-ranking.mjs';
 import { arenaCandidateChanges, arenaCandidateOrder, arenaSongPreview } from '../src/lib/arena-team-preview.mjs';
@@ -159,7 +159,7 @@ test('owned growth is preserved, band restriction applies only to members, and s
   const profile = { inventory, account: { characterRanks: { 1: 3 }, tgwCardRank: 1 } };
   const second = { ...structuredClone(chart), id: 'music-chart-10000203', trackId: 'music-100002' };
   const snapshot = structuredClone(profile), songs = [chart, second].map((chart, i) => ({ trackId: chart.trackId, difficulty: chart.difficulty, weight: i + 1, chart }));
-  const generated = await generateJustCandidates(rules, profile, stage, songs);
+  const generated = await generateArenaCandidates(rules, profile, stage, songs);
   assert.ok(generated.length);
   assert.ok(generated.every(c => c.draft.slots.every(s => s.memberCardId !== 'member-card-6')));
   assert.ok(generated.every(c => c.draft.slots.some(s => s.supportCardId === 'support-card-5')));
@@ -294,4 +294,60 @@ test('compact JUST summaries retain level caps, paired-band branches, conversion
   const branch = rules.tables.SkillConditionSet.find(s => s._group === trigger);
   rules.tables.SkillConditionSet.push({ ...branch, _id: 999999 });
   assert.equal(build().byCard.get('member-card-1')[0].compactSummary, '效果等级 3', 'a template cannot flatten an unhandled OR program');
+});
+
+test('COMBO recommendation, opponent preview and card replay use the same song, sample and peak counts', async () => {
+  const { calculateArenaTeamReplay } = await import('../src/lib/arena-team-replay.mjs');
+  const { rules, chart } = fixture({ missions: [1, 1, 1] });
+  rules.tables.MemberCard[0]._gekisouSkillID = 19;
+  rules.tables.SupportCard[0]._gekisouSupportSkillId01 = 16;
+  rules.tables.SupportCard[1]._gekisouSupportSkillId01 = 86;
+  const second = { ...chart, id: 'music-chart-10000203', trackId: 'music-100002' };
+  const music = rules.tables.LiveMusic.find(row => row._id === 100002);
+  music._gekisouMission2 = 1;
+  const songs = [chart, second].map((chart, i) => ({ trackId: chart.trackId, difficulty: chart.difficulty, weight: i + 1, chart }));
+  const input = { rules, songs, stage: { ...stage, missions: [1, 0, 1], participantCount: 2 }, cardScope: 'reference',
+    skillPreferences: { preference: 'window', limits: { member: { window: { min: 5 } } } },
+    performanceScenario: { profile: 'steady', samples: 3, missRate: .1 } };
+  const report = await searchArenaTeams(input);
+  assert.equal(report.skillPreferences.preference, 'none');
+  assert.equal(report.omitted.length, 0);
+  assert.ok(report.candidates.length);
+  const winner = report.candidates[0];
+  assert.deepEqual(winner.songs.map(row => row.samples.length), [360, 360]);
+  assert.ok(winner.songs.every(row => row.samples.every(s => s.sections.every(section => section.missionType === 1))));
+  const sampleIndex = 137, row = winner.songs[1], sample = row.samples[sampleIndex];
+  assert.ok(sample.sections.some(s => s.combo > 1));
+  const opponents = sample.sections.map(({ combo }, i) => [{ combo: combo + (i === 1 ? 1 : 0), noteScore: 0, perfectCount: 0 }]);
+  const preview = arenaSongPreview({ samples: [sample] }, { opponents });
+  assert.deepEqual(preview.sections.map(s => s.minRank), [1, 2, 1]);
+  const replay = calculateArenaTeamReplay({ ...input, song: songs[1],
+    songIndex: 1, sampleIndex, draft: winner.draft, opponents });
+  assert.equal(replay.replay.score, preview.score);
+  assert.deepEqual(replay.replay.skillPlayback.variants[0].sections.map(s => s.combo), preview.sections.map(s => s.combo));
+  assert.equal(replay.contributions.length, 10);
+  music._gekisouMission2 = 3;
+  await assert.rejects(searchArenaTeams(input), /混段/);
+  assert.throws(() => calculateArenaTeamReplay({ ...input, song: songs[1], songIndex: 1, draft: winner.draft, opponents }), /混段/);
+  music._gekisouMission1 = music._gekisouMission3 = 3;
+  await assert.rejects(searchArenaTeams({ ...input, stage: { ...stage, missions: [0, 0, 0] } }), /曲池/);
+});
+
+test('COMBO summaries separate current thresholds and LIFE tiers from protection, conversion and score caps', async () => {
+  const { buildArenaTeamSkills } = await import('../src/lib/arena-team-skills.mjs');
+  const { rules, draft } = fixture();
+  rules.tables.MemberCard[0]._gekisouSkillID = 13;
+  rules.tables.MemberCard[1]._gekisouSkillID = 19;
+  for (const [i, id] of [16, 56, 86].entries()) rules.tables.SupportCard[i]._gekisouSupportSkillId01 = id;
+  draft.modifiers.growth = Object.fromEntries(draft.slots.flatMap(s => [
+    [s.memberCardId, { gekisouSkillLevel: 5 }], [s.supportCardId, { rank: 5 }]
+  ]));
+  const { byCard } = buildArenaTeamSkills(rules, draft, arenaSkillCards(rules), [1]);
+  const summary = id => byCard.get(id)[0].compactSummary;
+  assert.match(summary('member-card-1'), /当前 COMBO ≥ 25 时，每次额外 \+5/);
+  assert.match(summary('member-card-2'), /LIFE < 700 时，每次额外 \+2/);
+  assert.match(summary('member-card-2'), /LIFE ≥ 700 时，每次额外 \+4/);
+  assert.match(summary('support-card-1'), /10 COMBO 得分 \+4%（最多 \+20%）/);
+  assert.match(summary('support-card-2'), /GOOD／GREAT → PERFECT（最多 7 次）/);
+  assert.match(summary('support-card-3'), /MISS／BAD 不中断任务 COMBO（最多 3 次）/);
 });

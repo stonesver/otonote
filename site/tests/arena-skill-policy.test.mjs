@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeArenaSkillPreferences, createArenaSkillPolicy, matchArenaSkills, arenaPreferredCandidate } from '../src/lib/arena-skill-policy.mjs';
-import { generateJustCandidates, searchArenaTeams } from '../src/lib/arena-team-search.mjs';
+import { generateArenaCandidates, searchArenaTeams } from '../src/lib/arena-team-search.mjs';
 import { resolveSearchInput } from '../src/lib/scoring-rules/formation-input.mjs';
 import { fixture } from './fixtures/gekisou-skill-fixture.mjs';
 
@@ -25,7 +25,7 @@ test('reference search works without an inventory, retains maximum growth and re
   }
   const profile = { account: { characterRanks: { 1: 3 }, tgwCardRank: 2 } };
   const before = structuredClone(profile);
-  const candidates = await generateJustCandidates(rules, profile, stage, songsOf(chart), { cardScope: 'reference' });
+  const candidates = await generateArenaCandidates(rules, profile, stage, songsOf(chart), { cardScope: 'reference' });
   assert.equal(candidates[0].draft.modifiers.tgwCardRank, 2);
   assert.deepEqual(candidates[0].draft.modifiers.characterRanks, { 1: 3 });
   assert.deepEqual(profile, before);
@@ -51,11 +51,11 @@ test('skill constraints and preference seeds reach lower-power eligible cards an
   assert.ok(constrained.candidates.every(c => c.skillCounts.member.count === 1 && c.skillCounts.support.window === 1));
   assert.ok(constrained.candidates.every(c => c.skillCounts.support.conversion === 1));
   assert.ok(constrained.preferredCandidateId);
-  const excluded = await generateJustCandidates(rules, null, stage, songsOf(chart), { cardScope: 'reference',
+  const excluded = await generateArenaCandidates(rules, null, stage, songsOf(chart), { cardScope: 'reference',
     skillPreferences: { preference: 'count', limits: { member: { count: { max: 0 } } } } });
   assert.ok(excluded.length); assert.ok(excluded.every(c => c.skillCounts.member.count === 0));
   assert.equal(arenaPreferredCandidate(excluded, 'count'), null);
-  const preferred = await generateJustCandidates(rules, null, stage, songsOf(chart), { cardScope: 'reference', skillPreferences: { preference: 'count' } });
+  const preferred = await generateArenaCandidates(rules, null, stage, songsOf(chart), { cardScope: 'reference', skillPreferences: { preference: 'count' } });
   assert.ok(preferred.some(c => c.skillCounts.member.count === 1));
   await assert.rejects(searchArenaTeams({ rules, stage, songs: songsOf(chart), cardScope: 'reference',
     skillPreferences: { limits: { member: { count: { min: 2 } } } } }), /无法组成符合技能数量限制/);
@@ -94,4 +94,15 @@ test('preference keeps comprehensive ordering on ties and rejects reversed quant
   assert.equal(arenaPreferredCandidate(candidates, 'count'), '1');
   assert.equal(arenaPreferredCandidate(candidates, 'none'), null);
   assert.throws(() => normalizeArenaSkillPreferences({ limits: { support: { window: { min: 3, max: 1 } } } }), /最少不能超过最多/);
+});
+
+test('COMBO seeds retain lower-power count members alongside score and guard supports', async () => {
+  const { rules, chart } = fixture({ copies: 0, missions: [1, 1, 1] });
+  const weak = { _performancePowerMax: 1, _technicPowerMax: 1, _visualPowerMax: 1 };
+  rules.tables.MemberCard.push({ ...rules.tables.MemberCard[0], ...weak, _id: 6, _gekisouSkillID: 13 });
+  for (const [i, id] of [16, 17, 86].entries())
+    rules.tables.SupportCard.push({ ...rules.tables.SupportCard[i], ...weak, _id: 6 + i, _gekisouSupportSkillId01: id });
+  const candidates = await generateArenaCandidates(rules, null, { ...stage, missions: [1, 1, 1] }, songsOf(chart), { cardScope: 'reference' });
+  assert.ok(candidates.some(({ draft }) => draft.slots.some(s => s.memberCardId === 'member-card-6') &&
+    [6, 7, 8].every(id => draft.slots.some(s => s.supportCardId === `support-card-${id}`))));
 });

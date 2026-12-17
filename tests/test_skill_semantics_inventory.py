@@ -35,14 +35,14 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
         self.assertEqual(self.inventory['coverage']['completeDefinitions'], 214)
         self.assertEqual(sum(len(s['effects']) for s in self.skills.values()), 1800)
 
-    def test_known_combo_difference_blocks_calculation_not_summary(self):
-        blocked = [s for s in self.skills.values() if s['consumers']['score']['status'] == 'blocked']
-        self.assertEqual({s['key'] for s in blocked}, {f'GekisouSkill:{n}' for n in [12, 13, 18, 19]})
-        self.assertEqual(sum(len(s['effects']) for s in blocked), 30)
-        for s in blocked:
+    def test_combo_lifetimes_allow_contextual_scoring_and_team_search(self):
+        skills = [self.skills[f'GekisouSkill:{n}'] for n in [12, 13, 18, 19]]
+        self.assertEqual(sum(len(s['effects']) for s in skills), 30)
+        for s in skills:
+            self.assertEqual(s['consumers']['score']['status'], 'conditional')
             self.assertEqual(s['expressionStatus'], 'complete')
             self.assertEqual(s['consumers']['summary']['status'], 'derivable')
-            self.assertEqual(s['consumers']['team']['status'], 'blocked')
+            self.assertEqual(s['consumers']['team']['status'], 'conditional')
             self.assertFalse(s['consumers']['summary']['integrated'])
         single = self.skills['GekisouSkill:13']['effects'][-1]
         self.assertEqual(single['timing']['installTime'], 'last_combo_judgement')
@@ -105,7 +105,7 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
         annotate(changed, changed)
         skill = next(s for s in changed['skills'] if s['key'] == 'GekisouSkill:13')
         self.assertEqual(skill['evidence']['nativeFieldEvidence'], [])
-        self.assertEqual(skill['consumers']['score']['status'], 'blocked')
+        self.assertEqual(skill['consumers']['score']['status'], 'conditional')
 
     def test_member_target_sentinel_is_not_a_judgement_predicate(self):
         selectors = [x for s in self.skills.values() for e in s['effects'] for x in e['targets']['selectors']
@@ -192,7 +192,7 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
             if change == 'code': proof['codeAndTestHashes'][path] = 'stale'
             if change == 'version': proof['sourceVersion'] = 'other-version'
             if change == 'failed_probe': proof['results'][0]['status'] = 'needs_investigation'
-            if change == 'runtime_mismatch': row['runtimeAdaptations'] = ['combo_threshold_lifetime_runtime_mismatch']
+            if change == 'runtime_mismatch': row['runtimeAdaptations'] = ['leader_zero_cumulative_runtime_mismatch']
             if change == 'unresolved': row['unresolved'] = ['unknown_operator:99999']
             annotate(variant, self.inventory, proof)
             self.assertEqual(row['consumers']['score']['status'], 'blocked', change)

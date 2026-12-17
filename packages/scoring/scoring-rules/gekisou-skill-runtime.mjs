@@ -112,10 +112,10 @@ export function advanceGekisouEffect(e, ctx) {
   if (ctx.closing || release) return;
   const eligible = p._skillConditionGroup.match(ctx);
   const matched = trigger.empty ? (ctx.entering ? [] : null) : trigger.match(ctx);
-  // RUSH is a sustained state; threshold conditions are reached events and
-  // retain their handle until duration/release. Neither depends on effect ID.
-  if (e.executing && r._skillTriggerType === 2 && trigger.sustained(e.activationBranch) &&
-    (!trigger.stillMatches(e.activationBranch, ctx) || !eligible)) endEffect(e, ctx, ctx.timeMs);
+  // All count commands are applied after this phase, so both LIFE tiers see
+  // the same previous task COMBO. A timed threshold retains its own expiry.
+  if (e.executing && e.sustained && (!eligible || (matched !== e.activationBranch &&
+    !trigger.stillMatches(e.activationBranch, ctx)))) endEffect(e, ctx, ctx.timeMs);
   const lotCount = trigger.lottery || p._skillConditionGroup.lottery ? ctx.section.previousLots.length : 0;
   for (let i = -1; i < lotCount; i++) {
     // Deterministic predicates have no side effects. An executing effect
@@ -134,6 +134,7 @@ export function advanceGekisouEffect(e, ctx) {
     trigger.consume(successful, e.counters);
     p._skillConditionGroup.consume(activationCondition, e.counters);
     e.activationBranch = successful;
+    e.sustained = r._skillTriggerType === 2 && trigger.sustained(successful, r._activationTimeSecond);
     const timeMs = trigger.timestamp(successful, event);
     e.remaining = r._effectLimitCount > 0 ? r._effectLimitCount : null;
     e.uses++; e.triggered = e.executing = true; e.startMs = timeMs; e.cumulativeRaw = 0;

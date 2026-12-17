@@ -62,7 +62,8 @@ export function compileSkillConditions(sets, tables, unsupported) {
     idleEventful: idleGroups.some(group => group.some(c => [7010, 7013, 1030].includes(c.type))),
     idleRandom: idleGroups.some(group => group.some(c => c.type === 4011)),
     eventful: branch => branch.some(c => [7000, 7010, 7013, 1030].includes(c.type)),
-    sustained: branch => branch.some(c => c.type === 7021),
+    sustained: (branch, duration) => branch.some(c => c.type === 7021) ||
+      (duration === 0 && branch.some(c => c.type === 7005) && branch.every(c => c.type === 7005 || c.type === 2001)),
     entry: conditions.some(c => [7010, 7020].includes(c.type)),
     // Unknown dynamic facts are possibly true; only static band/life facts
     // can remove an effect before replay. All branches were still validated.
@@ -89,7 +90,8 @@ export function compileSkillConditions(sets, tables, unsupported) {
     stillMatches: (branch, ctx) => branch.every(c => matches(c, ctx)),
     timestamp(branch, ctx) {
       if (branch.some(c => c.type === 7010) || (ctx.entering && branch.some(c => c.type === 7020))) return ctx.section.startMs;
-      if (branch.some(c => c.type === 7005)) return ctx.section.history.at(-1)?.timeMs ?? ctx.timeMs;
+      // Only a standalone COMBO checker overrides time. An AND root uses the update clock.
+      if (branch.length === 1 && branch[0].type === 7005) return ctx.section.history.at(-1)?.timeMs ?? ctx.timeMs;
       return ctx.timeMs;
     },
     consume(branch, counters) {

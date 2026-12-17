@@ -1,3 +1,4 @@
+import { gekisouCountKey } from './scoring-rules/gekisou-ranking.mjs';
 import { bandIconUrl } from './arena-band-icons.mjs';
 import { createPersonalGrowthStore } from './personal-growth-store.mjs';
 import { createTeamWorkspaceStore } from './team-workspace-store.mjs';
@@ -55,7 +56,9 @@ class ArenaTeamWorkbench extends HTMLElement {
     });
     listen(this.q('edit'), 'click', () => { this.q('settings').open = true; this.q('settings').scrollIntoView({ block: 'start' }); this.q('settings').querySelector('summary').focus(); });
     listen(this.q('method-open'), 'click', () => {
-      this.q('method-intro').textContent = this.missionType === 2 ? '按随机抽样计算整场平均分，兼顾 LUCK 点数与 RUSH 得分。' : '看整场得分，也看 JUST 带来的名次奖励。';
+      this.q('method-intro').textContent = this.missionType === 2 ? '按随机抽样计算整场平均分，兼顾 LUCK 点数与 RUSH 得分。'
+        : this.missionType === 1 ? '各段按最高 COMBO 比名次。断连会清零当前计数，已达到的最高值保留。'
+        : '看整场得分，也看 JUST 带来的名次奖励。';
       this.q('method-comparison').textContent = this.missionType === 2
         ? '使用固定完整队伍作为参考对手，分别比较技能初阶、进阶与满级三个场景。逐次抽样保留 LUCK 点数与 RUSH 得分的关联，按名次结算后取平均；推荐在三个场景中选错队损失较小的方案，同时保留各场景高分队。分别更换我方、对手抽样并交叉复核，只给仍影响推荐的一侧补算。可加入保存的自配队，在相同条件下比较并探索替换。参考对手不是实际匹配人群，第一率不是实战胜率。自动完成后结束，停止后可续接。'
         : '比较不同对手计数下，换成另一支候选最多能多拿多少分。优先推荐这个差距更小的队伍。';
@@ -138,8 +141,13 @@ class ArenaTeamWorkbench extends HTMLElement {
     this.updateSetupSummary();
   }
   disconnectedCallback() { this.generation++; this.distribution?.destroy(); this.replayView?.destroy(); this.worker?.terminate(); this.resumeWorker?.terminate(); this.loading?.abort(); this.events?.abort(); this.stageOptions?.destroy(); this.skillOptions?.destroy(); this.perfOptions?.destroy(); this.songPicker?.element.remove(); this.songOptions?.destroy(); clearInterval(this.stageTimer); destroySkillPopover(this); }
-  get missionType() { return this.report ? (['expected_rank_envelope', 'reference_opponent_regret'].includes(this.report.method) ? 2 : 3)
-    : this.stageMode === 'manual' ? Number(this.q('form').elements.missionType.value) : this.resolvedStage?.stage.missions.find(Boolean) ?? 3; }
+  get missionType() {
+    if (this.report?.candidates.length) return this.report.candidates[0].songs[0].samples[0].sections[0].missionType;
+    if (this.stageMode === 'manual') return Number(this.q('form').elements.missionType.value);
+    const fixed = this.resolvedStage?.stage.missions.find(Boolean);
+    if (fixed || !this.songs.length) return fixed;
+    return this.rules.tables.LiveMusic.find(m => `music-${m._id}` === this.songs[0].trackId)?._gekisouMission1;
+  }
   stageRequest() {
     return { ...currentServerContext(), sourceReleaseId: this.rules.sourceReleaseId,
       bandId: this.q('form').elements.bandId.value, seasonId: this.stageSeason, regulationId: this.stagePeriod };
@@ -170,7 +178,7 @@ class ArenaTeamWorkbench extends HTMLElement {
         const resolved = resolveArenaStage(this.stageData, this.stageRequest()); this.resolvedStage = resolved;
         const { stage, season, status } = resolved;
         const fixed = stage.missions.filter(Boolean);
-        this.stageReady = !fixed.length || ([2, 3].includes(fixed[0]) && fixed.every(m => m === fixed[0]));
+        this.stageReady = fixed.every(m => m === fixed[0]);
         this.q('period-label').textContent = `${this.stagePeriod ? '所选场次' : '当前舞台'} · ${arenaStageTime(stage.validFrom, this.stageData.timeZone)}`;
         const attribute = this.data.attributes.find(a => Number(a.code) === stage.musicType)?.name ?? (stage.musicType === 0 ? '原曲属性' : 'ALL');
         const heading = el('div', '', 'arena-stage-identity'), state = el('span', status === 'current' ? '进行中' : status === 'upcoming' ? '预告试配' : '历史试配', 'arena-stage-state'); state.dataset.state = status;
@@ -185,7 +193,7 @@ class ArenaTeamWorkbench extends HTMLElement {
         conditions.append(attributeNode, missions);
         const validity = el('p', '', 'arena-stage-validity'); validity.append(el('span', `${arenaStageTime(stage.validFrom, this.stageData.timeZone)} — ${arenaStageTime(stage.validUntil, this.stageData.timeZone)}`), el('small', this.stageData.timeZone === 'Asia/Tokyo' ? 'UTC+9' : this.stageData.timeZone));
         summary.append(heading, conditions, validity);
-        if (!this.stageReady) summary.append(el('p', '请选择三段 JUST 或三段 LUCK 场次；COMBO 与混段尚未开放。', 'arena-stage-note'));
+        if (!this.stageReady) summary.append(el('p', '暂不支持混段，请选择三段任务相同的场次。', 'arena-stage-note'));
       } catch (error) { summary.append(el('p', error.message)); }
     }
     if (previous && previous !== this.resolvedStage?.stage.regulationId) this.invalidate('舞台条件已更新，请重新推荐。');
@@ -244,6 +252,9 @@ class ArenaTeamWorkbench extends HTMLElement {
   }
   updateSetupSummary() {
     const form = this.q('form').elements;
+    this.q('misses').hidden = form.missPercent.disabled = this.missionType !== 1;
+    this.perfOptions?.sync();
+    const misses = !form.missPercent.disabled && Number(form.missPercent.value);
     this.q('skills').hidden = this.missionType !== 3;
     this.q('comparison').hidden = this.missionType !== 2;
     if (!this.report && !this.worker && !this.loading) {
@@ -252,7 +263,7 @@ class ArenaTeamWorkbench extends HTMLElement {
       const stageCode = this.stageMode === 'manual' ? form.musicType.value : this.resolvedStage?.stage.musicType;
       const attrVisual = stageCode !== '' && stageCode != null ? this.data.filterVisualOptions?.attribute?.find(a => Number(a.value) === Number(stageCode)) : null;
       const attrName = stageCode === '' || stageCode == null ? '未选属性' : Number(stageCode) === 0 ? '原曲属性' : (this.data.attributes.find(a => Number(a.code) === Number(stageCode))?.name ?? 'ALL');
-      const missionLabel = this.missionType === 2 ? 'LUCK ×3' : 'JUST ×3';
+      const missionLabel = this.missionType ? `${arenaMissionNames[this.missionType]} ×3` : '随歌曲';
       this.renderConditionSummary([
         { icon: bandIcon, text: bandOpt?.text ?? '参赛乐队' },
         { icon: attrVisual?.icon, text: `${attrName} · ${missionLabel}` },
@@ -260,7 +271,7 @@ class ArenaTeamWorkbench extends HTMLElement {
         { text: `${this.songs.length} 首歌 · ±${form.timingSpreadMs.value || '—'}ms` },
       ]);
     }
-    this.q('performance-summary').textContent = `稳定 FC · ±${form.timingSpreadMs.value || '—'}ms${form.samples.value === '1' ? '' : ` · ${form.samples.value}组`}`;
+    this.q('performance-summary').textContent = `${misses ? `漏击 ${misses}%` : '稳定 FC'} · ±${form.timingSpreadMs.value || '—'}ms${form.samples.value === '1' ? '' : ` · ${form.samples.value}组`}`;
     this.q('dock-summary').textContent = `${form.bandId.selectedOptions[0]?.text ?? '选择乐队'} · ${this.songs.length ? `${this.songs.length} 首歌` : '未选歌曲'} · ${form.participantCount.value} 人`;
     this.q('pool-hint').textContent = `已选 ${this.songs.length} 首 · ${form.customWeights.checked ? '自定义重要程度' : '同等重要'} · 人数只影响名次奖励`;
     const weightSummary = this.q('weight-summary');
@@ -425,16 +436,15 @@ class ArenaTeamWorkbench extends HTMLElement {
         if (form.get('musicType') === '') throw Error('请选择舞台属性');
         stage = { bandId: Number(form.get('bandId')), musicType: Number(form.get('musicType')), missions: Array(3).fill(Number(form.get('missionType'))), participantCount: Number(form.get('participantCount')) };
       }
-      const performanceScenario = { profile: 'steady', timingSpreadMs: Number(form.get('timingSpreadMs')), missRate: 0, samples: Number(form.get('samples')), seed: 20261105 };
+      const performanceScenario = { profile: 'steady', timingSpreadMs: Number(form.get('timingSpreadMs')), missRate: Number(form.get('missPercent')) / 100, samples: Number(form.get('samples')), seed: 20261105 };
       const profile = structuredClone(this.profile), songs = structuredClone(this.songs);
-      const music = this.rules.tables.LiveMusic.find(m => `music-${m._id}` === songs[0].trackId);
-      this.luckRunning = stage.missions.every((m, i) => (m || music?.[`_gekisouMission${i + 1}`]) === 2);
+      this.luckRunning = this.missionType === 2;
       const comparisonTeam = this.luckRunning ? this.comparisonTeams.find(team => team.id === form.get('comparisonTeam')) ?? null : null;
       this.q('cancel').textContent = this.luckRunning ? '停止' : '取消';
       this.q('run').disabled = true; this.q('cancel').hidden = false; this.loading = new AbortController();
       this.q('settings').open = false;
       this.status('读取完整谱面…');
-      this.renderLoadingState('正在读取完整谱面…', `共 ${songs.length} 首歌曲 · 准备开始 ${this.luckRunning ? 'LUCK' : 'JUST'} 配队计算`);
+      this.renderLoadingState('正在读取完整谱面…', `共 ${songs.length} 首歌曲 · 准备开始 ${arenaMissionNames[this.missionType]} 配队计算`);
       const charts = songs.map(song => this.data.charts.find(c => c.trackId === song.trackId && c.difficulty === song.difficulty));
       const loader = createBoundedChartLoader({ candidates: charts, signal: this.loading.signal, concurrency: 4, lookahead: 3 });
       try {
@@ -489,9 +499,9 @@ class ArenaTeamWorkbench extends HTMLElement {
       const attrVisual = this.data.filterVisualOptions?.attribute?.find(a => Number(a.value) === Number(stage.musicType));
       this.renderConditionSummary([
         { icon: bandIcon, text: bandOpt.text },
-        { icon: attrVisual?.icon, text: `${sourceLabel} · ${this.data.attributes.find(a => Number(a.code) === stage.musicType)?.name ?? '原曲'} · ${this.missionType === 2 ? 'LUCK ×3' : 'JUST ×3'}` },
+        { icon: attrVisual?.icon, text: `${sourceLabel} · ${this.data.attributes.find(a => Number(a.code) === stage.musicType)?.name ?? '原曲'} · ${arenaMissionNames[this.missionType]} ×3` },
         { text: `${cardScope === 'reference' ? '全卡库满养成' : '我的养成'} · ${stage.participantCount} 人` },
-        { text: `${songs.length} 首歌` },
+        { text: `${songs.length} 首歌${performanceScenario.missRate ? ` · 漏击 ${form.get('missPercent')}%` : ''}` },
       ]);
       this.worker.postMessage({ requestId, workers: calculationParallelism(), payload: { rules: this.rules, profile, stage, songs, performanceScenario, cardScope, skillPreferences, comparisonTeam } });
     } catch (error) { if (requestId === this.generation) { this.loading?.abort(); this.finish(); this.status(error.message, true); } }
@@ -579,11 +589,11 @@ class ArenaTeamWorkbench extends HTMLElement {
     }
     const skills = buildArenaTeamSkills(this.rules, candidate.draft, this.cards, candidate.songs[0].samples[0].sections.map(s => s.missionType));
     const detail = el('section', '', 'arena-song-results'), table = el('table'), head = el('tr');
-    const mission = arenaMissionNames[this.missionType], key = this.missionType === 2 ? 'luckPoints' : 'just';
+    const mission = arenaMissionNames[this.missionType], key = gekisouCountKey[this.missionType];
     ['歌曲 / 难度', '综合力', ...[1, 2, 3].map(n => `第 ${n} 段 ${mission}`)].forEach(text => head.append(el('th', text))); table.append(head);
     candidate.songs.forEach((song, i) => { const row = el('tr'); [this.report.songs[i].title + ' / ' + this.report.songs[i].difficulty.toUpperCase(), number(song.power), ...[0, 1, 2].map(j => number(mean(song.samples, sample => sample.sections[j][key])))].forEach(text => row.append(el('td', text))); table.append(row); });
     const wrap = el('div', '', 'arena-table-wrap'); wrap.append(table);
-    detail.append(wrap, el('p', '歌曲按设定的重要程度汇总，计数显示各次操作均值。', 'arena-hint'));
+    detail.append(wrap, el('p', this.missionType === 1 ? '每段显示各次模拟的最高 COMBO 均值，名次按每次模拟单独结算。' : '歌曲按设定的重要程度汇总，计数显示各次操作均值。', 'arena-hint'));
     const insights = el('section', '', 'arena-insights'), tabs = el('div', '', 'arena-insight-tabs');
     tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '队伍详情');
     this.replayView = createArenaTeamReplay({
@@ -643,7 +653,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     const luck = this.missionType === 2;
     let reasonText = luck
       ? '在三档参考对局中选错队的最大平均损失最小，兼顾 LUCK 点数与 RUSH 得分。'
-      : '未知对手计数下选错队的最大损失最小，兼顾三段 JUST 计数与整场得分。';
+      : `未知对手计数下选错队的最大损失最小，兼顾各段${this.missionType === 1 ? '最高 COMBO ' : ' JUST 计数'}与整场得分。`;
     const detailNotes = [];
     const chips = [];
     if (report.sampling) {
@@ -711,7 +721,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     controls.append(el('span', '计分情景'));
     const modes = el('div', '', 'arena-segments'); modes.setAttribute('role', 'group'); modes.setAttribute('aria-label', '名次情景');
     const state = this.preview, count = this.report.stage.participantCount, luck = this.missionType === 2;
-    const mission = luck ? 'LUCK' : 'JUST', key = luck ? 'luckPoints' : 'just';
+    const mission = arenaMissionNames[this.missionType], key = gekisouCountKey[this.missionType];
     const metrics = el('dl', '', 'arena-metrics'), scoreRow = el('div'), scoreLabel = el('dt'), scoreValue = el('dd');
     scoreRow.append(scoreLabel, scoreValue);
     const lossInline = el('div', '', 'arena-metric-loss');

@@ -76,12 +76,12 @@ COMBO 排名发送链已核对：`MultiLiveStatePlayingStateNode.OnTryConnectGek
 | 代表技能（Lv.5） | 数据与当前执行口径 | 已复现的区分案例 | 证据结论 |
 | --- | --- | --- | --- |
 | 「GREAT IDEA!!!!!」，激奏留影技能 76 | 文案写下一次 PERFECT；效果行 755／760 的目标为 PERFECT 至 MISS。仅成功转换消耗额度 | MyGO 成员累计 30 次 PERFECT 后，五种目标分别都可转为 JUST；原本 JUST 不消耗待用次数 | 数据与实现一致，文案描述范围较窄；不以文案缩小执行选择器 |
-| 「雨过天晴，指动琴鸣」，激奏技能 13 | 文案写 COMBO 保持在 25 以上。效果行 65 使用条件 7005、触发类型 2、无显式解除；当前运行时达标后保留 +5 | 25 次 PERFECT 后 MISS 清零，下一次 PERFECT 获得 6 点任务 COMBO | 当前实现存在已确认偏差：同版原生持续型更新器在门槛不满足时撤销，重新满足时重新安装；详见下节原生验证 |
+| 「雨过天晴，指动琴鸣」，激奏技能 13 | Lv.5 效果行 65 使用条件 7005、触发类型 2，当前任务 COMBO ≥25 时额外 +5 | MISS 清零后，下一次检查撤销加成。重新达标后恢复一份 | 同版原生持续型更新器与正式执行器的对照见下节 |
 | 「想留下的诗歌，真诚地传达给你」，激奏技能 16 | 效果行 80／85 在 JUST 区段进入时按 LIFE 选额外 +1／+3；≥700 选高分支，之后不切换 | 进入时 699、首个 JUST 时 700 仍 +1；反向仍 +3。进入时 700、之后降到 600，首个 JUST 总计 4；若伤害发生在进入帧、技能阶段前，则选低分支，总计 2 | 数据与实现支持进入帧技能阶段读取 LIFE；“第 1 次 JUST 开始”可解释为首次收益，不必解释为发动事件 |
 
-执行位置分别为 [转换操作](../../packages/scoring/scoring-rules/gekisou-effect-operators.mjs)、[条件程序](../../packages/scoring/scoring-rules/skill-condition-program.mjs)、[生命周期](../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs)与[逐帧阶段](../../packages/scoring/scoring-rules/gekisou-frame-replay.mjs)。触发类型 2 当前仅对含 RUSH 的激活分支执行持续条件失效检查；对技能 13 的零持续时间 COMBO 门槛组合，这与下述原生证据不一致。同一遗漏涉及技能 12、18、19，范围见[全量影响核查](#持续条件遗漏全量影响核查)。
+执行位置分别为 [转换操作](../../packages/scoring/scoring-rules/gekisou-effect-operators.mjs)、[条件程序](../../packages/scoring/scoring-rules/skill-condition-program.mjs)、[生命周期](../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs)与[逐帧阶段](../../packages/scoring/scoring-rules/gekisou-frame-replay.mjs)。触发类型 2 的 RUSH 和零时长 COMBO 门槛均按触发分支持续检查，范围见[全量影响核查](#持续条件遗漏全量影响核查)。
 
-上述当前 JavaScript 行为的 11 组边界复现使用临时离线探针，未纳入仓库测试；COMBO 生命周期另有下述持久原生验证。既有 `gekisou-skill-composition` 与 `performance-scenarios` 两套自包含测试共 30 项通过，提供通用转换、门槛与生命分支覆盖，不能等同于这三个具体差异的客户端证明。另两套旧测试 `gekisou-just-boundary`、`gekisou-song-score` 因引用的 `site/src/data/formal-scoring-rules.json` 缺失未能启动。持久回归与证据补齐见[待办](../BACKLOG.md)。
+[技能组合测试](../../site/tests/gekisou-skill-composition.test.mjs)覆盖 COMBO 的逐帧状态和完整计数历史。其他临时探针和旧测试路径见[待办](../BACKLOG.md)。
 
 ### COMBO 门槛：同版原生生命周期验证
 
@@ -101,7 +101,7 @@ build 25 的静态映射与原生执行确认：技能 13 达标时获得 +5，�
 
 代表序列为 `24 → 25 → 30 → 0 → 0 → 24 → 25 → 30 → 24 → 25`：第一次达标添加 +5，保持满足不重复添加，0／24 撤销；再次 25 恢复 +5。结束后的下一更新即重新达标时，也能先清理后恢复。安装命令使用最后一次 COMBO 判定时间；撤销命令使用当前更新时刻。该验证不能把条件检查时刻等同于原始 MISS 输入时刻。
 
-同样的合成 COMBO 序列喂给当前运行时，15 次更新有 7 次加成状态不一致：原生已撤销，运行时仍保留 +5。现有执行器不在本次修订范围，已知不一致的支持限制见[消费方契约](skill-semantics.md#combo-差异对消费方的影响)。直接原生回放限定于已校验的单 COMBO 门槛、零持续时间、无额外资格／解除、无次数上限组合；同一执行路径的其他命中及组合依据见下节，带时长和有限预算的其他技能不能直接外推。
+技能 13 的 15 次更新逐次核对活动状态、加成、添加与撤销命令及时间。直接原生回放限定于上述零持续时间、无额外资格或解除、无次数上限的组合。
 
 在提供本地私有输入的环境复跑：
 
@@ -118,7 +118,7 @@ PYTHONPATH=analysis python3 analysis/crypto/verify_gekisou_combo_threshold_nativ
 
 组合依据：build 25 `SkillConditionCheckerFactory.CreateAndChecker`（`0x55f3de0`）逐条构造检查器，在 `0x55f4148..0x55f4154` 以组合类型 1 构造 `SkillConditionCheckers`。其 `Check`（`0x55f61b0`）在 `0x55f62ec..0x55f62f0` 对任一子条件为假的 AND 返回失败；`0x55f62c4..0x55f62d4` 聚合的是子检查器的命中数最大值，供 `SkillExecuteTriggerResult.HitCount` 使用，不是时间戳。结合持续型路由，不能将 LIFE 仅当首次资格、或将其中的 COMBO 条件视为一次性达标。双效果原生验证见下节。
 
-[只读全量核查脚本](../../scripts/audit_gekisou_sustained_conditions.mjs)枚举五表及全部类型 2，并直接调用未改动的正式编译器／执行器，覆盖 4 技能的 Lv.1–5；18／19 分别探测 LIFE 下跨、上跨和 COMBO 清零，共 40 组，40 组均有契约状态差异。技能 12 无成员引用，使用临时绑定加载真实效果行。脚本中的期望值是契约状态目标，不是独立原生输出，也未计算整曲分差。
+[只读全量核查脚本](../../scripts/audit_gekisou_sustained_conditions.mjs)枚举五表及全部类型 2，并直接调用正式编译器／执行器，覆盖 4 技能的 Lv.1–5；18／19 分别探测 LIFE 下跨、上跨和 COMBO 清零，共 40 组，状态和时刻均与契约一致。技能 12 无成员引用，使用临时绑定加载真实效果行。脚本中的期望值是契约状态目标，不是独立原生输出，也未计算整曲分差。
 
 ```sh
 # 正式快照：全量枚举与当前执行器复现
@@ -127,7 +127,7 @@ node scripts/audit_gekisou_sustained_conditions.mjs
 node scripts/audit_gekisou_sustained_conditions.mjs /private/master
 ```
 
-输出的 `casesWithMismatch` 表示已知缺陷仍可复现，不是测试通过数。适配后应将下述原生命令预期接入正式运行时回归，并补重复来源和完整计数回算。原生代表案例与全量 40 组契约探针是不同证据，不合并成“全部客户端验证通过”。
+核对输出中的 `casesWithMismatch` 和各组 `timestampMismatches` 均为 0。原生夹具另行核对命令顺序及活动状态。
 
 ### LIFE 与 COMBO 复合条件原生验证
 

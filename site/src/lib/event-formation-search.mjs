@@ -1,4 +1,5 @@
 import { resolveSearchInput } from './scoring-rules/formation-input.mjs';
+import { createFormationCalculator } from './scoring-rules/formation-power.mjs';
 import { createFormalSongCalculator } from './scoring-rules/formal-song-score.mjs';
 import { createFormalSkillResolver } from './scoring-rules/formal-skills.mjs';
 import { maximumPairing, partitionPairing } from './scoring-rules/maximum-pairing.mjs';
@@ -78,6 +79,20 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
       bestProven:true,topNComplete:proofCount===topN,frontier:0,proof:'reachable_grade_and_bonus_ceiling'};
   }
   const byLeader = new Map(models.map(m => [m.leader, m]));
+  // Once all five members are fixed, a conditional leader's targets and
+  // counts are exact. Leader power is floored independently of support and
+  // type link, so the same correction applies to every edge in that row.
+  let formation;
+  function leaderCorrections(leader, members) {
+    formation ??= createFormationCalculator(rules, { eventAdapters });
+    const order = members.filter(id => id !== leader);
+    order.splice(2, 0, leader);
+    const team = { ...input.draft, slots: order.map(memberCardId => ({ memberCardId, supportCardId: null })) };
+    const actual = formation.calculate(team);
+    const upper = formation.calculate(team, { leaderUpperBound: true });
+    return new Map(actual.slots.map((slot, i) => [slot.memberCardId,
+      slot.breakdown.leader.total - upper.slots[i].breakdown.leader.total]));
+  }
   const primary = bonusFor ? bonusFor.metric : null;
   const rootBonuses=new Map();
   if(bonusFor?.card){
@@ -120,6 +135,8 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
     if (cardDomains) {
       const members=state.memberRequired,supports=state.supportRequired;
       const characters=new Map(members.map(id=>[characterFor.get(id),id]));
+      // A proposed leader can conflict with a different required card.
+      if (characters.size !== members.length) return null;
       // Every required card remains compulsory in the exact power matching.
       // Other cards of its character cannot belong to any legal team here.
       // compilePairingModels flattens one complete support row per member.
@@ -136,7 +153,13 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
           || (members.length === 5 && !members.includes(member))) continue;
         for (const column of columns) edges.push(model.edges[i + column]);
       }
-      model = { ...model, edges };
+      if (model.powerIsUpperBound && members.length === 5) {
+        // Descendants now split only supports and pairings. Keep sibling
+        // member sets and the shared leader model untouched.
+        const corrections = state.leaderCorrections ??= leaderCorrections(state.leader, members);
+        model = { ...model, powerIsUpperBound: false,
+          edges: edges.map(e => ({ ...e, weight: e.weight + corrections.get(e.member) })) };
+      } else model = { ...model, edges };
       options.requiredMembers=members;options.requiredSupports=supports;
     }
     const hint=!state.required.length&&!state.forbidden.length?rootHints.get(state.leader):null;

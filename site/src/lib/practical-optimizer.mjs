@@ -244,7 +244,7 @@ export async function optimizePractical({ rules, draft, scope = 'selected', inve
     results.push({ ...value, id: signature(candidate.draft), origins: [...candidate.origins],
       delta: baselineResult ? value.value - baselineResult.value : null, comparison: compareScoredFormations(value, baselineResult) });
     report.finalists++; update(4, report.finalists, finalists.length);
-    onProgress({ phase: 'practical-result', bestCandidate: [...results].sort(compareCandidates)[0] }); await yieldControl();
+    onProgress({ phase: 'practical-result', completed: report.finalists, bestCandidate: [...results].sort(compareCandidates)[0] }); await yieldControl();
   }
   if (signal?.aborted) return result('cancelled');
   if (verificationScenario && results.length) {
@@ -325,7 +325,9 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
   const legal = d => leaderIds.includes(d.slots[2]?.memberCardId) && legalPracticalDraft(d,input,characterFor,isWindow,maxWindowCards) && d.slots.every(s => features.has(`${s.memberCardId}|${s.supportCardId}`));
   const memberCount = input.inventory.memberCardIds.length;
   let leaderCount = input.constraints.leaderId ? 1 : memberCount;
-  let models = await compilePairingModels(rules, input, { eventYield, signal, yieldControl, eventAdapters, pairCache, pairCacheKey, modelCache, leaderIds,
+  // An unrestricted leader list must share the exact stage's model key.
+  let models = await compilePairingModels(rules, input, { eventYield, signal, yieldControl, eventAdapters, pairCache, pairCacheKey, modelCache,
+    leaderIds: report.unsupportedLeaders.length ? leaderIds : undefined,
     onProgress: p => {
       if (p.phase === 'leader_weights') leaderCount = p.total;
       update(0, p.completed + (p.phase === 'leader_weights' ? memberCount : 0), 2 * memberCount + leaderCount);

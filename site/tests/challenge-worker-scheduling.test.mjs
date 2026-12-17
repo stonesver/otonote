@@ -51,3 +51,23 @@ test('pause and resume retain one worker session across timed slices',async t=>{
  await h.send({type:'resume'});assert.equal(created,1);assert.equal(runs,2);assert.equal(input.shouldPause(),false);
  assert.equal(h.messages.at(-1).result.status,'completed');
 });
+
+test('ordinary full scores publish before the first proof chunk, without repeating the same leader',async t=>{
+ const {send,messages}=await harness(t,()=>({onProgress})=>({async run(){
+  for(const [i,[id,value]] of [['a',101],['a',101],['b',102]].entries()){
+   onProgress({phase:'practical-result',completed:i+1,bestCandidate:{id,value,orderCount:120,delta:3,comparison:{scoreDelta:3}}});
+  }
+  return {status:'completed',results:[{id:'b',value:102}]};
+ }}));
+ await send({analysisDataUrl:'/chart.json',scope:'reference',objective:'expected_song_score'});
+ assert.deepEqual(messages.map(m=>m.type),['snapshot','snapshot','result']);
+ assert.deepEqual(messages.map(m=>m.result.results[0].value),[101,102,102]);
+ assert.deepEqual(messages.slice(0,2).map(m=>m.result.practical.finalists),[1,3]);
+ for(const {result} of messages.slice(0,2)){
+  assert.equal(result.status,'running');
+  assert.equal(result.objective,'expected_song_score');
+  assert.equal(result.results[0].delta,null);
+  assert.equal(result.results[0].comparison,null);
+  assert.equal(result.certifiedSearch,undefined);
+ }
+});

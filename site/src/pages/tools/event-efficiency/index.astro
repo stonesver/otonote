@@ -10,7 +10,7 @@ import {filterVisual, bandCircleIcon} from '../../../lib/filter-visuals';
 import {gameModeDatabase} from '../../../lib/game-modes';
 import {resolveEventArtwork} from '../../../lib/event-artwork.mjs';
 import {eventBonusCharacters} from '../../../lib/event-bonus-characters.mjs';
-import {collectEventCards} from '../../../lib/event-card-model.mjs';
+import {collectCatalogEventCards} from '../../../lib/event-card-model.mjs';
 import {validatedEvents} from '../../../lib/event-content.mjs';
 import {globalSystems} from '../../../lib/global-systems';
 import {sharedTeamPresentation} from "../../../lib/shared-team-presentation.mjs";
@@ -34,7 +34,13 @@ const cards=(rows: any[],kind:string)=>rows.map(c=>({...c,imageUrl:c.imageUrl??g
 const charts=catalog.musicCharts.map(({id,trackId,difficulty,level,displayLevel,fullComboCount,duration,analysisDataUrl})=>({id,trackId,difficulty,level,displayLevel,fullComboCount,duration,analysisDataUrl}));
 const validatedModeEvents=gameModeDatabase.sourceReleaseId===formalRules.sourceReleaseId?validatedEvents(gameModeDatabase.events,activeReleaseContext):[];
 const events=available?(tables.Event??[]).filter(e=>e._eventType===1 || e._eventType===2 && validatedModeEvents.some(record=>record.id===e._id) && tables.TryMusic?.some(song=>song._eventId===e._id)):[];
-const eventRewardCards=Object.fromEntries(validatedModeEvents.filter(e=>e.sourceReleaseId===formalRules.sourceReleaseId).map(event=>[event.id,collectEventCards(event,()=>null).filter(card=>card.sources.some(s=>s.kind==='points'||s.kind==='exchange')).map(card=>({...card,sources:card.sources.filter(s=>s.kind==='points'||s.kind==='exchange')}))]));
+const eventCards=Object.fromEntries(validatedModeEvents
+ .filter(e=>e.sourceReleaseId===formalRules.sourceReleaseId)
+ .map(event=>[event.id,collectCatalogEventCards(event,catalog)]));
+const eventRewardCards=Object.fromEntries(Object.entries(eventCards).map(([id,cards])=>[id,cards.flatMap(card=>{
+ const sources=card.sources.filter(s=>s.kind==='points'||s.kind==='exchange');
+ return sources.length?[{...card,sources}]:[];
+})]));
 const assetByPath=new Map(catalog.assets.map(asset=>[asset.containerPath,asset]));
 const supportArtworks=new Map(catalog.supportCards.map(c=>[c.masterId,getAsset(c.primaryAssetId)]));
 const eventVisuals=Object.fromEntries(events.map(e=>{
@@ -45,7 +51,7 @@ const eventVisuals=Object.fromEntries(events.map(e=>{
  const bands=catalog.bands.filter(b=>bandIds.includes(b.masterId)).map(b=>({id:b.id,masterId:b.masterId,name:b.displayName,image:filterVisual('band',b.id).icon??getAsset(b.logoAssetId)?.previewUrl??null,circleImage:bandCircleIcon(b.masterId).icon??null,bonus:bonusBands.includes(b.masterId)}));
  const attributes=[...new Set(record.effects.map(eff=>eff.constraints.cardType).filter((id):id is number=>Boolean(id)))];
  const chars=eventBonusCharacters(record.effects,catalog).slice(0,6).map(c=>{const face=c.portraitAssetIds.map(getAsset).find(a=>a?.containerPath.endsWith('/character_face_icon.png'))??getAsset(c.profileAssetId);return {name:c.displayName,portrait:face?.thumbnailUrl||face?.previewUrl||null};});
- const art=resolveEventArtwork(record,{background:record.assets?.background?assetByPath.get(`Assets/AddressableResources/Image/Event/${record.assets.background}.png`):undefined,logo:record.assets?.logo?assetByPath.get(`Assets/AddressableResources/Image/Event/${record.assets.logo}.png`):undefined,cards:eventRewardCards[record.id]??[],supportArtworks});
+ const art=resolveEventArtwork(record,{background:record.assets?.background?assetByPath.get(`Assets/AddressableResources/Image/Event/${record.assets.background}.png`):undefined,logo:record.assets?.logo?assetByPath.get(`Assets/AddressableResources/Image/Event/${record.assets.logo}.png`):undefined,cards:eventCards[record.id]??[],supportArtworks});
  return [e._id,{cover:art.cover??null,logo:art.logo??null,bands,attributes,characters:chars}];
 }));
 const data=events.length ? teamToolJson(Astro.locals, {...sharedTeamPresentation(),eventRewardCards,eventVisuals,locale:catalog.release.locale,characters:catalog.characters.map(c=>({id:c.masterId,name:c.displayName})),bands:catalog.bands.map(b=>({id:b.masterId,name:b.displayName})),instruments:bandItemDatabase.items.map(i=>({id:i.masterId,name:i.name})),rules:formalRules,vipRanks:globalSystems.sourceReleaseId===catalog.release.id?globalSystems.vipRanks:[],memberCards:cards(memberCards,'member'),supportCards:cards(supportCards,'support'),tracks:catalog.musicTracks.map(track=>({...track,jacketUrl:getAsset(track.jacketAssetId)?.previewUrl,bandVisuals:track.bandIds.map(id=>({label:catalog.bands.find(b=>b.id===id)?.displayName,icon:filterVisual('band',id).icon}))})),charts}) : '';

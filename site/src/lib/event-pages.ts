@@ -6,7 +6,7 @@ import { catalog, getAsset } from "./catalog";
 import { siteHref } from "./site-context";
 import { validatedEvents } from "./event-content.mjs";
 import type { EventDefinition, EventMediaMap, EventReward, EventIdentity, EventCard } from "./event-archive";
-import { collectEventCards } from "./event-card-model.mjs";
+import { collectCatalogEventCards } from "./event-card-model.mjs";
 import { resolveEventArtwork } from "./event-artwork.mjs";
 import { gallery } from "./gallery";
 const secondaryEvents=await otherEditionArtifact(activeReleaseContext.region,'projection/game-modes.json');
@@ -43,10 +43,7 @@ function addRewardMedia(reward: EventReward) {
 export const eventCards: Record<number, EventCard[]> = {};
 export const eventIdentities: Record<number, EventIdentity> = {};
 for (const event of eventRecords) {
-  eventCards[event.id] = collectEventCards(event, (type: number, id: number) => {
-    const card = (type === 2 ? catalog.memberCards : catalog.supportCards).find(card => card.masterId === id);
-    return card ? { resourceType: type, resourceId: id, name: card.displayName, resolved: true, rarity: card.rarity, count: null } : undefined;
-  });
+  eventCards[event.id] = collectCatalogEventCards(event, catalog);
   const bonusBands = event.effects.map(effect => effect.constraints.bandId).filter(Boolean);
   const bandIds = [...new Set([...bonusBands, event.story.bandId].filter(Boolean))];
   const featuredBands = catalog.bands.filter(band => bandIds.includes(band.masterId));

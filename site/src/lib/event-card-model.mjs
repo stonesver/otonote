@@ -22,3 +22,11 @@ export function collectEventCards(event, resolveCard) {
   }
   return [...cards.values()].sort((a, b) => a.resourceType - b.resourceType || a.resourceId - b.resourceId);
 }
+
+// Bonus-only cards need catalog metadata even when they cannot be earned as rewards.
+export function collectCatalogEventCards(event, catalog) {
+  return collectEventCards(event, (type, id) => {
+    const card = (type === 2 ? catalog.memberCards : catalog.supportCards).find(card => card.masterId === id);
+    return card ? { resourceType: type, resourceId: id, name: card.displayName, resolved: true, rarity: card.rarity, count: null } : undefined;
+  });
+}

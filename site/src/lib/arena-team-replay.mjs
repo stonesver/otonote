@@ -1,4 +1,4 @@
-import { applyArenaContext } from '../../../packages/scoring/scoring-rules/arena-context.mjs';
+import { applyArenaContext, arenaTeamMission } from '../../../packages/scoring/scoring-rules/arena-context.mjs';
 import { requireInteger } from '../../../packages/scoring/scoring-rules/formation-power.mjs';
 import { createGekisouSongCalculator, gekisouOrderSeed } from './scoring-rules/gekisou-song-score.mjs';
 import { createPerformanceScenario, normalizePerformanceScenario } from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
@@ -6,7 +6,7 @@ import { skillOrdersFor } from '../../../packages/scoring/scoring-rules/skill-or
 import { luckSamplePlan } from './arena-luck-evaluator.mjs';
 
 // In LUCK the index identifies a discovery draw before worker packing groups it
-// by player. Outside LUCK each player stratum contains all 120 orders.
+// by player. In COMBO and JUST each player stratum contains all 120 orders.
 function replayInput(rules, chart, performance, luck, songIndex, sampleIndex) {
   requireInteger(sampleIndex, 'sample index', 0, luck ? 0x7fffffff : performance.samples * 120 - 1);
   const player = luck ? sampleIndex % performance.samples : Math.floor(sampleIndex / 120);
@@ -47,13 +47,9 @@ export function calculateArenaTeamReplay({ rules: sourceRules, stage, song, song
   }
   requireInteger(songIndex, 'song index', 0);
   const { rules, context } = applyArenaContext(sourceRules, stage);
-  const music = rules.tables.LiveMusic.find(m => 'music-' + m._id === song.trackId);
-  const missions = [1, 2, 3].map(i => music?.['_gekisouMission' + i]);
-  if (![1, 2, 3].includes(missions[0]) || !missions.every(mission => mission === missions[0])) {
-    throw Error('配队回放需要三段相同的 COMBO、JUST 或 LUCK');
-  }
+  const mission = arenaTeamMission(rules, song.trackId);
   const performance = normalizePerformanceScenario(performanceScenario);
-  const { operations, player, seed } = replayInput(rules, chart, performance, missions[0] === 2, songIndex, sampleIndex);
+  const { operations, player, seed } = replayInput(rules, chart, performance, mission === 2, songIndex, sampleIndex);
   const scenario = rankingScenario(context.participantCount, ranks, opponents);
   const calculator = createGekisouSongCalculator(rules, chart, {
     performance: operations, scenario: { ...scenario, frameRate: performance.frameRate, seed }

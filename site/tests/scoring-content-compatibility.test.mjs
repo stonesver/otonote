@@ -404,3 +404,70 @@ test('1020 compiles a GOOD ceiling into all effective grades up to GOOD',()=>{
   const skill=createFormalSkillResolver(r,{dynamic:true})(d)[0];
   assert.deepEqual(skill.liveEffects.find(e=>e.id===effect._id).release,[1,2,3]);
 });
+
+import { fixture as gekisouFixture } from './fixtures/gekisou-skill-fixture.mjs';
+
+function lifeGuardFixture() {
+  const context = gekisouFixture({ copies: 0 });
+  const t = context.rules.tables;
+  t.SupportCard[0]._supportSkillId01 = 990;
+  t.SkillConditionSet.push({ _id: 990, _group: 990, _conditionIds: [15] });
+  const guard = { ...t.SupportSkillEffect[0], _id: 990, _supportSkillID: 990, _level: 1,
+    _skillTriggerConditionGroup: 990, _skillConditionGroup: 186, _skillEffectType: 3003,
+    _effectExecuteLimitCount: 1, _effectValue: 0, _activationTimeSecond: 5 };
+  t.SupportSkillEffect.push(guard, { ...guard, _id: 991, _skillConditionGroup: 187, _activationTimeSecond: 2.5 });
+  return { ...context, guard };
+}
+
+test('ordinary LIFE guard triggers after BAD or MISS once, with the paired band duration in both live modes', () => {
+  for (const first of [1, 2]) for (const matching of [true, false]) {
+    const { rules, chart, draft } = lifeGuardFixture();
+    if (!matching) rules.tables.Character.find(c => c._id === 1)._bandID = 2;
+    const input = createPerformanceTemplate(rules, chart);
+    input.skillOrder = [4, 3, 2, 1, 0];
+    input.judgements.forEach((n, i) => n.judgement = [3, first, 1, 2, 1, 1, 1, 1][i] ?? 5);
+    const life = first === 1 ? 900 : 950;
+    const expected = matching ? [1000, life, life, life, life, life, life - 100, life - 200]
+      : [1000, life, life, life - 50, life - 150, life - 250, life - 350, life - 450];
+    const ordinary = createPerformanceSongCalculator(rules, chart, { performance: input }).calculate(draft, { includeTrace: true });
+    const arena = createGekisouSongCalculator(rules, chart, { performance: input }).replaySample(draft, { seed: 1, includeTrace: true }).skillPlayback.variants[0];
+    for (const result of [ordinary, arena]) {
+      assert.deepEqual((result.bestOrderNotes ?? result.notes).slice(0, 8).map(n => n.lifeAtInput), expected);
+      assert.equal(result.performance.fullCombo, false);
+      assert.deepEqual(result.skillTrace.filter(e => e.type === 3003 && e.active).map(e => [e.effectId, e.timeMs]),
+        [[matching ? 990 : 991, input.judgements[1].timeMs]]);
+    }
+  }
+});
+
+test('a converted miss does not spend the guard, and simultaneous hits precede activation', () => {
+  const { rules, chart, draft } = lifeGuardFixture();
+  const t = rules.tables;
+  t.SupportCard[1]._supportSkillId01 = 992;
+  t.SupportSkillEffect.push({ ...t.SupportSkillEffect[0], _id: 992, _supportSkillID: 992,
+    _skillEffectType: 12006, _effectValue: 3, _effectLimitCount: 1, _activationTimeSecond: 99999,
+    _skillConditionGroup: 186, _skillTriggerConditionGroup: 186, _effectExecuteLimitCount: 1, _skillTargetIDs: [45] });
+  const input = createPerformanceTemplate(rules, chart);
+  input.judgements[1].inputFrame = input.judgements[2].inputFrame;
+  input.judgements.forEach((n, i) => n.judgement = [1, 2, 1, 1, 2][i] ?? 5);
+  const result = createPerformanceSongCalculator(rules, chart, { performance: input }).calculate(draft, { includeTrace: true });
+  assert.equal(result.bestOrderNotes[0].judgement, 3);
+  assert.deepEqual(result.bestOrderNotes.slice(0, 5).map(n => n.lifeAtInput), [1000, 950, 850, 850, 850]);
+  assert.equal(result.skillTrace.find(e => e.type === 3003).timeMs, input.judgements[2].timeMs);
+});
+
+test('ordinary LIFE guard accepts AP and rejects unaudited triggers, budgets and effect shapes', () => {
+  const { rules, chart, draft, guard } = lifeGuardFixture();
+  const input = createPerformanceTemplate(rules, chart);
+  const explicit = createPerformanceSongCalculator(rules, chart, { performance: input }).calculate(draft, { includeTrace: true });
+  assert.equal(explicit.performance.life, 1000);
+  assert.ok(!explicit.skillTrace.some(e => e.type === 3003 && e.active));
+  assert.equal(createFormalSongCalculator(rules, chart).calculate(draft).expectedScore, explicit.expectedScore);
+  for (const change of [{ _skillTriggerConditionGroup: 53 }, { _effectExecuteLimitCount: 2 },
+    { _effectLimitCount: 1 }, { _skillTargetIDs: [44] }, { _activationTimeSecond: 0 }]) {
+    const original = { ...guard };
+    Object.assign(guard, change);
+    assert.throws(() => createFormalSkillResolver(rules)(draft), { code: 'unsupported_skill_mechanism' });
+    Object.assign(guard, original);
+  }
+});

@@ -63,7 +63,9 @@ class ArenaTeamWorkbench extends HTMLElement {
     });
     listen(this.q('edit'), 'click', () => { this.q('settings').open = true; this.q('settings').scrollIntoView({ block: 'start' }); this.q('settings').querySelector('[data-stage-source][aria-pressed=true]').focus({preventScroll:true}); });
     listen(this.q('method-open'), 'click', () => {
-      this.q('method-intro').textContent = this.missionType === 2 ? '按随机抽样计算整场平均分，兼顾 LUCK 点数与 RUSH 得分。' : '看整场得分，也看 '+arenaMissionNames[this.missionType]+' 带来的名次奖励。';
+      this.q('method-intro').textContent = this.missionType === 2 ? '按随机抽样计算整场平均分，兼顾 LUCK 点数与 RUSH 得分。'
+        : this.missionType === 1 ? '各段按最高 COMBO 比名次。断连会清零当前计数，已达到的最高值保留。会尝试换队长、换卡和重配留影，最终按完整复算的候选推荐。'
+        : '看整场得分，也看 JUST 带来的名次奖励。';
       this.q('method-comparison').textContent = this.missionType === 2
         ? '使用固定完整队伍作为参考对手，分别比较技能初阶、进阶与满级三个场景。逐次抽样保留 LUCK 点数与 RUSH 得分的关联，按名次结算后取平均；推荐在三个场景中选错队损失较小的方案，同时保留各场景高分队。分别更换我方、对手抽样并交叉复核，只给仍影响推荐的一侧补算。可加入保存的自配队，在相同条件下比较并探索替换。参考对手不是实际匹配人群，第一率不是实战胜率。自动完成后结束，停止后可续接。'
         : '比较不同对手计数下，换成另一支候选最多能多拿多少分。优先推荐这个差距更小的队伍。';
@@ -184,8 +186,13 @@ class ArenaTeamWorkbench extends HTMLElement {
     this.updateSetupSummary();
   }
   disconnectedCallback() { this.generation++; this.distribution?.destroy(); this.replayView?.destroy(); this.worker?.terminate(); this.resumeWorker?.terminate(); this.loading?.abort(); this.events?.abort(); this.stageOptions?.destroy(); this.songPicker?.element.remove(); this.songOptions?.destroy(); clearInterval(this.stageTimer); destroySkillPopover(this); }
-  get missionType() { return this.report ? this.report.candidates[0].songs[0].samples[0].sections[0].missionType
-    : this.stageMode === 'manual' ? Number(this.q('form').elements.missionType.value) : this.resolvedStage?.stage.missions.find(Boolean) ?? 3; }
+  get missionType() {
+    if (this.report?.candidates.length) return this.report.candidates[0].songs[0].samples[0].sections[0].missionType;
+    if (this.stageMode === 'manual') return Number(this.q('form').elements.missionType.value);
+    const fixed = this.resolvedStage?.stage.missions.find(Boolean);
+    if (fixed || !this.songs.length) return fixed;
+    return this.rules.tables.LiveMusic.find(m => `music-${m._id}` === this.songs[0].trackId)?._gekisouMission1;
+  }
   saveStageSetup(params) {
     const linked=this.entryParams;
     const task=linked.get('trialTask');
@@ -345,7 +352,9 @@ class ArenaTeamWorkbench extends HTMLElement {
   }
   updateSetupSummary() {
     const form = this.q('form').elements;
-    this.q('target-label').textContent='单段 '+arenaMissionNames[this.missionType]+' 目标';
+    this.q('misses').hidden = form.missPercent.disabled = this.missionType !== 1;
+    const misses = !form.missPercent.disabled && Number(form.missPercent.value);
+    this.q('target-label').textContent='单段 '+(arenaMissionNames[this.missionType] ?? '任务')+' 目标';
     this.q('target').value=this.targets?.[this.missionType]??'';
     this.refreshTrialTarget?.();
     const fixed = form.lockFormation.checked;
@@ -362,7 +371,7 @@ class ArenaTeamWorkbench extends HTMLElement {
       const stageCode = this.stageMode === 'manual' ? form.musicType.value : this.resolvedStage?.stage.musicType;
       const attrVisual = stageCode !== '' && stageCode != null ? this.data.filterVisualOptions?.attribute?.find(a => Number(a.value) === Number(stageCode)) : null;
       const attrName = stageCode === '' || stageCode == null ? '未选属性' : Number(stageCode) === 0 ? '原曲属性' : (this.data.attributes.find(a => Number(a.code) === Number(stageCode))?.name ?? 'ALL');
-      const missionLabel = arenaMissionNames[this.missionType]+' ×3';
+      const missionLabel = this.missionType ? arenaMissionNames[this.missionType]+' ×3' : '随歌曲';
       this.renderConditionSummary([
         { icon: bandIcon, text: bandOpt?.text ?? '参赛乐队' },
         { icon: attrVisual?.icon, text: `${attrName} · ${missionLabel}` },
@@ -370,7 +379,7 @@ class ArenaTeamWorkbench extends HTMLElement {
         { text: `${this.songs.length} 首歌 · ±${form.timingSpreadMs.value || '—'}ms` },
       ]);
     }
-    this.q('performance-summary').textContent = `稳定 FC · ±${form.timingSpreadMs.value || '—'}ms${form.samples.value === '1' ? '' : ` · ${form.samples.value}组`}`;
+    this.q('performance-summary').textContent = `${misses ? `漏击 ${misses}%` : '稳定 FC'} · ±${form.timingSpreadMs.value || '—'}ms${form.samples.value === '1' ? '' : ` · ${form.samples.value}组`}`;
     this.q('dock-summary').textContent = `${form.bandId.selectedOptions[0]?.text ?? '选择乐队'} · ${this.songs.length ? `${this.songs.length} 首歌` : '未选歌曲'} · ${form.participantCount.value} 人`;
     this.q('pool-hint').textContent = `已选 ${this.songs.length} 首 · ${form.customWeights.checked ? '自定义重要程度' : '同等重要'} · 人数只影响名次奖励`;
     const weightSummary = this.q('weight-summary');
@@ -553,7 +562,7 @@ class ArenaTeamWorkbench extends HTMLElement {
         if (form.get('musicType') === '') throw Error('请选择舞台属性');
         stage = { bandId: Number(form.get('bandId')), musicType: Number(form.get('musicType')), missions: Array(3).fill(Number(form.get('missionType'))), participantCount: Number(form.get('participantCount')) };
       }
-      const performanceScenario = { profile: 'steady', timingSpreadMs: Number(form.get('timingSpreadMs')), missRate: 0, samples: Number(form.get('samples')), seed: 20261105 };
+      const performanceScenario = { profile: 'steady', timingSpreadMs: Number(form.get('timingSpreadMs')), missRate: Number(form.get('missPercent')) / 100, samples: Number(form.get('samples')), seed: 20261105 };
       const profile = structuredClone(this.profile), songs = structuredClone(this.songs);
       const music = this.rules.tables.LiveMusic.find(m => `music-${m._id}` === songs[0].trackId);
       this.luckRunning = stage.missions.every((m, i) => (m || music?.[`_gekisouMission${i + 1}`]) === 2);
@@ -586,9 +595,11 @@ class ArenaTeamWorkbench extends HTMLElement {
         if (data.type === 'progress') {
           const p = data.progress; this.q('progress').value = p.completed / p.total;
           if (this.stopRequested) return;
-          const phases = { 'luck-reference-generate': '生成完整参考对手', 'luck-reference': '回放参考对手', 'luck-reference-validate': '复核参考对手', 'luck-screen': 'LUCK 初筛', 'luck-expand': '探索新的配队组合', 'luck-neighbours': '比较替换方案', 'luck-refine': '复算前列队伍', 'luck-validate': '独立抽样复核' };
+          const phases = { 'combo-screen': `第 ${p.round} 轮初筛换卡与队长方案`, 'combo-combine': `第 ${p.round} 轮初筛多卡组合`,
+            'combo-refine': `第 ${p.round} 轮复算入围队伍`,
+            'luck-reference-generate': '生成完整参考对手', 'luck-reference': '回放参考对手', 'luck-reference-validate': '复核参考对手', 'luck-screen': 'LUCK 初筛', 'luck-expand': '探索新的配队组合', 'luck-neighbours': '比较替换方案', 'luck-refine': '复算前列队伍', 'luck-validate': '独立抽样复核' };
           const progressText = p.phase === 'generate' ? `生成候选 ${p.completed} / ${p.total} · 已保留 ${p.candidates} 队`
-            : `${phases[p.phase] ?? '比较队伍'} ${p.completed} / ${p.total}${p.candidates ? ` · 已比较 ${p.candidates} 队` : ''}${p.pending ? ` · 待探索 ${p.pending} 队` : ''}`;
+            : `${phases[p.phase] ?? '比较队伍'} ${p.completed} / ${p.total}${p.candidates ? ` · ${p.round ? '本批' : '已比较'} ${p.candidates} 队` : ''}${p.pending ? ` · 待探索 ${p.pending} 队` : ''}`;
           this.status(progressText);
           if (!this.report?.candidates?.length) {
             this.updateLoadingState(p.phase === 'generate' ? '正在生成候选队伍…' : `${phases[p.phase] ?? '正在比较候选队伍'}…`, progressText);
@@ -883,6 +894,10 @@ class ArenaTeamWorkbench extends HTMLElement {
       }
     } else {
       chips.push(`已比较 ${report.evaluated ?? report.candidates.length} 队`, `展示 ${report.candidates.length} 支候选`, `${report.songs.length} 首评估曲`);
+    }
+    if (report.refinement) {
+      const { rounds, screened, rescored, combined, reconsidered } = report.refinement;
+      detailNotes.push(`围绕推荐队调整队长、成员和留影，共 ${rounds} 轮。用 10 种技能顺序初筛 ${screened} 队（含 ${combined} 支多卡组合），${rescored} 队进入完整复算，其中 ${reconsidered} 队从初筛落选方案中补入。最终只比较跑完 120 种顺序的队伍，未穷举全部组合。`);
     }
     if (report.search?.completion) {
       const { status, tolerance } = report.search.completion;

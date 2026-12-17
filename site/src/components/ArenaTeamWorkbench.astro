@@ -61,6 +61,7 @@ const client = available ? teamToolJson(Astro.locals, { ...data,
               <div class="arena-performance-fields">
                 <strong>参考发挥</strong>
                 <label class="arena-perf-spread">时机波动（±毫秒）<input name="timingSpreadMs" data-quick="0,10,20,30" data-quick-prefix="±" data-quick-suffix="ms" type="number" min="0" max="50" step="1" value="20" required /></label>
+                <label data-arena-misses hidden>额外漏击率（%）<input name="missPercent" data-quick="0,1,2,5" data-quick-suffix="%" type="number" min="0" max="100" step="0.1" value="0" required disabled /></label>
                 <label class="arena-perf-samples">操作样本<select name="samples" data-quick data-quick-segmented><option value="1">1 组</option><option value="3">3 组</option></select></label>
                 <p class="arena-hint">数值越小，时机越准。</p>
               </div>

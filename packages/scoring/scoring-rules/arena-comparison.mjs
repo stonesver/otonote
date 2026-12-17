@@ -74,6 +74,13 @@ function lossWitness(candidate, alternative) {
  * can vary across those rows. Maximize over ONE alternative after aggregating
  * the entire pool, never splice per-song winners into an unattainable team. */
 export function rankArenaCandidates(candidates, songs) {
+  return extendArenaRanking([], candidates, songs);
+}
+
+// For unchanged songs and samples, each incumbent already has its maximum
+// over all other incumbents. Only pairs involving a new team can change it.
+export function extendArenaRanking(previous, additions, songs) {
+  const candidates = previous.concat(additions);
   if (!candidates.length) throw Error('没有完整可计算的候选队伍');
   const totalWeight = songs.reduce((sum, song) => sum + song.weight, 0);
   const aggregate = (candidate, fn) => candidate.songs.reduce((sum, row, s) =>
@@ -81,15 +88,17 @@ export function rankArenaCandidates(candidates, songs) {
   const losses = candidates.map(() => new Float64Array(candidates.length));
   for (const [s, song] of songs.entries()) {
     const rows = candidates.map(c => c.songs[s].samples);
-    for (let x = 0; x < rows.length; x++) for (let y = x + 1; y < rows.length; y++) {
+    for (let x = 0; x < rows.length; x++) for (let y = Math.max(x + 1, previous.length); y < rows.length; y++) {
       accumulatePair(rows[x], rows[y], losses, x, y, song.weight, totalWeight);
     }
   }
   const result = candidates.map((candidate, x) => {
-    let worstLoss = 0, alternative = candidate;
+    const incumbent = x < previous.length;
+    let worstLoss = incumbent ? candidate.worstLoss : 0, alternative = candidate;
     for (let y = 0; y < candidates.length; y++) {
       if (losses[x][y] > worstLoss) { worstLoss = losses[x][y]; alternative = candidates[y]; }
     }
+    if (incumbent && alternative === candidate) return candidate;
     return { ...candidate, worstLoss, alternativeId: alternative.id,
       witness: alternative === candidate ? [] : lossWitness(candidate, alternative),
       sameRankScore: aggregate(candidate, sample => sample.noteScore + sample.sections.reduce((sum, section) => sum + section.bonuses.at(-1), 0)),

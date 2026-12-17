@@ -220,10 +220,19 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
       // A partition's bound covers many teams; its maximum-power representative
       // can be much weaker. Bound THIS complete team before paying for 120
       // native order replays. Still partition the state when it cannot win.
-      const candidateUpper = !bonusFor && scoreBoundOptions.jointPowerBound && worst
-        ? scoreBound.withCutoff({...state,required:state.solution.edges.map(e=>e.key)},{...byLeader.get(state.leader),edges:state.solution.edges},state.solution,candidateDraft,worst.value)
-        : Infinity;
-      if (worst && candidateUpper <= worst.value) candidateBoundPruned++;
+      let pruned = false;
+      if (!bonusFor && scoreBoundOptions.jointPowerBound && worst) {
+        const fixed = {...state, required:state.solution.edges.map(e=>e.key)};
+        const team = {...byLeader.get(state.leader), edges:state.solution.edges};
+        pruned = scoreBound.withCutoff(fixed,team,state.solution,candidateDraft,worst.value) <= worst.value;
+        // A tighter AP bound must not discard an otherwise eligible
+        // alternative just because the first place is already out of reach.
+        if (!pruned && apTiming && retained.length === topN) {
+          const cutoff = retained.at(-1).value;
+          pruned = scoreBound.withPolicyCutoff(fixed,team,state.solution,candidateDraft,cutoff) < cutoff;
+        }
+      }
+      if (pruned) candidateBoundPruned++;
       else {
         const candidate = candidateDraft();
         const key = 'full:' + signature(candidate);

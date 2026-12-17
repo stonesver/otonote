@@ -107,6 +107,13 @@ test('AP pairing bounds and the completed certificate cover an independent compl
     const candidate=structuredClone(draft);candidate.slots[0].supportCardId=`support-card-${a}`;candidate.slots[1].supportCardId=`support-card-${b}`;
     rows.push({draft:candidate,value:score.calculate(candidate).expectedScore,keys:new Set(candidate.slots.map(s=>`${s.memberCardId}|${s.supportCardId}`))});
   }
+  for(const {draft:candidate,value,keys} of rows){
+    const edges=model.edges.filter(e=>keys.has(e.key));
+    const state={leader:model.leader,required:[...keys],forbidden:[]};
+    const solved=maximumPairing({edges,required:state.required});
+    const upper=bound.withPolicyCutoff(state,{...model,edges},solved,()=>candidate,value);
+    assert.ok(upper>=value,`${upper} < ${value}`);
+  }
   const root={leader:model.leader,required:constraints.lockedPairs.map(s=>`${s.memberCardId}|${s.supportCardId}`),forbidden:[]};
   const solve=state=>maximumPairing({edges:model.edges,requiredMembers:[model.leader],required:state.required,forbidden:state.forbidden});
   const solution=solve(root);
@@ -122,6 +129,28 @@ test('AP pairing bounds and the completed certificate cover an independent compl
   assert.equal(result.certifiedSearch.scope,'team_for_chart_ap_policies');
   const unsupported=structuredClone(pairSkills);unsupported.values().next().value.liveEffects[0].release=[5];
   assert.equal(createApTimingScoreBound({rules,song,pairSkills:unsupported,input}),null);
+});
+
+test('a robust AP bound can reject a nominal high score without lowering the independent window bound',async()=>{
+  const {rules,chart,draft}=timingFixture();
+  // At 150 BPM these automatic hold ticks land exactly on 60 Hz frames at
+  // phase zero. A different alignment delays cumulative handle replacement.
+  chart.bpmEvents[0].bpm=150;
+  chart.notes=[{id:'hold',type:'long',nodes:[{tick:1200,position:0,size:4},{tick:2640,position:0,size:4}]}];
+  const constraints={leaderId:draft.slots[2].memberCardId,lockedPairs:draft.slots};
+  const input=resolveSearchInput(rules,draft,{scope:'selected',constraints});
+  const [model]=await compilePairingModels(rules,input),resolve=createFormalSkillResolver(rules,{dynamic:true});
+  const state={leader:model.leader,required:draft.slots.map(s=>`${s.memberCardId}|${s.supportCardId}`),forbidden:[]};
+  const solution=maximumPairing({edges:model.edges,required:state.required});
+  const pairSkills=new Map(solution.edges.map(e=>[e.key,resolve({slots:[{memberCardId:e.member,supportCardId:e.support}],modifiers:draft.modifiers})[0]]));
+  const song=createFormalSongCalculator(rules,chart);
+  const bound=createApTimingScoreBound({rules,song,pairSkills,input,legacyFactor:Infinity,jointPowerBound:true});
+  const team={...model,edges:solution.edges};
+  const plan=createApTimingCalculator(rules,chart).calculate(draft).apTimingPlan;
+  const nominal=plan.rates[0].referenceScore;
+  const upper=bound.withPolicyCutoff(state,team,solution,()=>draft,nominal);
+  assert.ok(plan.score<=upper && upper<nominal);
+  assert.ok(bound(state,team,solution,()=>draft)>=nominal);
 });
 
 test('AP upper bound covers exact independent key windows straddling skill activation',async()=>{

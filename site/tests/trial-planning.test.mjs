@@ -183,6 +183,87 @@ test('converters have to move a targeted judgement past the actual cutoff',async
  assert.equal(helpsTrialJudgement({kind:157,judgement:4},great),true);
  assert.equal(helpsTrialJudgement({kind:157,judgement:4},{...great,active:false}),false);
 });
+test('a converter can cover more failed samples by following the actual slot activation window',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ const {rules,chart,draft}=fixture({missions:[1,2,3],copies:0});
+ rules.tables.SupportCard[0]._supportSkillId01=31;
+ for(const mode of ['ordinary','gekisou']){
+  const request={mode,scope:'reference',profile:'steady',draft,tasks:[{...tasks[30],target:1}]};
+  const {results}=await evaluateTrialChart(rules,request,chart,chart);
+  const best=results[0];
+  assert.equal(best.joint,5);
+  assert.ok(results.some(r=>r.joint<5));
+  const fixed=await evaluateTrialChart(rules,{...request,scope:'fixed',draft:best.team},chart,chart);
+  assert.deepEqual(fixed.results.map(r=>r.rounds),[best.rounds]);
+ }
+});
+
+test('converter search keeps the closest post-skill round even when another has fewer raw misses',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ const {rules,chart,draft}=fixture({copies:0});
+ rules.tables.SupportCard[0]._supportSkillId01=31;
+ const request={mode:'ordinary',scope:'reference',draft,tasks:[{...tasks[30],target:0}],
+   custom:{timingSpreadMs:75,seed:8}};
+ const {results}=await evaluateTrialChart(rules,request,chart,chart);
+ assert.ok(results[0].joint>0);
+ const fixed=await evaluateTrialChart(rules,{...request,scope:'fixed',draft:results[0].team},chart,chart);
+ assert.deepEqual(fixed.results[0].rounds,results[0].rounds);
+});
+
+test('trial replay preserves full mixed-section results and the independent free-live average',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ const {createPerformanceScenario}=await import('../../packages/scoring/scoring-rules/performance-scenarios.mjs');
+ const {createGekisouSongCalculator,gekisouOrderSeed}=await import('../src/lib/scoring-rules/gekisou-song-score.mjs');
+ const {createPerformanceSongCalculator}=await import('../src/lib/scoring-rules/formal-performance-replay.mjs');
+ const {rules,chart,draft}=fixture({missions:[3,1,2]});
+ rules.tables.SupportCard[0]._supportSkillId01=31;
+ const goals=tasks.filter(t=>t.level===1);
+ const request={mode:'gekisou',scope:'fixed',draft,tasks:goals,profile:'steady'};
+ const [result]=(await evaluateTrialChart(rules,request,chart,chart)).results;
+ const samples=Array.from({length:5},(_,i)=>{
+  const performance=createPerformanceScenario(rules,chart,{profile:'steady'},i);
+  performance.skillOrder=performance.skillOrder.map(j=>(j+i)%5);
+  const calc=createGekisouSongCalculator(rules,chart,{performance,scenario:{ranks:[3,3,3]}});
+  const sample=calc.replaySample(draft,{seed:gekisouOrderSeed(i)});
+  assert.ok(sample.sections.every(s=>Number.isFinite(s.ordinaryReferenceScore)));
+  return {...sample,free:createPerformanceSongCalculator(rules,chart,{performance}).calculate(draft).expectedScore};
+ });
+ const cleared=samples.filter(s=>s.performance.life>0);
+ const average=key=>Math.round(cleared.reduce((sum,s)=>sum+s[key],0)/cleared.length);
+ assert.deepEqual(result.rounds,summarizeTrials(goals,samples).rounds);
+ assert.deepEqual(result.reference,{cleared:cleared.length,free:average('free'),contribution:average('score'),rank:3});
+});
+
+test('COMBO converters compete with score supports when the judgement cap is the only gap',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ const {rules,chart,draft}=fixture({missions:[1,2,3],copies:0});
+ const supports=rules.tables.SupportCard;
+ for(const s of supports)s._gekisouSupportSkillId01=16;
+ supports.push({...supports[0],_id:91,_gekisouSupportSkillId01:56});
+ const request={tasks:[{...tasks[30],target:6},{...tasks[90],target:1}],
+   mode:'gekisou',scope:'reference',draft,custom:{timingSpreadMs:0,timingBiasMs:65}};
+ const {results}=await evaluateTrialChart(rules,request,chart,chart);
+ assert.equal(results[0].joint,5);
+ assert.ok(results[0].team.slots.some(s=>s.supportCardId==='support-card-91'));
+ assert.ok(results.some(r=>r.rounds.every(s=>s.missed.length===1&&s.missed[0]===tasks[30].id)));
+});
+
+test('with zero joint clears a smaller same-round deficit beats a higher score',async()=>{
+ const {compareTrial}=await import('../src/lib/trial-search.mjs');
+ const report=(score,rounds)=>({...summarizeTrials([{...tasks[30],target:60},{...tasks[75],target:65}],
+   rounds.map(([great,just])=>({performance:{life:1000,judgementCounts:{4:great}},sections:[{missionType:3,just}]}))),
+   reference:{contribution:score,cleared:2}});
+ const near=report(100,[[64,65],[90,65]]);
+ const split=report(200,[[60,40],[70,65]]);
+ assert.equal(near.passed,split.passed);
+ assert.ok(compareTrial(near,split)<0);
+ assert.ok(compareTrial(report(50,[[60,65],[100,10]]),near)<0);
+});
+
 test('overflow on a completed goal cannot hide a larger shortfall on another goal',async()=>{
  const {compareTrial}=await import('../src/lib/trial-search.mjs');
  const active=[tasks[15],tasks[75]];
@@ -247,6 +328,70 @@ test('JUST search keeps a long count bonus candidate even when it loses the powe
  const report=await evaluateTrialChart(rules,request,{...chart,justDurationMs:5000},chart);
  assert.ok(report.results[0].team.slots.some(s=>s.memberCardId==='member-card-91'));
  assert.ok(report.results[0].metrics[0].best>report.results.at(-1).metrics[0].best);
+});
+
+test('joint LIFE and judgement search replaces excess healing without overriding all-heal or fixed teams',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ const {rules,chart,draft}=fixture({missions:[3,1,2],copies:0});
+ const supports=rules.tables.SupportCard;
+ for(const s of supports)s._supportSkillId01=51;
+ supports.push({...supports[0],_id:91,_supportSkillId01:31});
+ const request={tasks:[{...tasks[15],target:1},{...tasks[30],target:8}],mode:'gekisou',scope:'reference',
+   draft,custom:{timingSpreadMs:0,timingBiasMs:65}};
+ const auto=await evaluateTrialChart(rules,request,chart,chart);
+ const converts=r=>r.team.slots.some(s=>s.supportCardId==='support-card-91');
+ assert.equal(auto.results[0].joint,5);
+ assert.ok(converts(auto.results[0]));
+ assert.ok(auto.results.some(r=>!converts(r)&&r.joint===0));
+ const heal=await evaluateTrialChart(rules,{...request,allHeal:true},chart,chart);
+ assert.ok(heal.results.every(r=>!converts(r)&&r.joint===0));
+ const fixed=await evaluateTrialChart(rules,{...request,scope:'fixed'},chart,chart);
+ assert.deepEqual(fixed.results.map(r=>r.team.slots),[draft.slots]);
+});
+
+test('mixed sections can clear together with a member swap when both specialist teams miss',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ const {rules,chart,draft}=fixture({missions:[3,1,2],copies:0});
+ const members=rules.tables.MemberCard;
+ // Each character can bring a COMBO or a JUST skill, with identical power.
+ for(const m of members.slice()){
+  m._gekisouSkillID=6;
+  members.push({...m,_id:m._id+90,_gekisouSkillID:17});
+ }
+ const request={tasks:[{...tasks[75],target:30},{...tasks[90],target:3}],mode:'gekisou',
+   scope:'reference',draft,profile:'ideal'};
+ const {results}=await evaluateTrialChart(rules,request,{...chart,justDurationMs:5000},chart);
+ assert.equal(results[0].joint,5);
+ assert.ok(results[0].rounds.every(r=>r.sections[76]>=30&&r.sections[91]>=3));
+ for(const id of [76,91])assert.ok(results.some(r=>r.rounds.every(s=>s.missed.includes(id))));
+});
+
+test('LUCK search combines gauge and RUSH bonuses while preserving a mixed COMBO target',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ for(const mixed of [true,false]){
+  const {rules,chart,draft}=fixture({missions:[2,1,3],copies:0});
+  const members=rules.tables.MemberCard;
+  for(const m of members)m._gekisouSkillID=mixed?4:7;
+  // Two same-character alternatives. Neither change alone clears the mixed goal.
+  const [a,b]=members.slice(mixed?1:0);
+  members.push({...a,_id:91,_gekisouSkillID:9},{...b,_id:92,_gekisouSkillID:14});
+  for(let i=0;i<60;i++)chart.notes.push({...chart.notes[0],id:'luck-'+i,tick:1200+i*40});
+  chart.notes.sort((x,y)=>x.tick-y.tick);
+  const goals=[{...tasks[105],target:mixed?300:450}];
+  if(mixed)goals.push({...tasks[90],target:2});
+  const request={tasks:goals,mode:'gekisou',scope:'reference',draft,profile:'ideal'};
+  const {results}=await evaluateTrialChart(rules,request,chart,chart);
+  const has=(r,id)=>r.team.slots.some(s=>s.memberCardId==='member-card-'+id);
+  assert.equal(results[0].joint,5);
+  assert.ok(has(results[0],91)&&has(results[0],92));
+  if(mixed)for(const [id,other] of [[91,92],[92,91]]){
+   const alone=results.filter(r=>has(r,id)&&!has(r,other));
+   assert.ok(alone.length&&alone.every(r=>r.joint===0));
+  }
+ }
 });
 
 async function guardFixture(){

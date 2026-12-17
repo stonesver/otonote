@@ -210,7 +210,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
           return event.scores.get(rate);
         } });
       let referenceSections = !performanceInput && referenceCache.get(commandKey);
-      if (!rankingOnly && !referenceSections) {
+      if (!rankingOnly && singleReplay?.includeReference !== false && !referenceSections) {
         const referenceStates = states.map(s => ({ ...s }));
         const referenceCombo = performanceInput ? createComboReplay(rules.tables.LiveComboScoreBonus) : null;
         replayScoreTimeline({ events: replay.events, commands: ordinaryCommands, frameRate: scenario.frameRate, clock: replay.clock,
@@ -345,9 +345,9 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
       scoreUpFactor: f32(ordinaryFactor + 10 * supportBound + 1), luckScoreFactorPercent: 200,
       convertedNoteCount: timeline.convertedNoteCount, eventBonusFactor: 1, lifeOnusFactor: 1, assistModeNoteScoreFactor: 1, currentLife: 1000 }).score, 0) * (1 + maxRank / 100));
   }
-  function replaySample(draft, { seed, mutedCardId, includeTrace = false }) {
+  function replaySample(draft, { seed, mutedCardId, includeTrace = false, includeReference = true }) {
     if (!performanceInput) throw Error('单次回放需要指定玩家操作');
-    return calculate(draft, { singleReplay: { seed, mutedCardId }, includeTrace });
+    return calculate(draft, { singleReplay: { seed, mutedCardId, includeReference }, includeTrace });
   }
   return { calculate, replaySample, calculateRankingSamples: (draft, { samplePlan } = {}) => calculate(draft, { rankingOnly: true, samplePlan }), timeline: { ...timeline, warnings }, scenario, upperBound };
 }

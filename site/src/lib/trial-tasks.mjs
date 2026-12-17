@@ -166,22 +166,24 @@ export function taskValue(task,sample){
 
 export function summarizeTrials(tasks,samples){
   const values=tasks.map(()=>[]);
-  let joint=0,passed=0,shortfall=0,margin=0;
+  let joint=0,passed=0,shortfall=0,margin=0,closestShortfall=Infinity;
   for(const sample of samples){
-    let all=true;
+    let all=true,roundShortfall=0;
     tasks.forEach((task,i)=>{
       const value=taskValue(task,sample);
       if(!Number.isFinite(value))throw Error('当前演出不能核实该任务条件。');
       const met=sample.performance.life>0&&(task.kind===157?value<=task.target:value>=task.target);
       const difference=(task.kind===157?task.target-value:value-task.target)/Math.max(1,task.target);
       // Do not let excess LIFE or points erase a missed condition.
-      shortfall+=sample.performance.life>0?Math.max(0,-difference):1;
+      roundShortfall+=sample.performance.life>0?Math.max(0,-difference):1;
       margin+=met?Math.min(1,difference):0;
       values[i].push({value,met});
       passed+=Number(met);
       all&&=met;
     });
     joint+=Number(all);
+    shortfall+=roundShortfall;
+    closestShortfall=Math.min(closestShortfall,roundShortfall);
   }
   const metrics=values.map((rows,i)=>({id:tasks[i].id,met:rows.filter(r=>r.met).length,
     best:(tasks[i].kind===157?Math.min:Math.max)(...rows.map(r=>r.value))}));
@@ -191,5 +193,5 @@ export function summarizeTrials(tasks,samples){
     sections:Object.fromEntries(tasks.flatMap((t,j)=>t.section?[[t.id,values[j][i].value]]:[])),
     ...(life?{life:s.performance.life,lowestLife:s.performance.lowestLife}:{}),
     missed:tasks.filter((_,j)=>!values[j][i].met).map(t=>t.id)}));
-  return {count:samples.length,joint,passed,shortfall,margin,metrics,rounds};
+  return {count:samples.length,joint,passed,shortfall,closestShortfall,margin,metrics,rounds};
 }

@@ -17,6 +17,7 @@ const names={ordinary:'自由演出',trial:'试炼演出',gekisou:'激奏演出'
 const preferences={stable:'稳定达标',together:'尽量合做',easy:'低难度优先'};
 const profiles={ideal:'理想发挥',steady:'稳定发挥',practice:'练习发挥'};
 const modes={smart:'智能安排',single:'单项配队',multiple:'多项合做'};
+const guideKey='otonote:trial-guide';
 const title=t=>trialNames[t.group-1]??t.label;
 const sectionNames=['','COMBO','LUCK','JUST'];
 const songIds=plan=>[...new Set(plan.groups.flatMap(g=>g.charts.map(c=>c.trackId)))];
@@ -74,6 +75,7 @@ export function openTrialTasks(host){
   const cards=new Map([...data.memberCards,...data.supportCards].map(c=>[c.id,c]));
   let profile,event,levels,open,selected=[],plan,undo,worker,group=0,page='top',song=0,variant=0;
   const results=new Map();
+  let guideStep=0,invite=true;
   let saving=false,batchHome=null;
   const opts={how:'smart',ids:[],partitions:[],mode:'auto',strategy:'stable',allowed:['hard','expert'],scope:'owned',
     profile:'steady',sectionRank:3,trackId:'',bandId:0,allHeal:false,team:''};
@@ -81,7 +83,9 @@ export function openTrialTasks(host){
     profile=currentServerContext().serverId?store.read():null;
     event=readTrial(profile,eventId);
     levels=completedLevels(tasks,event);
+    const waiting=guideStep===1&&!open?.length;
     open=availableTasks(tasks,levels);
+    if(waiting&&open.length)guideStep=2;
   }
   function check(expected=event??null){
     const current=readTrial(store.read(),eventId);
@@ -124,7 +128,7 @@ export function openTrialTasks(host){
   let reportDraft;
   host.trialView={
     suspend(){
-      stop();
+      stop();guideStep=0;
       host.classList.remove('tt-show-report');root.remove();
     },
     resume(){
@@ -230,13 +234,16 @@ export function openTrialTasks(host){
     d.body.append(box('tt-bar',btn('账号同步',()=>{d.close();sync();}),main('完成',()=>d.close())));
     d.open();
   }
+  function syncLabel(){
+    const time=profile?.trialReadAt?new Date(profile.trialReadAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):'';
+    return event?.manual?'本地记录':event?time+' 已同步':'账号同步';
+  }
   function status(){
     const unknown=levels.some(p=>p.level==null);
-    const time=profile?.trialReadAt?new Date(profile.trialReadAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):'';
     const header=line(btn('试炼进度 '+(unknown?'待确认':total(levels)+' / '+tasks.length),progress,'tt-title'),
       box('tt-buttons',undo&&btn('撤销',()=>{
         try{const restore=undo;save(null,'undo');Object.assign(opts,restore.options);reset();}catch(e){warn(e);}
-      }),btn(event?.manual?'本地记录':event?time+' 已同步':'账号同步',sync),btn('编辑',edit)));
+      }),btn(syncLabel(),sync),btn('编辑',edit)));
     if(unknown)return box('tt-panel',header,node('p','未读取的等级不会按零级处理。可同步账号，也可手动确认后开始。'),line(btn('查看已读取项',progress),btn('手动填写',edit,'ui-btn-outline')));
     const low=Math.min(...levels.map(p=>p.level));
     const reward=rules.tables.TryLevelReward?.filter(r=>r._eventId===eventId&&r._level>low).sort((a,b)=>a._level-b._level)[0];
@@ -272,6 +279,7 @@ export function openTrialTasks(host){
         const cached=completedGroups();
         const ids=selected.filter(t=>!marked.has(t.id)).map(t=>t.id);
         save(recordTasks(tasks,levels,[...marked]),'record',baseline);
+        guideStep=0;
         Object.assign(opts,ids.length?{ids,how:'multiple'}:{ids,how:'smart',mode:'auto',partitions:[],trackId:''});
         reset(true);
         const nextPlan=plan;
@@ -312,7 +320,9 @@ export function openTrialTasks(host){
     opts.ids=selected.map(t=>t.id);
     plan=planTrials(data,selected,opts);
     try{sessionStorage.setItem(key,JSON.stringify(opts));}catch{ /* Keep the current plan in memory. */ }
-    render();if(top)scrollTop();
+    render();
+    if(guideStep)revealGuide();
+    else if(top)scrollTop();
   }
   function scrollTop(){window.scrollTo({top:0,behavior:'instant'});}
   function taskGrid(){
@@ -397,7 +407,7 @@ export function openTrialTasks(host){
     if(opts.partitions.length)config.append(line(node('small','已按回放拆分任务'),btn('恢复自动分组',()=>change({partitions:[]}))));
     if(plan.blocked.length)config.append(line(node('p',summary(plan.blocked)+' 暂无匹配谱面，请调整演出方式或难度。'),btn('重设选曲',()=>change({mode:'auto',trackId:'',allowed:difficulties}))));
     const ids=new Set(plan.groups.flatMap(p=>p.charts.map(c=>c.id)));
-    const songs=box('tt-column',line(node('h3','歌曲'),tabs({auto:'自动选歌',one:'指定歌曲'},opts.trackId?'one':'auto',v=>v==='auto'?change({trackId:''}):pickSong())));
+    const songs=box('tt-column tt-songs',line(node('h3','歌曲'),tabs({auto:'自动选歌',one:'指定歌曲'},opts.trackId?'one':'auto',v=>v==='auto'?change({trackId:''}):pickSong())));
     const picker=btn(null,pickSong,'tt-picker');
     const pool=songIds(plan);
     picker.append(box('tt-covers',...pool.slice(0,4).map(id=>songArtwork(tracks.get(id)))),text(opts.trackId?tracks.get(opts.trackId)?.title:'当前分组可选 '+pool.length+' 首',ids.size+' 张可选谱面'),'编辑');
@@ -412,7 +422,7 @@ export function openTrialTasks(host){
     }
     songs.append(picker,difficultyButtons);
     const fixed=opts.scope==='fixed';
-    const team=box('tt-column',line(node('h3','队伍'),tabs({auto:'自动配队',fixed:'固定队伍'},fixed?'fixed':'auto',v=>change({scope:v==='auto'?'owned':'fixed'}))));
+    const team=box('tt-column tt-roster',line(node('h3','队伍'),tabs({auto:'自动配队',fixed:'固定队伍'},fixed?'fixed':'auto',v=>change({scope:v==='auto'?'owned':'fixed'}))));
     const fields=box('tt-roster-fields');
     team.append(fields);
     if(fixed){
@@ -744,6 +754,90 @@ export function openTrialTasks(host){
     }
     result.append(box('tt-split',info,team));return result;
   }
+  function revealGuide(){
+    const bar=root.querySelector('.tt-guide');
+    bar?.scrollIntoView({block:matchMedia('(max-width:760px)').matches?'start':'nearest',behavior:'instant'});
+  }
+  function moveGuide(step){
+    guideStep=step;
+    root.querySelector('.tt-guide')?.remove();
+    root.querySelector('.tt-guide-entry')?.remove();
+    const current=showGuide();
+    current.focus({preventScroll:true});
+    if(step)revealGuide();
+  }
+  function showGuide(){
+    const report=results.get(group);
+    const unknown=levels.some(p=>p.level==null);
+    if(!report&&!open.length&&!unknown){guideStep=0;return;}
+    if(!guideStep){
+      if(invite){
+        invite=false;
+        let seen=false;
+        try{
+          seen=!!localStorage.getItem(guideKey);
+          if(!seen)localStorage.setItem(guideKey,'seen');
+        }catch{ /* Show at most once in this view without storage. */ }
+        if(!seen){
+          root.prepend(box('tt-guide',node('b','第一次做试炼？'),
+            btn('开始引导',()=>moveGuide(1),'ui-btn-soft'),btn('跳过',()=>moveGuide(0))));
+          return;
+        }
+      }
+      const entry=btn('使用引导',()=>moveGuide(report?5:1),'tt-link tt-guide-entry');
+      if(report)root.querySelector('.tt-pages').append(entry);
+      else if(unknown)root.querySelector('.tt-buttons').prepend(entry);
+      else root.querySelector('.tt-progress>.tt-line:last-child small').after(entry);
+      return entry;
+    }
+    if(report&&guideStep<5)guideStep=5;
+    if(!report&&(guideStep>=5||guideStep>2&&!selected.length))guideStep=2;
+    if(guideStep===4&&plan.blocked.length)guideStep=3;
+    if(unknown)guideStep=1;
+    const step=guideStep;
+    const heading=['','确认进度','本局目标','选歌范围','生成推荐','看懂推荐','打完再记录'][step];
+    let target=root,description,next;
+    if(step===1){
+      description=unknown?
+        '点「'+syncLabel()+'」读取进度，或点「手动填写」保存游戏里已通过的等级。还没打过可选「未开始」。':
+        '点「试炼进度」核对各类已通过的等级。点「编辑」修改，或点「'+syncLabel()+'」重新同步。';
+      if(!unknown)next='选目标';
+    }else if(step===2){
+      target=root.querySelector('.tt-setup');
+      description=selected.length?'「智能安排」优先选进度最低的类别。「单项配队」专攻一类，「多项合做」可勾选几项一起打。':'请勾选至少一项任务，或点「智能安排」自动选目标。';
+      if(selected.length)next='选歌曲';
+    }else if(step===3){
+      target=root.querySelector('.tt-songs');
+      description=plan.blocked.length?'有任务找不到匹配谱面。试试多选几种难度，或点「重设选曲」放宽范围。':
+        '勾选能稳定通过的难度。「自动选歌」按任务筛选，「指定歌曲」只能从本次可选曲目里挑。';
+      if(!plan.blocked.length)next='选队伍';
+    }else if(step===4){
+      target=root.querySelector('.tt-roster');
+      const missing=opts.scope==='owned'&&!profile?.inventory?.memberCardIds.length;
+      description=missing?'还没有卡库。把「卡库范围」改为「只推荐谱面」就能先选歌，或选「全卡库」看满养成参考。':
+        (opts.scope==='charts'?'只筛选谱面，不模拟队伍。':opts.scope==='fixed'?'选一支已有队伍，按原阵容评估。':
+          opts.scope==='reference'?'满养成参考可能用到你没有的卡。':'按所选卡库配队，也可以改为「只推荐谱面」。')+
+        '点底部「'+root.querySelector('.tt-dock .ui-btn-primary').textContent+'」开始。';
+    }else if(step===5){
+      const groups=plan.groups.length;
+      description=(groups>1?'任务分成 '+groups+' 组，点「总览」切换，每组分开打。':'')+
+        (report.evaluations.length?'同一局通关并完成本组所有目标才算达标。「详细分析」可逐局查看，达标局数不代表个人成功率。':
+          opts.scope==='charts'?'这里只列出符合条件的谱面。想看同局达标情况，点「修改条件」换成配队模式。':'本组未能评估队伍，请查看原因并修改条件。');
+      next='如何记录';
+    }else{
+      description='在游戏里打完本组后，点底部「记录本局结果」，只勾选实际通过的项目。确认后每类升一级，仅保存在本机。';
+    }
+    const close=btn(step===6?'完成引导':'关闭',()=>moveGuide(0));
+    if(step!==6)close.setAttribute('aria-label','关闭引导');
+    const bar=box('tt-guide',node('span',step+' / 6','ui-tag ui-tag--accent'),node('b',heading),
+      step!==1&&step!==5&&btn('上一步',()=>moveGuide(step-1)),
+      next&&btn(next,()=>moveGuide(step+1),'ui-btn-soft'),close,node('p',description));
+    bar.tabIndex=-1;
+    bar.setAttribute('role','region');
+    bar.setAttribute('aria-label','试炼引导 · '+heading);
+    target.prepend(bar);
+    return bar;
+  }
   function render(){
     const dock=box('tt-dock ui-dock');
     host.classList.toggle('tt-show-report',root.isConnected&&results.has(group));
@@ -773,6 +867,7 @@ export function openTrialTasks(host){
       root.append(status());
       if(!open.length){
         if(levels.every(r=>r.level!=null))root.append(box('tt-panel',node('h2','本期任务已全部完成')));
+        showGuide();
         return;
       }
       root.append(settings());
@@ -781,6 +876,7 @@ export function openTrialTasks(host){
       dock.append(text(selected.length+' 项任务 · '+plan.groups.length+' 组',plan.groups.map(p=>names[p.mode]).join(' / ')),runButton);
     }
     root.append(dock);
+    if(!worker)showGuide();
     const current=root.querySelector('.tt-groups [aria-pressed=true]');
     if(current){
       const rail=current.parentElement;

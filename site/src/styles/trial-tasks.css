@@ -20,6 +20,18 @@ event-efficiency-tool[data-trial-active] {
   & .tt-metrics>.tt-line{border-top:1px solid var(--edge);padding-top:7px}
   & .tt-panel{background:var(--theme-surface);border:1px solid var(--edge);border-radius:12px;padding:16px 20px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
   & .tt-progress{gap:5px;padding-block:8px}
+  & .tt-guide{
+    display:flex;align-items:center;flex-wrap:wrap;gap:3px 10px;
+    padding:6px 12px;background:var(--theme-action-soft);border-radius:var(--ds-radius-sm);
+    border-inline-start:3px solid var(--theme-accent);scroll-margin-block:8px min(35vh,270px);
+    & b{margin-right:auto;color:var(--theme-accent)}
+    & p{flex-basis:100%;color:var(--theme-text);padding-bottom:3px}
+    & button{font-size:13px;min-height:28px;white-space:nowrap}
+    & button.tt-link{background:transparent}
+    &:focus{outline:none}
+  }
+  & .tt-guide-entry{white-space:nowrap}
+  & .tt-pages button.tt-guide-entry{color:var(--theme-accent)}
   & :is(.tt-line,.tt-buttons,.tt-bar,.tt-dock,.tt-track){display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
   & .tt-presets{flex-wrap:wrap}
   & .tt-text{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
@@ -180,6 +192,7 @@ event-efficiency-tool[data-trial-active] {
   }
 }
 @media(max-width:760px){
+  body:has(.tt-workspace .tt-dock) .site-calendar-tab{bottom:calc(10px + env(safe-area-inset-bottom))}
   .task-studio .task-workbench.tt-show-report .tc-play-banner{padding-block:5px;min-height:38px}
   .task-studio .task-workbench.tt-show-report .tc-play-banner h2{font-size:13px}
   .task-studio .task-workbench.tt-show-report .tc-switch{display:none}
@@ -187,6 +200,12 @@ event-efficiency-tool[data-trial-active] {
     & .tt-panel{padding:12px;gap:9px}
     & .tt-progress{padding-block:6px;gap:3px}
     & .tt-progress .tt-line:first-child{flex-wrap:wrap}
+    & .tt-guide{
+      gap:3px 4px;padding:6px 8px;font-size:13px;scroll-margin-bottom:0;
+      & .ui-tag{padding-inline:4px}
+      & button:is(.tt-link,.ui-btn-soft){font-size:12px;padding-inline:3px}
+    }
+    & .tt-pages:has(.tt-guide-entry) button{padding-inline:0;font-size:12px}
     & .tt-meter{grid-template-columns:repeat(4,minmax(0,1fr));gap:5px 8px}
     & .tt-target>.tt-line:first-child h2{display:none}
     & .tt-target>.tt-line:first-child .tt-tabs{width:100%}

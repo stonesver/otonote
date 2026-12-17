@@ -443,7 +443,46 @@ async function checkTrial(browser,base) {
   const preset=async(name)=>{
     await press(root,'编辑');await press(dialog,name);await press(dialog,'保存进度');
   };
-  await preset('未开始');
+  const guide=root.locator('.tt-guide');
+  const checkStep=async title=>{
+    await guide.getByText(title,{exact:true}).waitFor();
+    const bounds=await guide.boundingBox();
+    const nav=await page.locator('.tc-play-header .tc-modes').boundingBox();
+    const dock=await root.locator('.tt-dock').count()?await root.locator('.tt-dock').boundingBox():null;
+    assert.ok(bounds.y>=nav.y+nav.height&&bounds.y+bounds.height<=(dock?.y??page.viewportSize().height),title);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  };
+  const growth=()=>page.evaluate(()=>localStorage.getItem('ournotes:personal-growth:global:global-hmt'));
+  const before=await growth();
+  await press(guide,'跳过');
+  await page.reload();
+  await press(root,'使用引导');
+  await checkStep('确认进度');
+  assert.equal(await growth(),before);
+  assert.equal(await dialog.count(),0);
+  await press(root,'手动填写');await press(dialog,'未开始');await press(dialog,'保存进度');
+  const saved=await growth();
+  await checkStep('本局目标');
+  await press(guide,'选歌曲');await checkStep('选歌范围');
+  await press(guide,'选队伍');await checkStep('生成推荐');
+  assert.match(await guide.innerText(),/还没有卡库/);
+  await root.getByLabel('卡库范围').tap();
+  await page.locator('.ui-select-menu').getByRole('option',{name:'只推荐谱面'}).tap();
+  await checkStep('生成推荐');
+  assert.match(await guide.innerText(),/推荐谱面/);
+  await press(root,'推荐谱面');await checkStep('看懂推荐');
+  assert.match(await guide.innerText(),/符合条件的谱面/);
+  await press(guide,'如何记录');await checkStep('打完再记录');
+  await press(root,'记录本局结果');await press(dialog,'取消');
+  await press(guide,'完成引导');
+  assert.equal(await growth(),saved);
+  await press(root,'使用引导');await checkStep('看懂推荐');
+  await page.locator('[data-event-task=team]').click();
+  assert.equal(await guide.count(),0);
+  await page.locator('.tc-trial-entry').click();
+  await press(root,'修改条件');
+  assert.equal(await guide.count(),0);
+  await root.getByLabel('卡库范围').selectOption('owned');
   const mode=root.locator('.tt-controls select').first();
   await mode.tap();
   await page.locator('.ui-select-menu').waitFor();
@@ -537,6 +576,9 @@ async function checkTrial(browser,base) {
   await press(root,'停止计算');await press(root,'推荐完成计划');
   await root.getByText('8 项同时达标').waitFor();
   assert.match(await root.innerText(),/模拟 5 局，5 局达标/);
+  await press(root,'使用引导');await checkStep('看懂推荐');
+  assert.match(await guide.innerText(),/同一局通关/);
+  await press(guide,'关闭引导');
   await press(root,'详细分析');
   for(const task of ['team','challenge']){
     await page.locator('[data-event-task="'+task+'"]').click();
@@ -557,6 +599,8 @@ async function checkTrial(browser,base) {
   await press(root,'推荐谱面');
   await dialog.locator('.tt-picker').first().click();
   assert.equal(workers,2);
+  await press(root,'使用引导');
+  assert.match(await guide.innerText(),/2 组.*总览/);
   await press(root,'记录本局结果');await dialog.locator('.tt-task').click();
   await press(dialog,'确认记录 1 项');await press(dialog,'继续剩余 1 项');
   await root.locator('.tt-list').waitFor();
@@ -567,7 +611,7 @@ async function checkTrial(browser,base) {
   assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
   assert.deepEqual(errors,[]);
   await context.close();
-  console.log('PASS mobile trial progress, legacy backup, navigation, cancellation, batch reuse and undo');
+  console.log('PASS mobile trial guide, progress, legacy backup, navigation, cancellation, batch reuse and undo');
 }
 
 // Global HMT #8 has a current MyGO!!!!! COMBO stage at this instant.

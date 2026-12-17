@@ -1,4 +1,5 @@
 import { createFrameClock, skillEndFrame } from './formal-frame-clock.mjs';
+import { scoreFrame } from './formal-score-replay.mjs';
 import { createJointPowerScoreBound } from './joint-power-score-bound.mjs';
 import { createBonusConstrainedScoreBound } from './bonus-constrained-score-bound.mjs';
 
@@ -45,7 +46,7 @@ export function ordinaryReplayApplicationLimit(timeline, profiles, frameRate = 6
 export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input, metric, frameRate = 60, localRewinds = true, assignmentBound = true, jointPowerBound = false, bonusConstraintBound = false, inputWindows = null, profileIds, profileIndex }) {
   // Audit adapters before either the envelope or homogeneous-team shortcut.
   song.upperBound(0, 1, { eventContext: input.draft.modifiers?.event });
-  const clock = createFrameClock({ frameRate }), profiles = new Map(), canonical = new Map(), cache = new Map();
+  const clock = inputWindows?.clock ?? createFrameClock({ frameRate }), profiles = new Map(), canonical = new Map(), cache = new Map();
   // An event job interns identical live effects once. Expand their commands
   // once per chart (cumulative caps depend on the chart's note count).
   const compiled=new Map();
@@ -148,20 +149,29 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
   const spans = new Map(uniqueProfiles.map(p => [p.signature, song.timeline.skillTimes.map(start => p.effects.flatMap(e=>effectSpans(start,e)))]));
   // Independent activation positions relax member/support uniqueness. Count
   // every possible command in each native 40 ms bucket, including zero starts.
-  if(!inputWindows && ![...pairSkills.values()].some(s=>s.liveEffects.some(e=>e.release?.includes(5)))
+  if((!inputWindows || inputWindows.possibleFrames) && ![...pairSkills.values()].some(s=>s.liveEffects.some(e=>e.release?.includes(5)))
     &&uniqueProfiles.every(p=>p.effects.every(e=>!e.cumulative||Array.isArray(e.cumulative.targets)&&Number.isInteger(e.cumulative.unit)&&e.cumulative.unit>0&&Number.isInteger(e.cumulative.maximum)&&e.cumulative.maximum>0))
     &&events.every(e=>e.inputFrame==null)){
     const counts=new Map();
+    const lastBucket = inputWindows ? scoreFrame(Math.max(events.at(-1).timeMs,...song.timeline.skillTimes)) + 49 : Infinity;
     for(const start of song.timeline.skillTimes){
       const maximum=new Map();
       for(const profile of uniqueProfiles){
         const local=new Map(),add=(time,n=1)=>{
-          const bucket=Math.max(0,Math.ceil(Math.fround(Math.fround(time)/40)));
+          const bucket=Math.min(lastBucket,scoreFrame(time));
           local.set(bucket,(local.get(bucket)??0)+n);
         };
         for(const effect of profile.effects){
           const end=skillEndFrame(clock,start,effect.durationRawMs);add(start);add(end.timeMs);
           const c=effect.cumulative;if(!c||!c.targets.includes(5))continue;
+          if(inputWindows){
+            // Each frame with a possible AP input can replace this handle
+            // at most once, even when multiple notes arrive together.
+            for (const frame of inputWindows.possibleFrames) {
+              if (frame >= end.startFrame && frame < end.frame) add(clock.at(frame).timeMs, 2);
+            }
+            continue;
+          }
           let count=0,previous=0;
           for(const [frame,notes] of noteFrames){
             if(frame<end.startFrame)continue;if(frame>=end.frame)break;

@@ -543,9 +543,23 @@ async function checkNavigation(browser,base,width) {
   const host=page.locator('event-efficiency-tool');
   const stage=page.locator('arena-team-workbench');
   const primary=page.locator('.tc-primary-nav');
+  const documents=[];
+  page.on('request',request=>{if(request.resourceType()==='document')documents.push(request.url());});
   const section=async name=>{
+    const shell=await page.locator('.site-header').elementHandle();
+    const before=documents.length;
     await page.locator('[data-section='+name+']').click();
     await page.locator('[data-section='+name+'][aria-current]').waitFor();
+    assert.equal(documents.length,before,'primary tabs must not request a document');
+    assert.ok(await shell.evaluate(header=>header.isConnected),'keep the site header mounted');
+    await shell.dispose();
+    const url=new URL(page.url());
+    assert.equal(await page.locator('[data-game-server=global-en]').evaluate(link=>link.pathname),url.pathname);
+    if (name!=='stage' && !url.pathname.endsWith('/tools/team/')) {
+      const other=new URL(await page.locator('[data-page-edition=jp]').getAttribute('href'),base);
+      assert.equal(other.pathname,url.pathname.replace('/global/','/jp/'));
+      assert.equal(other.searchParams.get('eventId'),url.searchParams.get('eventId'));
+    }
     assert.deepEqual(await primary.boundingBox(),navBounds,'play tabs stay aligned on '+name);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   };
@@ -651,6 +665,52 @@ async function checkNavigation(browser,base,width) {
   assert.equal(await record.count(),0);
   await page.clock.setFixedTime(new Date('2026-12-15T18:00:00+08:00'));
 
+  // The most recent free-play screen owns its song, team and settings.
+  for(const [path,screen] of [['song-calculator','single'],['team','batch'],['deck-builder','auto']]) {
+    const url=new URL('../'+path+'/?server=global-hmt&song=music-100004&difficulty=expert&scoreMode=gekisou',eventUrl);
+    for(const kind of ['member','support'])url.searchParams.set(kind+'s',[1,2,3,4,5].map(id=>kind+'-card-'+id).join(','));
+    await page.goto(url.href);
+    const free=page.locator('team-draft-workbench,scoring-research-workbench,team-center');
+    await free.waitFor();
+    const roster=()=>free.evaluate(h=>[h.draft.selectedSongId,h.draft.selectedDifficulty,h.draft.slots]);
+    const initial=await roster();
+    assert.equal(initial[0],'music-100004');
+    if (screen==='batch') {
+      await page.locator('[data-tc-difficulty][value=hard]').check();
+      await page.locator('[data-tc-level]').fill('38');
+      await page.locator('[data-tc-basis]').selectOption('minimumScore');
+      await page.locator('[data-tc-run]').click();
+      await page.locator('team-center[aria-busy=true]').waitFor();
+    } else {
+      await free.locator('[data-gekisou-rank]').first().selectOption('4',{force:true});
+      if (screen==='auto') {
+        await page.locator('[data-pairing-objective]').selectOption('maximum_song_score',{force:true});
+        await page.locator('[data-method=compare]').click();
+      }
+    }
+    await section('stage');
+    // Chrome can report termination after painting the next workbench.
+    await Promise.all(page.workers().map(worker=>worker.waitForEvent('close',{timeout:3000})));
+    assert.equal(page.workers().length,0,'the old calculation must stop');
+    await section('free');
+    assert.equal(await page.locator('team-center-nav').getAttribute('data-screen'),screen);
+    assert.deepEqual(await roster(),initial);
+    if(screen==='batch'){
+      assert.equal(await page.locator('[data-tc-basis]').inputValue(),'minimumScore');
+      assert.equal(await page.locator('[data-tc-level]').inputValue(),'38');
+      assert.ok(await page.locator('[data-tc-difficulty][value=hard]').isChecked());
+    } else assert.equal(await free.locator('[data-gekisou-rank]').first().inputValue(),'4');
+    if(screen==='auto'){
+      await page.locator('[data-method=compare][aria-current]').waitFor();
+      assert.equal(await page.locator('[data-pairing-objective]').inputValue(),'maximum_song_score');
+    }
+    const stamp=await page.evaluate(()=>performance.timeOrigin);
+    await page.goBack();await page.locator('[data-section=stage][aria-current]').waitFor();
+    await page.goForward();await page.locator('[data-section=free][aria-current]').waitFor();
+    assert.equal(await page.evaluate(()=>performance.timeOrigin),stamp);
+    assert.deepEqual(await roster(),initial);
+  }
+
   await page.goto(eventUrl.href);
   await host.locator('[data-event-task=team][aria-pressed=true]').waitFor();
   assert.deepEqual(await chart(),ordinary,'a direct link ignores previous tab snapshots');
@@ -665,6 +725,17 @@ async function checkNavigation(browser,base,width) {
   assert.deepEqual(await chart(),['challenge',song,'expert','selected']);
   await task('team');assert.deepEqual(await chart(),['ordinary','music-100004','hard','selected']);
   await task('quick');assert.deepEqual(await chart(),['ordinary','music-100005','normal','selected']);
+  const beforeRace=documents.length;
+  const entries=await page.evaluate(()=>{
+    const length=history.length;
+    document.querySelector('[data-section=free]').click();
+    document.querySelector('[data-section=stage]').click();
+    return length;
+  });
+  await page.locator('[data-section=stage][aria-current]').waitFor();
+  assert.equal(await page.evaluate(()=>history.length),entries+1,'only the latest click pushes history');
+  assert.equal(documents.length,beforeRace);
+  await section('event');
   const other=new URL(eventUrl);
   other.searchParams.set('server','global-en');
   await page.goto(other.href);

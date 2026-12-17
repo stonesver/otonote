@@ -74,7 +74,11 @@ class TeamCenter extends HTMLElement {
     if (AP_BASES.includes(basis) && !(this.scenario && basis==='ap_timing')) this.q('basis').value = basis;
     else if (!this.scenario && this.draft.modifiers.performanceScenario?.profile === 'ap_timing') this.q('basis').value = 'ap_timing';
     const difficulties = this.querySelectorAll('[data-tc-difficulty]');
-    if ([...difficulties].some(d=>d.value===this.draft.selectedDifficulty)) {
+    if (params.has('apLevel')) this.q('level').value=params.get('apLevel');
+    if (params.has('apDifficulties')) {
+      const selected=params.get('apDifficulties').split(',');
+      for (const d of difficulties) d.checked=selected.includes(d.value);
+    } else if ([...difficulties].some(d=>d.value===this.draft.selectedDifficulty)) {
       for (const d of difficulties) d.checked = d.value===this.draft.selectedDifficulty;
     }
     const exact=params.get('onlyChart')==='1';
@@ -141,7 +145,10 @@ class TeamCenter extends HTMLElement {
       this.rows.filter(r=>this.checked.has(chartKey(r))):this.filtered));
     on(this.q('add'),'click',()=>this.calculationScope.addCharts(this.rows.filter(r=>this.checked.has(chartKey(r)))));
     on(this.q('return'),'click',()=>history.back());
-    on(window,'popstate',event=>this.restoreView(event.state?.teamResult));
+    const path=location.pathname;
+    on(window,'popstate',event=>{
+      if (location.pathname===path) this.restoreView(event.state?.teamResult);
+    });
     on(document,'click',event=>{
       if (this.rows.length && !this.worker && event.target.closest('a[href]')) this.saveReturn();
     });

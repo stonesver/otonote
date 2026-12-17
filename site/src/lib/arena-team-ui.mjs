@@ -149,6 +149,7 @@ class ArenaTeamWorkbench extends HTMLElement {
       this.stageTouched = true; this.stageMode = button.dataset.stageSource; this.invalidate(); this.syncStage();
     });
     this.entryId=teamEntryId();
+    this.entryParams=params;
     const restored=!params.has('trialTask') && this.restoreStageSetup(params);
     this.loadStage(params.has('band')||Boolean(restored)).then(()=>{if(this.isConnected)bindStageTrials(this,params);});
     listen(document, 'visibilitychange', () => { if (!document.hidden) this.syncStage(); });
@@ -186,7 +187,7 @@ class ArenaTeamWorkbench extends HTMLElement {
   get missionType() { return this.report ? this.report.candidates[0].songs[0].samples[0].sections[0].missionType
     : this.stageMode === 'manual' ? Number(this.q('form').elements.missionType.value) : this.resolvedStage?.stage.missions.find(Boolean) ?? 3; }
   saveStageSetup(params) {
-    const linked=new URLSearchParams(location.search);
+    const linked=this.entryParams;
     const task=linked.get('trialTask');
     if(task){
       if(!this.trialGoals)return false;

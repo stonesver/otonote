@@ -21,3 +21,14 @@ export async function renderPageResource(input, app, context, options = {}) {
   options.signal?.throwIfAborted();
   return new Response(html, {headers:{'Content-Type':'text/html; charset=utf-8'}});
 }
+
+// Render the same compiled Astro template against the document's pinned manifest.
+// Keep navigation, history and workbench lifecycle in the team center.
+export async function renderTeamPage(url, app, context) {
+  const find = path => app.routes.find(item => item.pattern === path.replace(/^\/|\/$/g, ''));
+  const route = find(url.pathname.slice(context.base.length));
+  const page = await import(new URL(route.module, app.root).href);
+  let html = await renderToString(renderContext(url, {}, app), page.default, {}, {}, true);
+  if (context.locale === 'en') html = localizeHtmlWithStats(html, 'en').html;
+  return {html, css:new URL(route.css, app.root).href, initialCss:new URL(find(context.route).css, app.root).href};
+}

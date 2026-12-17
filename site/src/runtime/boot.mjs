@@ -5,7 +5,7 @@ import { renderToString, renderContext } from './astro.mjs';
 import { localizeHtmlWithStats } from '../lib/html-localizer.ts';
 import { routeParams } from './routes.mjs';
 import { resolvePageUrls } from './page-urls.mjs';
-import { renderPageResource } from './prerender-resource.mjs';
+import { renderPageResource, renderTeamPage } from './prerender-resource.mjs';
 import { startPageInputs } from './startup.mjs';
 import { loadStylesheet } from './page-readiness.mjs';
 import { stageClientTools } from './tool-startup.mjs';
@@ -23,6 +23,7 @@ async function start() {
     globalThis[Symbol.for('ournotes.code-manifest.v1')], root.href);
   globalThis[Symbol.for('ournotes.content-root.v1')] = content.root;
   globalThis[Symbol.for('ournotes.page-resource.v1')] = (url, options) => renderPageResource(url, app, context, options);
+  globalThis[Symbol.for('ournotes.team-page.v1')] = url => renderTeamPage(url, app, context);
   let props = {};
   if (page.getStaticPaths) {
     const entries = await page.getStaticPaths({});

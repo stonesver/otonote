@@ -8,7 +8,7 @@ import {refreshToolTeamGrowth,toolTeamInputState,toolTeamLabel,registerToolTeamC
 import {setupQuickOptions} from './tool-quick-options.mjs';
 import {createPersonalGrowthStore, applyPersonalGrowth} from './personal-growth-store.mjs';
 import {setupCalculatorSongPicker} from './calculator-song-picker.mjs';
-import { readGekisouControls, writeGekisouOpponentInputs } from './gekisou-opponent-inputs.mjs';
+import { readGekisouControls, writeGekisouControls } from './gekisou-opponent-inputs.mjs';
 import { readScoringScenarioSearch } from './scoring-rules/scenario-search.mjs';
 import { toolRoute } from "./tool-route.mjs";
 import {
@@ -25,6 +25,8 @@ import { createFormationCalculator } from "./scoring-rules/formation-power.mjs";
 import { setupPerformanceInput } from './performance-input.mjs';
 
 class ScoringResearchWorkbench extends HTMLElement {
+  get scenario() {return readGekisouControls(this);}
+
   async connectedCallback() {
     const dataNode = this.querySelector("[data-scoring-research-data]");
     if (!(dataNode instanceof HTMLScriptElement)) return;
@@ -33,12 +35,7 @@ class ScoringResearchWorkbench extends HTMLElement {
     try {
       const {mode,scenario}=readScoringScenarioSearch(window.location.search);
       this.querySelector('[data-scoring-mode]').value=mode;
-      if(scenario) {
-        writeGekisouOpponentInputs(this,scenario.opponents);
-        for(const [field,selector] of [['timingOffsetMs','offset'],['batches','batches'],['seed','seed'],['frameRate','fps']]) this.querySelector(`[data-gekisou-${selector}]`).value=String(scenario[field]);
-        [...this.querySelectorAll('[data-gekisou-rank]')].forEach((node,i)=>node.value=String(scenario.ranks[i]));
-        [...this.querySelectorAll('[data-gekisou-confirmation]')].forEach((node,i)=>node.value=String(scenario.confirmationDelayFrames[i]));
-      }
+      if(scenario) writeGekisouControls(this,scenario);
     } catch(error) { this.scenarioError=error.message; }
     this.memberById = new Map(this.data.memberCards.map((card) => [card.id, card]));
     this.supportById = new Map(this.data.supportCards.map((card) => [card.id, card]));
@@ -129,13 +126,15 @@ class ScoringResearchWorkbench extends HTMLElement {
       && chart.difficulty === this.draft.selectedDifficulty
     ) ?? null;
     let chart = chartSummary;
+    this.chartRequest?.abort();
     const request=++this.inputRequest;
     this.querySelector('[data-song-score]').textContent=this.labels.song.readingChart;
     this.scoreView?.renderResult(null);
     if(chartSummary&&this.draft.slots.every(s=>s.memberCardId&&s.supportCardId))this.scoreView?.updateSingle?.({state:'running',label:this.labels.song.readingChart});
     if (chartSummary?.analysisDataUrl) {
       try {
-        const response = await fetch(chartSummary.analysisDataUrl);
+        this.chartRequest=new AbortController();
+        const response = await fetch(chartSummary.analysisDataUrl,{signal:this.chartRequest.signal});
         if (response.ok) chart = { ...chartSummary, ...(await response.json()) };
       } catch {
         chart = chartSummary;
@@ -180,11 +179,11 @@ class ScoringResearchWorkbench extends HTMLElement {
     this.renderSongScore(chart, snapshot, this.inputIssues);
   }
 
-  disconnectedCallback(){this.taskWorkbench?.destroy();this.teamWorkspaceCleanup?.();this.shortcuts?.destroy();this.performanceInput?.destroy();this.inputRequest++;this.scoreRequest++;this.rejectScore?.(new Error('Cancelled'));this.scoreWorker?.terminate();}
+  disconnectedCallback(){this.chartRequest?.abort();this.taskWorkbench?.destroy();this.teamWorkspaceCleanup?.();this.shortcuts?.destroy();this.performanceInput?.destroy();this.inputRequest++;this.scoreRequest++;this.rejectScore?.(new Error('Cancelled'));this.scoreWorker?.terminate();}
 
   stopScoreCalculation() {
     // Invalidate both chart loading and worker replies before terminating the transport.
-    this.inputRequest++;this.scoreRequest++;
+    this.chartRequest?.abort();this.inputRequest++;this.scoreRequest++;
     this.rejectScore?.(new Error('Cancelled'));this.rejectScore=null;
     this.scoreWorker?.terminate();this.scoreWorker=null;
     this.querySelector('[data-song-score]').textContent='—';

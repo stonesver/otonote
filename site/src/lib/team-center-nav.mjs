@@ -29,6 +29,22 @@ class TeamCenterNav extends HTMLElement {
       }
     },{signal});
     this.updateSections();
+    if (globalThis[Symbol.for('ournotes.team-page.v1')]) {
+      this.path=location.pathname;
+      for (const link of this.querySelectorAll('[data-section]')) {
+        link.dataset.astroPrefetch='false';
+        link.addEventListener('click',event=>{
+          if (modified(event) || event.defaultPrevented) return;
+          if (!link.href) { this.pending=null; return; }
+          event.preventDefault();
+          this.navigate(new URL(link.href),true);
+        },{signal});
+      }
+      window.addEventListener('popstate',()=>{
+        this.pending=null;
+        if (location.pathname!==this.path) this.navigate(new URL(location.href),false);
+      },{signal});
+    }
     window.addEventListener('pageshow',event=>{
       if(!event.persisted)return;
       this.updateSections();
@@ -38,6 +54,7 @@ class TeamCenterNav extends HTMLElement {
       this.querySelector('[data-free-nav]').hidden=false;
       this.updateLinks(params.get('compare')==='1');
       if (this.screen==='batch') window.addEventListener('popstate',()=>{
+        if (this.path && this.path!==location.pathname) return;
         const mode=new URLSearchParams(location.search).get('scoreMode')==='gekisou'?'gekisou':'ordinary';
         if (mode===this.mode) return;
         this.mode=mode;
@@ -93,8 +110,23 @@ class TeamCenterNav extends HTMLElement {
       }
       this.activate(this.screen==='auto' && params.get('compare')==='1'?'compare':this.screen);
     }
-    // Only a real departure needs a snapshot (including history and programmatic navigation).
-    window.addEventListener('pagehide',()=>this.remember(),{signal});
+    window.addEventListener('pagehide',()=>{this.pending=null;this.remember();},{signal});
+  }
+  async navigate(url,push) {
+    this.pending=url;
+    try {
+      const {teamPage,showTeamPage}=await import('./team-center-pages.mjs');
+      const page=await teamPage(url);
+      if (!this.isConnected || this.pending!==url) return;
+      this.remember(push);
+      if (push) history.pushState(null,'',url);
+      showTeamPage(page);
+    } catch (error) {
+      if (this.pending!==url) return;
+      console.error(error);
+      if (push) location.assign(url);
+      else location.reload();
+    }
   }
   updateSections() {
     for (const link of this.querySelectorAll('[data-section]')) {
@@ -151,7 +183,7 @@ class TeamCenterNav extends HTMLElement {
     url.hash=teamReturnHash(saved);
     return url.pathname+url.search+url.hash;
   }
-  remember() {
+  remember(updateHistory=false) {
     const screen=this.screen, mode=this.mode, params={};
     let eventSelection;
     if (screen==='batch' && this.section==='event') return;
@@ -181,9 +213,19 @@ class TeamCenterNav extends HTMLElement {
       params.eventMode=host.mode;
       if (host.mode==='challenge') params.eventId=host.q('event').value;
       params.apBasis=host.basis;
-      if (host.scenario) params.gekisouScenario=JSON.stringify(host.scenario);
+      if (host.params.get('onlyChart')==='1') params.onlyChart='1';
+      else {
+        const filters=host.filters();
+        params.apDifficulties=filters.difficulty.join(',');
+        params.apLevel=filters.maxLevel;
+      }
+    }
+    if (mode==='gekisou' && host?.draft) {
+      try {params.gekisouScenario=JSON.stringify(host.scenario);}
+      catch { /* An unfinished opponent entry must not prevent departure. */ }
     }
     if (screen==='auto') {
+      params.objective=host?.querySelector('[data-pairing-objective]')?.value;
       params.songTask=host?.querySelector('[data-playlist-task] select')?.value;
       if(params.songTask!=='single')params.poolDifficulty=host?.querySelector('[data-shortlist-difficulty] select')?.value;
       if (host?.querySelector('[data-planning-kind]')?.value==='selected') params.formation='selected';
@@ -191,7 +233,12 @@ class TeamCenterNav extends HTMLElement {
     try {
       const team=draft?serializeTeamDraftSearch(draft):null;
       sessionStorage.setItem(this.key+screen+':'+mode,JSON.stringify({params,team,eventSelection}));
-      sessionStorage.setItem(this.key+this.section,JSON.stringify({screen,mode,compare:this.shell.querySelector('[data-method="compare"]')?.hasAttribute('aria-current')}));
+      const compare=this.shell.querySelector('[data-method="compare"]')?.hasAttribute('aria-current');
+      sessionStorage.setItem(this.key+this.section,JSON.stringify({screen,mode,compare}));
+      if (updateHistory) {
+        // Freeze this entry before pushState, even if a later visit changes the same tab.
+        history.replaceState({...history.state,eventSelection},'',this.href(screen,mode,compare));
+      }
     } catch { /* navigation also works with browser storage disabled */ }
   }
 }

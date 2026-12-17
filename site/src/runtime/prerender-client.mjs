@@ -31,13 +31,15 @@ async function loadFullApp() {
   });
   return fullAppPromise;
 }
-globalThis[Symbol.for('ournotes.page-resource.v1')] = async (url, options) => {
+const resource = name => async (url, options) => {
   const [module, resolvedApp] = await Promise.all([
     import(new URL('prerender/resource.js', app.root).href),
     loadFullApp()
   ]);
-  return module.renderPageResource(url, resolvedApp, context, options);
+  return module[name](url, resolvedApp, context, options);
 };
+globalThis[Symbol.for('ournotes.page-resource.v1')] = resource('renderPageResource');
+globalThis[Symbol.for('ournotes.team-page.v1')] = resource('renderTeamPage');
 
 whenDocumentParsed(document,() => {
   const retry = document.querySelector('[data-tool-retry]');

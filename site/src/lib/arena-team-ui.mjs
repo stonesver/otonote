@@ -467,7 +467,8 @@ class ArenaTeamWorkbench extends HTMLElement {
         if (data.type === 'progress') {
           const p = data.progress; this.q('progress').value = p.completed / p.total;
           if (this.stopRequested) return;
-          const phases = { 'combo-screen': `第 ${p.round} 轮初筛换卡与队长方案`, 'combo-refine': `第 ${p.round} 轮复算入围队伍`,
+          const phases = { 'combo-screen': `第 ${p.round} 轮初筛换卡与队长方案`, 'combo-combine': `第 ${p.round} 轮初筛多卡组合`,
+            'combo-refine': `第 ${p.round} 轮复算入围队伍`,
             'luck-reference-generate': '生成完整参考对手', 'luck-reference': '回放参考对手', 'luck-reference-validate': '复核参考对手', 'luck-screen': 'LUCK 初筛', 'luck-expand': '探索新的配队组合', 'luck-neighbours': '比较替换方案', 'luck-refine': '复算前列队伍', 'luck-validate': '独立抽样复核' };
           const progressText = p.phase === 'generate' ? `生成候选 ${p.completed} / ${p.total} · 已保留 ${p.candidates} 队`
             : `${phases[p.phase] ?? '比较队伍'} ${p.completed} / ${p.total}${p.candidates ? ` · ${p.round ? '本批' : '已比较'} ${p.candidates} 队` : ''}${p.pending ? ` · 待探索 ${p.pending} 队` : ''}`;
@@ -681,8 +682,8 @@ class ArenaTeamWorkbench extends HTMLElement {
       chips.push(`已比较 ${report.evaluated ?? report.candidates.length} 队`, `展示 ${report.candidates.length} 支候选`, `${report.songs.length} 首评估曲`);
     }
     if (report.refinement) {
-      const { rounds, screened, rescored } = report.refinement;
-      detailNotes.push(`围绕推荐队调整队长、成员和留影，共 ${rounds} 轮。用 10 种技能顺序初筛 ${screened} 队，${rescored} 队进入完整复算。最终只比较跑完 120 种顺序的队伍，未穷举全部组合。`);
+      const { rounds, screened, rescored, combined, reconsidered } = report.refinement;
+      detailNotes.push(`围绕推荐队调整队长、成员和留影，共 ${rounds} 轮。用 10 种技能顺序初筛 ${screened} 队（含 ${combined} 支多卡组合），${rescored} 队进入完整复算，其中 ${reconsidered} 队从初筛落选方案中补入。最终只比较跑完 120 种顺序的队伍，未穷举全部组合。`);
     }
     if (report.search?.completion) {
       const { status, tolerance } = report.search.completion;

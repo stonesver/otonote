@@ -1,4 +1,4 @@
-import { arenaSlotReplacements } from './arena-team-replacements.mjs';
+import { arenaComboCombinations, arenaSlotReplacements } from './arena-team-replacements.mjs';
 import { skillOrdersFor } from '../../../packages/scoring/scoring-rules/skill-order-sampling.mjs';
 import { applyArenaContext, arenaTeamMission } from '../../../packages/scoring/scoring-rules/arena-context.mjs';
 import { arenaRankingSample, extendArenaRanking, rankArenaCandidates } from '../../../packages/scoring/scoring-rules/arena-comparison.mjs';
@@ -168,41 +168,66 @@ function screenSampleIndices(samples) {
   return Array.from({ length: samples }, (_, i) => indices.map(j => i * orders.length + j)).flat();
 }
 
+function comboFinalists(order, proposals, reserve) {
+  const extra = order.filter(c => proposals.has(c.id));
+  // Keep the strongest threats, even when they cannot win themselves.
+  const ids = new Set(extra.slice(0, 12).map(c => c.id));
+  for (const c of order.slice(0, 12)) ids.add(c.alternativeId);
+  for (const c of [...extra].sort((a, b) => b.firstRankScore - a.firstRankScore).slice(0, 4)) ids.add(c.id);
+  for (const name of new Set(extra.map(c => c.name))) ids.add(extra.find(c => c.name === name).id);
+  // Recheck the next band in full. Splitting the same ten orders into
+  // subsets cannot reveal interactions absent from all ten.
+  reserve.push(...extra.filter(c => !ids.has(c.id)).slice(0, 12).map(c => proposals.get(c.id)));
+  return extra.filter(c => ids.has(c.id)).map(c => proposals.get(c.id));
+}
+
 async function refineCombo({ rules, input, songs, performance, ranked, seen, omitted, evaluate, yieldControl }) {
   const power = createFormationCalculator(rules);
-  const refinement = { rounds: 0, screened: 0, rescored: 0 };
+  const refinement = { rounds: 0, screened: 0, rescored: 0, combined: 0, reconsidered: 0 };
   const indices = screenSampleIndices(performance.samples);
-  const expanded = new Set();
-  while (!expanded.has(ranked[0].id)) {
+  const expanded = new Map(), combined = new Set(), reserve = [];
+  while (!combined.has(ranked[0].id) || reserve.length) {
     const leader = ranked[0], proposals = new Map();
-    expanded.add(leader.id);
-    for (let i = 0; i < 5; i++) {
-      for (const { slots, name } of arenaSlotReplacements(leader.draft.slots, i, input.inventory, power)) {
-        const id = stableSnapshotHash(slots);
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const modifiers = teamModifiers(input.draft, slots.flatMap(slot => [slot.memberCardId, slot.supportCardId]));
-        proposals.set(id, { id, name, draft: { ...leader.draft, slots, modifiers } });
+    const multi = expanded.has(leader.id);
+    const add = ({ slots, name }) => {
+      const id = stableSnapshotHash(slots);
+      if (seen.has(id)) return;
+      seen.add(id);
+      const modifiers = teamModifiers(input.draft, slots.flatMap(slot => [slot.memberCardId, slot.supportCardId]));
+      proposals.set(id, { id, name, draft: { ...leader.draft, slots, modifiers } });
+    };
+    if (multi) {
+      combined.add(leader.id);
+      for (const proposal of expanded.get(leader.id)) add(proposal);
+      refinement.combined += proposals.size;
+    } else {
+      for (let i = 0; i < 5; i++) {
+        for (const proposal of arenaSlotReplacements(leader.draft.slots, i, input.inventory, power)) add(proposal);
+        await yieldControl();
       }
-      await yieldControl();
     }
-    if (!proposals.size) break;
-    refinement.rounds++;
-    refinement.screened += proposals.size;
-    const screened = await evaluate([...proposals.values()], 'combo-screen', 'screen', refinement.rounds);
-    omitted.push(...screened.omitted);
-    if (!screened.evaluated.length) break;
-    const rows = ranked.map(c => ({ id: c.id,
-      songs: c.songs.map(row => ({ samples: indices.map(i => row.samples[i]) })) }));
-    const order = rankArenaCandidates([...rows, ...screened.evaluated], songs);
-    const extra = order.filter(c => proposals.has(c.id));
-    // Retain threats to the leading teams, too. Adding an alternative can
-    // change the minimax winner even if it isn't itself near the top.
-    const ids = new Set(extra.slice(0, 12).map(c => c.id));
-    for (const c of order.slice(0, 12)) ids.add(c.alternativeId);
-    for (const c of [...extra].sort((a, b) => b.firstRankScore - a.firstRankScore).slice(0, 4)) ids.add(c.id);
-    for (const name of new Set(extra.map(c => c.name))) ids.add(extra.find(c => c.name === name).id);
-    const finalists = extra.filter(c => ids.has(c.id)).map(c => proposals.get(c.id));
+    let order = ranked, finalists = [];
+    if (proposals.size) {
+      refinement.rounds++;
+      refinement.screened += proposals.size;
+      const screened = await evaluate([...proposals.values()], multi ? 'combo-combine' : 'combo-screen', 'screen', refinement.rounds);
+      omitted.push(...screened.omitted);
+      if (screened.evaluated.length) {
+        const rows = ranked.map(c => ({ id: c.id, draft: c.draft,
+          songs: c.songs.map(row => ({ samples: indices.map(i => row.samples[i]) })) }));
+        order = rankArenaCandidates([...rows, ...screened.evaluated], songs);
+        finalists = comboFinalists(order, proposals, reserve);
+      }
+    }
+    if (multi) {
+      refinement.reconsidered += reserve.length;
+      finalists.push(...reserve.splice(0));
+    } else {
+      // Delay joint changes until single adjustments settle. Retain only
+      // slots, not the provisional scores or the full screening matrix.
+      expanded.set(leader.id, [...arenaComboCombinations(leader.draft.slots, order)]);
+    }
+    if (!finalists.length) continue;
     const complete = await evaluate(finalists, 'combo-refine', 'full', refinement.rounds);
     refinement.rescored += finalists.length;
     omitted.push(...complete.omitted);
@@ -244,7 +269,7 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
     ({ ranked, refinement } = await refineCombo({ rules, input, songs, performance, ranked,
       seen: new Set(candidates.map(c => c.id)), omitted, evaluate, yieldControl }));
   }
-  const version = mission === 1 ? 6 : 4;
+  const version = mission === 1 ? 7 : 4;
   return { version, sourceReleaseId: rules.sourceReleaseId, stage: context, songs: summaries, performance,
     cardScope, skillPreferences: settings, preferredCandidateId: arenaPreferredCandidate(ranked, settings.preference),
     poolMode: 'one_difficulty_per_song', weightMeaning: 'evaluation_importance',

@@ -192,3 +192,25 @@ test('early COMBO inputs recheck the LIFE tier on entry to the authored score bu
   assert.equal(dense.transitions.find(t => t.action === 'start')?.frame, 140);
   assert.deepEqual(plain(play(true)), plain(dense));
 });
+
+test('COMBO replay groups preserve LIFE, timed conversions and score commands across all activation positions', () => {
+  const { rules, chart, draft } = fixture({ missions: [1, 1, 1], copies: 0 });
+  const t = rules.tables;
+  for (const [i, member] of t.MemberCard.entries()) member._liveSkillID = [6, 1, 2, 3, 4][i];
+  for (const e of t.LiveSkillEffect) e._effectValue = 1000 + e._id * 70;
+  t.MemberCard[1]._gekisouSkillID = 19;
+  t.SupportCard[0]._supportSkillId01 = 51; // LIFE recovery
+  t.SupportCard[1]._supportSkillId01 = 31; // conversion at ordinary skill activation
+  t.SupportCard[2]._supportSkillId01 = 1;
+  t.SupportCard[3]._gekisouSupportSkillId01 = 16;
+  const miss = t.SkillTarget.find(row => row._skillTargetType === 4 && row._judgement === 1);
+  for (const e of t.SupportSkillEffect.filter(e => e._supportSkillID === 31)) e._skillTargetIDs = [miss._id];
+  for (const e of t.SkillCondition.filter(e => e._conditionType === 2001)) e._conditionValues = [950];
+  const performance = createPerformanceTemplate(rules, chart);
+  for (const i of [0, 3, 5, 7, 9]) performance.judgements[i].judgement = 1;
+  const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled' });
+  const full = calculator.calculate(draft, { includeRankingSamples: true }).rankingSamples;
+  assert.ok(new Set(full.map(row => row.noteScore)).size > 5);
+  assert.ok(new Set(full.map(row => row.sections.map(s => s.perfectCount).join())).size > 1);
+  assert.deepEqual(calculator.calculateRankingSamples(draft).rankingSamples, full);
+});

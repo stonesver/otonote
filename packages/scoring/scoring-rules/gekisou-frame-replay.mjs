@@ -95,7 +95,7 @@ export function prepareGekisouReplay(rules, timeline, ranges, scenario, performa
  * Score commands retain their native authored/override timestamps and are
  * replayed separately, so a later frame can change an earlier note's score.
  * This is not a recording of the game's input scheduler or random stream. */
-export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, seed, { trace = false, performanceInput = null, ordinarySkills = null, skillOrder = [0,1,2,3,4], eventDriven = false, eventFrames = null, fixedInput = null, prepared = prepareGekisouReplay(rules, timeline, ranges, scenario, performanceInput) } = {}) {
+export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, seed, { trace = false, performanceInput = null, ordinarySkills = null, skillOrder = [0,1,2,3,4], eventDriven = false, eventFrames = null, fixedInput = null, skillLife = null, prepared = prepareGekisouReplay(rules, timeline, ranges, scenario, performanceInput) } = {}) {
   const random = createScoringRandom(seed);
   const { clock, maximumLife, musicLengthMs, windows, damages, justWindows, judgeTiming: resolveJudgement } = prepared;
   const life = performanceInput || ordinarySkills ? createLifeReplay(maximumLife, musicLengthMs) : null;
@@ -268,9 +268,14 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
         note.lifeAtInput = life.at(note.timeMs); lowestLife = Math.min(lowestLife, note.lifeAtInput);
       }
     }
+    // Score skills see LIFE before an expiring guard is removed. If the two
+    // frames coincide, the post-update sample cannot stand in for that query.
+    if (skillLife?.has(timeMs) && ordinary.nextGuardEndFrame === frame) skillLife.clear();
     changed = ordinary?.advance(frame, frameNotes) ?? false;
     if (performanceInput) {
-      lowestLife = Math.min(lowestLife, life.at(timeMs));
+      const currentLife = life.at(timeMs);
+      lowestLife = Math.min(lowestLife, currentLife);
+      if (skillLife?.has(timeMs)) skillLife.set(timeMs, currentLife);
       if (trace && (frameNotes.length || ordinary?.skillTrace.at(-1)?.frame === frame)) stateTrace.push({ frame, timeMs, life: life.at(timeMs), combo: combo.state.combo, maxCombo: combo.state.maxCombo });
     }
     for (const s of states) {

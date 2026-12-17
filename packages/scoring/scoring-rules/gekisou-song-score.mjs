@@ -1,4 +1,4 @@
-import { createFrameClock } from './formal-frame-clock.mjs';
+import { createFrameClock, skillEndFrame } from './formal-frame-clock.mjs';
 import { liveSkillCommands, replayScoreTimeline, compareScoreFactors } from './formal-score-replay.mjs';
 import { summarizeScoreDistribution, SCORE_DISTRIBUTION_VERSION } from './score-distribution.mjs';
 import { SCORE_MODEL_VERSION } from './model-version.mjs';
@@ -14,11 +14,37 @@ import { replayGekisouFrames, prepareGekisouReplay, prepareGekisouEventFrames, p
 import { gekisouSettlementActions } from './gekisou-score-settlement.mjs';
 import { createEventPipeline } from './event-rules.mjs';
 import { validateAgainstTimeline } from './formal-performance-replay.mjs';
-import { createComboReplay } from './formal-performance-state.mjs';
+import { createComboReplay, createOrdinarySkillLifecycle } from './formal-performance-state.mjs';
 import { createPerformanceScenario, createTimingJudgementResolver } from './performance-scenarios.mjs';
 import { stableSnapshotHash } from '../scoring-engine.mjs';
 import { compileGekisouEffects } from './gekisou-skill-runtime.mjs';
 export { compileGekisouEffects } from './gekisou-skill-runtime.mjs';
+
+// Once effective judgements and LIFE at each activation are fixed, ordinary
+// score commands depend only on the slot and its activation position. Run
+// the existing lifecycle for five rotations to cover every such pair.
+function scoreCommandsByPosition(skills, times, replay, life, frameNotes) {
+  const { clock, events } = replay;
+  const scores = skills.map(({ liveEffects }) => ({ liveEffects, supportEffects: [] }));
+  const frames = new Set(times.map(t => clock.indexAt(t)));
+  for (const skill of scores) for (const effect of skill.liveEffects) {
+    if (effect.durationRawMs > 0) for (const t of times) frames.add(skillEndFrame(clock, t, effect.durationRawMs).frame);
+    if (effect.cumulative || effect.release) for (const f of frameNotes.keys()) frames.add(f);
+  }
+  const sequence = [...frames].sort((a, b) => a - b).map(frame => [frame, frameNotes.get(frame)?.map(i => events[i]) ?? []]);
+  const table = times.map(() => scores.map(() => []));
+  for (let shift = 0; shift < scores.length; shift++) {
+    const order = scores.map((_, i) => (i + shift) % scores.length);
+    const ordinary = createOrdinarySkillLifecycle({ skills: scores, skillTimes: times, skillOrder: order,
+      clock, life: { at: t => life.get(t) }, skillEndFrame });
+    for (const [frame, notes] of sequence) ordinary.advance(frame, notes);
+    for (const command of ordinary.commands) {
+      const slot = Math.floor(command.ownerId / 100);
+      table[order.indexOf(slot)][slot].push(command);
+    }
+  }
+  return order => order.flatMap((slot, i) => table[i][slot]);
+}
 
 const f32 = Math.fround;
 const defaultSeed = 20260927;
@@ -152,16 +178,32 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
     // When order changes only ordinary score commands, reuse the task history
     // within this team and player sample. Each order still settles separately.
     const reuseHistory = !randomSampling && (!ordinarySkills || (comboOnly && fixedPerfect));
+    // Healing and timed conversions can alter the history. Keep the exact
+    // activation positions of those slots in the key. With three such slots
+    // there are already 60 histories for 120 orders, so replay directly.
+    const grouped = rankingOnly && comboOnly && performanceInput && !fixedPerfect && !randomSampling &&
+      !scenario.frames && !eventAdapters.length && pipeline.context.id == null &&
+      effects.every(e => !e.active || e.eventDriven);
+    const variable = grouped ? ordinarySkills.map(skill => skill.supportEffects.some(e =>
+      (e.type === 3001 || e.type === 12006 && !e.startup) && e.condition.active !== false)) : [];
+    const histories = grouped && variable.filter(Boolean).length <= 2 ? new Map() : null;
     let sharedReplay;
     function run(order, seed, trace = false) {
-      const replay = (!trace && sharedReplay) || replayGekisouFrames(rules,
+      const key = histories && order.map(slot => variable[slot] ? slot : '-').join('');
+      const cached = histories?.get(key);
+      const skillLife = histories && !cached ? new Map(timeline.skillTimes.map(t =>
+        [preparedReplay.clock.at(preparedReplay.clock.indexAt(t)).timeMs, null])) : null;
+      const replay = cached?.replay ?? ((!trace && sharedReplay) || replayGekisouFrames(rules,
         fixedPerfect ? perfectTimeline : timeline, ranges, effects, scenario, seed, { trace,
           performanceInput: fixedPerfect ? null : performanceInput, ordinarySkills: fixedPerfect ? null : ordinarySkills,
-          skillOrder: order, prepared: preparedReplay, eventDriven: rankingOnly, eventFrames, fixedInput: fixedPerfect ? fixedInput : null });
+          skillOrder: order, prepared: preparedReplay, eventDriven: rankingOnly, eventFrames, fixedInput: fixedPerfect ? fixedInput : null, skillLife }));
+      if (skillLife?.size) histories.set(key, { replay, skillLife });
       if (reuseHistory && !trace) sharedReplay = replay;
       const states = replay.states.map(s => ({ ...s, noteScore: 0, finalNoteScore: 0 }));
       const comboViews = states.map(() => ({ history: [], length: 0 }));
-      const ordinaryCommands = replay.ordinaryCommands ?? liveSkillCommands(order, perfect, timeline.skillTimes, scenario.frameRate, just, replay.clock);
+      if (cached) cached.commands ??= scoreCommandsByPosition(ordinarySkills, timeline.skillTimes, replay,
+        cached.skillLife, preparedReplay.frameNotes);
+      const ordinaryCommands = cached ? cached.commands(order) : replay.ordinaryCommands ?? liveSkillCommands(order, perfect, timeline.skillTimes, scenario.frameRate, just, replay.clock);
       const commandKey = performanceInput ? null : JSON.stringify(ordinaryCommands.slice().sort(compareScoreFactors).map(({ ownerId, ...c }) => c));
       const cacheKey = !performanceInput && !randomSampling && !trace && !eventAdapters.length && pipeline.context.id == null
         ? (ownerSensitive ? JSON.stringify(ordinaryCommands) : commandKey) : null;

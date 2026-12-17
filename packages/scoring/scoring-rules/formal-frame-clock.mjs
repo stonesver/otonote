@@ -66,8 +66,8 @@ export function executingSkillEnd({ startMs, nowMs, seconds, extensionMs = 0, du
 /** Executing ends strictly AFTER duration; ExecuteFrame on the next update
  * ends on equality. A short effect that finishes in ExecuteFrame uses that
  * frame's timestamp, while normal expiry emits start + ceil(f32 duration). */
-export function skillEndFrame(clock, startMs, durationRawMs, musicLengthMs = Infinity) {
-  const startFrame = clock.indexAt(startMs), next = startFrame + 1;
+export function skillEndFrame(clock, startMs, durationRawMs, musicLengthMs = Infinity, startFrame = clock.indexAt(startMs)) {
+  const next = startFrame + 1;
   let frame, timeMs;
   if (f32(clock.at(next).timeMs - startMs) >= durationRawMs) {
     frame = next; timeMs = clock.at(next).timeMs;

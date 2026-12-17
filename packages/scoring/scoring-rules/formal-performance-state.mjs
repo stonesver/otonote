@@ -111,6 +111,10 @@ export function createComboReplay(bonusRows) {
  * life-conditioned score skills are phase 2; converters expire after input. */
 export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, clock, life, skillEndFrame, onFactor = () => {}, withoutSkills = false }) {
   const triggers = new Map(), endings = new Map(), converters = [], skillTrace = [], commands = [], scores = [];
+  const guards = [], guardEnds = new Set();
+  if (!withoutSkills) skills.forEach((skill, slot) => {
+    for (const effect of skill.supportEffects) if (effect.guardThreshold && effect.condition.active) guards.push({ slot, effect });
+  });
   let recoveryAmount = 0, lastFrame = 0;
   const enqueue = (map, frame, value) => { if (!map.has(frame)) map.set(frame, []); map.get(frame).push(value); lastFrame = Math.max(lastFrame, frame); };
   for (let i = 0; i < 5; i++) enqueue(triggers, clock.indexAt(skillTimes[i]), { slot: skillOrder[i], startMs: skillTimes[i] });
@@ -119,13 +123,15 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
   const fields = { 3: 'good', 4: 'great', 5: 'perfect', 6: 'just' };
   let currentTime = 0;
   const addFactor = (command, frame) => { const full = { ...command, arrivalFrame: frame }; commands.push(full); onFactor(full); };
-  function endAt(effect, startMs, entry) {
+  function endAt(effect, startMs, entry, startFrame) {
     if (!(effect.durationRawMs > 0) || !Number.isFinite(effect.durationRawMs)) throw new Error(`不支持的持续技能时长：${effect.id}`);
-    const end = skillEndFrame(clock, startMs, effect.durationRawMs);
+    const end = skillEndFrame(clock, startMs, effect.durationRawMs, Infinity, startFrame);
     enqueue(endings, end.frame, { ...entry, timeMs: end.timeMs });
+    return end.frame;
   }
   return {
     commands, skillTrace, converters,
+    get nextGuardEndFrame() { return guardEnds.size ? Math.min(...guardEnds) : Infinity; },
     get lastFrame() { return lastFrame; }, get recoveryAmount() { return recoveryAmount; },
     convert(judgement) {
       for (const converter of converters) {
@@ -153,6 +159,18 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
         const active = matches(effect.condition);
         skillTrace.push({ frame, timeMs: startMs, slotIndex: slot, effectId: effect.id, type: effect.type, active });
         if (active) { life.add({ timeMs: startMs, kind: 2, value: effect.value, overHeal: true }); recoveryAmount += effect.value; changed = true; }
+      }
+      // Trigger on final judgements after this frame's damage. Each eligible
+      // support can install its own guard once, independently of skill order.
+      for (let i = guards.length - 1; i >= 0; i--) {
+        const { slot, effect } = guards[i];
+        const hit = notes.findLast(note => note.judgement <= effect.guardThreshold);
+        if (!hit) continue;
+        guards.splice(i, 1);
+        life.add({ timeMs: hit.timeMs, kind: 3 });
+        guardEnds.add(endAt(effect, hit.timeMs, { kind: 'guard', slot, effectId: effect.id }, frame));
+        skillTrace.push({ frame, timeMs: hit.timeMs, slotIndex: slot, effectId: effect.id, type: effect.type, active: true });
+        changed = true;
       }
       for (const { slot, startMs } of fired) for (const effect of skills[slot].liveEffects) {
         const currentLife = effect.condition.kind === 'life_at_least' ? life.at(currentTime) : null, active = matches(effect.condition);
@@ -203,7 +221,11 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
         if (ending.kind === 'score' && !ending.state.active) continue;
         if (ending.kind === 'score') { ending.state.active = false; addFactor({ timeMs: ending.timeMs, ownerId: ending.ownerId,
           ...Object.fromEntries(Object.entries(ending.delta).map(([key, value]) => [key, -value])) }, frame); }
-        else ending.converter.active = false;
+        else if (ending.kind === 'guard') {
+          guardEnds.delete(frame);
+          life.add({ timeMs: ending.timeMs, kind: 4 });
+          skillTrace.push({ frame, timeMs: ending.timeMs, slotIndex: ending.slot, effectId: ending.effectId, action: 'release' });
+        } else ending.converter.active = false;
         changed = true;
       }
       for (const converter of converters) if (converter.active && converter.effect.startup

@@ -11,12 +11,21 @@ main:has(team-center-nav) :is(.task-workbench,arena-team-workbench) select:not(.
 /* Free play shares a single setup sheet across viewport sizes. */
 team-center-nav {
   margin-bottom:14px;
-  & .tc-primary-nav a { display:flex; align-items:center; justify-content:center; gap:6px; }
+  & .tc-primary-nav {
+    height:var(--tc-nav-height); gap:6px; align-items:center;
+    & a {
+      display:flex; align-items:center; justify-content:center; gap:6px;
+      height:34px; padding:0 15px; border:0; border-radius:var(--ds-radius-md);
+      font-size:15px; white-space:nowrap;
+    }
+    & a[href]:hover { color:var(--theme-accent); background:var(--theme-action-soft); }
+    & a[aria-current] { color:var(--theme-on-accent); background:var(--theme-accent); }
+  }
   & .tc-primary-nav svg { width:18px; height:18px; }
   & .tc-performance { padding:0; overflow:hidden; }
   & .tc-banner {
     position:relative; isolation:isolate; background:var(--theme-surface); padding:13px 22px;
-    min-height:104px; color:var(--theme-text); border-bottom:1px solid var(--theme-border-soft);
+    color:var(--theme-text); border-bottom:1px solid var(--theme-border-soft);
   }
   & .tc-banner img {
     position:absolute; inset:0 0 0 auto; width:66%; height:100%; object-fit:cover;
@@ -27,14 +36,15 @@ team-center-nav {
   & .tc-banner p { color:var(--theme-muted); margin:0; font-size:13px; }
   & .tc-methods:not([hidden]) { margin-top:6px; }
   @media(min-width:761px) {
-    & .tc-modes { gap:26px; }
-    & .tc-modes a { flex:0 0 auto; padding:10px 4px; }
-    & .tc-primary-nav a { font-size:16px; }
-    & .tc-performance nav { padding-inline:22px; }
+    & .tc-modes a { flex:0 0 auto; }
+    & .tc-methods { gap:26px; }
+    & .tc-methods a { padding:10px 4px; }
   }
   @media(max-width:760px) {
     & .tc-banner { display:none; }
-    & .tc-primary-nav a { padding-block:8px; gap:4px; }
+    & .tc-primary-nav { gap:3px; }
+    & .tc-primary-nav a { padding-inline:0; gap:4px; font-size:14px; }
+    & .tc-primary-nav svg { width:16px; height:16px; }
   }
 }
 .tool-studio.task-studio.tool-design-system[data-tool-kind=deck-builder] .team-builder-view.task-workbench[data-team-view] {
@@ -242,7 +252,6 @@ team-center-nav {
   & team-center:has(.tc-fixed)[data-panel=settings] :is([data-tc-output],[data-tc-actions]) { display:none; }
 }
 @media(max-width:760px) {
-  .tool-studio[data-tool-kind]:has(team-center-nav) .content-shell:has(team-center-nav) { margin-inline:10px; padding:0; width:auto; }
   .tool-studio[data-tool-kind]:has(team-center-nav) .task-workbench .tc-free-sheet {
     & .team-setup-actions { justify-content:space-between; }
     & .team-setup-actions button.task-account-entry { width:max-content; min-width:max-content; }
@@ -291,33 +300,59 @@ team-center-nav {
 
 /* Only the two navigation rows stick. The intervening artwork scrolls away. */
 html[data-shell]:has(team-center-nav) {
-  --tc-nav-height:44px;
+  --tc-nav-height:52px;
+  --tc-gutter:var(--gutter);
+  & .tool-studio > .catalog-section:has(> .content-shell > :is(team-center-nav,event-efficiency-tool)) { padding-top:0; }
+  & main > .arena-studio, & main > .content-shell:has(team-center-nav),
+  & .catalog-section > .content-shell:has(> :is(team-center-nav,event-efficiency-tool)) {
+    width:min(1200px,var(--content),calc(100% - 2 * var(--tc-gutter)));
+    padding-inline:0; margin-inline:auto;
+  }
+  & main > .arena-studio { padding-top:0; }
   scroll-padding-top:calc(var(--header-height) + var(--tc-nav-height) + 48px);
   & :is(main,.arena-studio) > .content-shell:has(> team-center-nav),
   & team-center-nav:has([data-free-nav]) > .tc-primary-nav {
     position:sticky; top:var(--header-height); z-index:22;
-    background:var(--theme-canvas); box-shadow:0 1px 0 var(--theme-border-soft);
+    background:var(--theme-canvas);
   }
-  & team-center-nav .tc-primary-nav { height:var(--tc-nav-height); align-items:stretch; }
-  & team-center-nav .tc-primary-nav a { padding-block:0; }
   & team-center-nav, & team-center-nav [data-free-nav]:not([hidden]),
   & team-center-nav .tc-performance, & .tc-play-header, & [data-arena-form] { display:contents; }
   & :is(.tc-performance, .tc-play-header) > :is(.tc-banner,.tc-play-banner) {
     border-radius:var(--ds-radius-md) var(--ds-radius-md) 0 0;
     border:1px solid var(--theme-border-soft); overflow:clip;
+    @media(min-width:761px) { min-height:118px; align-content:center; }
   }
-  & team-center-nav .tc-banner { margin-top:10px; }
   & :is(.tc-performance, .tc-play-header) > .tc-modes {
     position:sticky; top:calc(var(--header-height) + var(--tc-nav-height)); z-index:21;
-    margin:0 0 10px; background:var(--theme-surface); border:1px solid var(--theme-border-soft);
+    --event-control:42px; --event-text:14px;
+    margin:0 0 10px; padding-inline:10px; gap:4px;
+    background:var(--theme-surface); border:1px solid var(--theme-border-soft);
     border-top:0; border-radius:0 0 var(--ds-radius-md) var(--ds-radius-md);
     box-shadow:0 3px 8px color-mix(in srgb,var(--theme-shadow-color) 5%,transparent);
+    & > :is(a,button) {
+      position:relative; display:flex; align-items:center; justify-content:center; flex:0 1 auto;
+      min-height:var(--event-control); padding:0 12px; font:600 var(--event-text)/1.4 var(--font-body);
+      color:var(--theme-muted); border:0; border-radius:0; background:none; box-shadow:none;
+    }
+    & > :is(a,button):hover { color:var(--theme-accent); }
+    & > :is([aria-current],[aria-pressed=true]) {
+      color:var(--theme-accent); font-weight:700;
+      &::after {
+        content:""; position:absolute; bottom:0; width:32px; height:3px;
+        border-radius:3px 3px 0 0; background:currentColor;
+      }
+    }
   }
   & team-center-nav .tc-methods:not([hidden]) { margin-block:0 10px; }
   & .arena-studio > .content-shell:has(> team-center-nav) { margin-inline:0; padding-inline:0; width:100%; max-width:none; }
   & .arena-studio [data-arena-threshold] { margin-bottom:10px; }
   @media(max-width:760px) {
-    --tc-nav-height:38px;
-    & team-center-nav .tc-performance .tc-modes { padding-inline:5px; }
+    --tc-nav-height:46px;
+    --tc-gutter:10px;
+    & :is(.tc-performance,.tc-play-header) > .tc-modes {
+      --event-text:13px; gap:0; padding-inline:4px;
+      & > :is(a,button) { flex:1; padding-inline:1px; }
+    }
+    & .tc-performance > .tc-modes { border-radius:var(--ds-radius-md); border-top:1px solid var(--theme-border-soft); --event-control:41px; }
   }
 }

@@ -21,7 +21,9 @@ function trainingDescription(change,workbench) {
  * @param {import("./calculation/optimizer-types.ts").OptimizerCandidate[]} results
  * @param {{mode?: import("./calculation/optimizer-types.ts").CalculationMode, objective?: import("./calculation/optimizer-types.ts").CalculationObjective, live?: boolean, target?: HTMLElement}} options */
 export function renderOptimizerResults(workbench,results,{mode,objective,live=false,target}={}) {
-  const root=target??workbench.querySelector('[data-pairing-results]');clearOptimizerResults(workbench,root);
+  const root=target??workbench.querySelector('[data-pairing-results]');
+  const keepAnalysis=!target&&!!root.querySelector('.recommendation:not([hidden])[data-analysis]');
+  clearOptimizerResults(workbench,root);
   workbench.querySelector('[data-results-empty]').hidden=Boolean(results.length);
   const candidates=visibleRecommendations(results),tabs=el('div',null,'task-candidate-tabs');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','推荐候选');if(candidates.length>1)root.append(tabs);const rows=[],buttons=[];
   for(const [i,result] of candidates.entries()) {
@@ -80,7 +82,7 @@ export function renderOptimizerResults(workbench,results,{mode,objective,live=fa
       };
       overview.type=analysis.type='button';
       overview.addEventListener('click',()=>select(false));analysis.addEventListener('click',()=>select(true));
-      nav.append(overview,analysis);row.prepend(nav);select(false);
+      nav.append(overview,analysis);row.prepend(nav);select(i===0&&keepAnalysis);
     }
     root.append(row);rows.push(row);row.hidden=i!==0;const tab=el('button',direction?.label??(i?'另一种配对':'推荐方案'));tab.type='button';tab.setAttribute('aria-pressed',String(i===0));tab.addEventListener('click',()=>{rows.forEach((r,j)=>r.hidden=j!==i);buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(j===i)));});buttons.push(tab);tabs.append(tab);
   }

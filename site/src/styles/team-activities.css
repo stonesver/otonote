@@ -6,7 +6,7 @@
 :is(.arena-studio, .task-studio .task-workbench.event-simple-view) .tc-play-header {
   padding:0; overflow:clip; margin:0 0 10px;
   & .tc-play-banner {
-    position:relative; isolation:isolate; padding:14px 20px; min-height:94px;
+    position:relative; isolation:isolate; padding:14px 20px;
     border-bottom:1px solid var(--theme-border-soft); background:var(--theme-surface);
   }
   & .tc-play-banner > img {
@@ -17,22 +17,14 @@
     position:relative; display:inline-flex; align-items:center; gap:10px; padding:0; margin:0;
     color:var(--theme-accent); font-size:12px; font-weight:600; min-height:24px;
   }
-  & .tc-switch:focus-within { outline:2px solid currentColor; }
+  & .tc-switch:has(select:focus-visible) { outline:2px solid var(--theme-focus); outline-offset:2px; }
   & .tc-switch span { border-radius:var(--ds-radius-xs); background:var(--theme-surface-tint); padding:2px 6px; }
   & .tc-switch select { position:absolute; inset:0; width:100%; height:100%; cursor:pointer; opacity:0; }
   & h2 { font-size:21px; line-height:1.35; margin:5px 0 0; color:var(--theme-text); max-width:75%; text-shadow:0 0 6px var(--theme-surface); }
-  & .tc-modes { display:flex; align-items:stretch; gap:24px; padding:0 18px; width:auto; }
-  & .tc-modes > button {
-    flex:0 1 auto; font-size:14px; font-weight:600; background:none; border:0; border-radius:0;
-    border-bottom:2px solid transparent; padding:9px 8px; color:var(--theme-muted); box-shadow:none;
-  }
-  & .tc-modes > button[aria-pressed=true] { color:var(--theme-accent); border-color:currentColor; background:none; }
   & [data-arena-threshold] { padding:0 14px 8px; }
   @media(max-width:760px) {
     & .tc-play-banner { min-height:66px; padding:8px 12px; }
     & h2 { font-size:16px; margin-top:3px; }
-    & .tc-modes { gap:0; padding-inline:6px; }
-    & .tc-modes > button { flex:1; padding-inline:2px; font-size:13px; }
   }
 }
 :is(.arena-studio arena-team-workbench,html[data-shell] .task-studio.tool-design-system .task-workbench.event-simple-view) {
@@ -172,7 +164,7 @@ html[data-shell] .task-studio.tool-design-system[data-tool-kind=event-efficiency
         flex-direction:column; align-items:flex-start; gap:2px;
         & strong { position:absolute; width:1px; height:1px; clip-path:inset(50%); }
         & .calculation-state { display:inline-flex; order:-1; }
-        & span { font-size:11px; }
+        & span { font-size:12px; }
       }
       &:has([data-yield-continue]:not([hidden])) { grid-template-columns:1fr; }
     }
@@ -209,9 +201,6 @@ html[data-shell] .tool-studio.task-studio.tool-design-system[data-tool-kind][dat
     }
   }
   &:has(.tc-finished) .team-save-result { display:none; }
-  & .tc-play-header .tc-modes { justify-content:flex-start; gap:18px; margin:0 0 10px; padding:0 14px; background:var(--theme-surface); }
-  & .tc-play-header .tc-modes > button { display:flex; justify-content:center; align-items:center; flex:0 1 auto; padding:9px 5px; }
-  & .tc-play-header .tc-modes > button[aria-pressed=true] { background:none; border-bottom:2px solid currentColor; color:var(--theme-accent); }
   & .event-col-right .task-event-rush-songs { border:none; padding:0; box-shadow:none; }
   & .task-event-song-card .tc-range { margin:6px 0; padding:0; border:0; }
   & .tc-range > summary {
@@ -241,8 +230,6 @@ html[data-shell] .tool-studio.task-studio.tool-design-system[data-tool-kind][dat
   & .event-setup-rail { scroll-margin-top:76px; }
   & .tc-result-nav + [data-yield-results] { margin-top:0; }
   @media(max-width:760px) {
-    & .tc-play-header .tc-modes { gap:0; padding:0 6px; }
-    & .tc-play-header .tc-modes > button { flex:1; padding-inline:1px; }
     &[data-event-view=results] .tc-play-banner { display:flex; align-items:center; gap:6px; min-height:34px; padding:4px 10px; }
     &[data-event-view=results] .tc-switch span { display:none; }
     &[data-event-view=results] .tc-play-banner h2 { font-size:13px; margin:0; }
@@ -298,7 +285,7 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind=even
   @media(min-width:761px) {
     & .tc-play-header .tc-play-banner {
       --art-width:min(44%,370px);
-      display:grid; align-content:center; justify-items:start; min-height:118px;
+      display:grid; justify-items:start;
       background:linear-gradient(105deg,var(--theme-surface) 30%,var(--theme-surface-tint));
       & h2 { max-width:51%; overflow-wrap:anywhere; margin-top:5px; font-size:22px; }
       & .tc-event-time:not(:empty) {

@@ -37,10 +37,15 @@ event-efficiency-tool[data-trial-active] {
   & [data-group="8"]{--marker:var(--theme-chart-3)}
   & .tt-target{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
   & .tt-target>.tt-line:first-child .tt-tabs{width:min(380px,75%)}
-  & .tt-tabs,& .tt-pages{display:flex;gap:4px;min-width:0;padding:3px;border-radius:9px;background:var(--theme-surface-deep)}
-  & .tt-tabs button,& .tt-pages button{flex:1;padding:6px 4px;min-height:34px;color:var(--theme-muted);font-weight:600;background:none;border:1px solid transparent;border-radius:7px;font-size:13px}
-  & .tt-tabs button[aria-pressed=true]{color:var(--theme-accent);background:var(--theme-surface);border-color:var(--edge)}
-  & .tt-pages{background:none;border-radius:0;border-block:1px solid var(--edge);padding:0}
+  & .tt-tabs,& .tt-pages{display:flex;gap:6px;min-width:0}
+  & .tt-tabs button,& .tt-pages button{flex:1;padding:6px 4px;min-height:34px;color:var(--theme-muted);font-weight:600;background:none;border:1px solid var(--edge);border-radius:var(--ds-radius-sm);font-size:13px}
+  & .tt-tabs:not(.tool-options) > button[aria-pressed=true]{
+    color:var(--theme-on-accent);background:var(--theme-accent);border-color:var(--theme-accent);
+  }
+  & .tt-tabs.tool-options{--event-text:12px;display:flex;gap:5px;background:none;padding:0}
+  & .tt-tabs.tool-options button[data-difficulty]{padding-inline:1px}
+  & .tt-tabs.tool-options button[aria-pressed=false]::before{display:none}
+  & .tt-pages{border-block:1px solid var(--edge)}
   & .tt-pages button{border-radius:0;min-height:40px}
   & .tt-pages button[aria-pressed=true]{color:var(--theme-accent);border-bottom:2px solid}
   & .tt-groups{overflow:auto}
@@ -106,7 +111,9 @@ event-efficiency-tool[data-trial-active] {
     & .tt-task:after{top:9px}
     & .tt-task[aria-pressed=true]:before{top:10px}
     & .tt-tabs:not(.tt-groups),& .tt-pages{width:fit-content;max-width:100%;flex:none;flex-basis:auto}
-    & .tt-tabs:not(.tt-groups) button,& .tt-pages button{flex:none;min-height:26px;padding:3px 12px;white-space:nowrap}
+    & .tt-tabs:not(.tt-groups) button,& .tt-pages button{flex:none;min-height:30px;padding:3px 12px;white-space:nowrap}
+    & .tt-tabs.tool-options{width:min(100%,296px)}
+    & .tt-tabs.tool-options button[data-difficulty]{flex:1}
     & .tt-pages{border:0;gap:10px}
     & .tt-pages button{min-height:34px}
     & .tt-groups button{flex:0 1 150px}
@@ -180,6 +187,10 @@ event-efficiency-tool[data-trial-active] {
     & .tt-meter{grid-template-columns:repeat(4,minmax(0,1fr));gap:5px 8px}
     & .tt-target>.tt-line:first-child h2{display:none}
     & .tt-target>.tt-line:first-child .tt-tabs{width:100%}
+    & .tt-tabs{--event-control:36px}
+    @media(max-width:350px){
+      & .tt-tabs.tool-options button[data-difficulty]{flex:1 0 auto}
+    }
     & .tt-title{font-size:13px}
     & .tt-progress button.tt-link,& .tt-tabs button{font-size:12px;padding-inline:2px}
     & .tt-line,& .tt-buttons{gap:4px}

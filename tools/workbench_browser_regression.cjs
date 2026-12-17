@@ -342,6 +342,7 @@ async function checkTeamCenter(browser,base) {
   assert.ok(await first.locator('.score-pair').evaluateAll(pairs=>pairs.length===5 && new Set(pairs.map(p=>p.offsetTop)).size===1));
   await first.getByRole('button',{name:'详细分析'}).click();
   assert.ok(!await first.locator('.score-lineup').isVisible());
+  await page.locator('.team-builder-view[data-team-view=results]').waitFor();
   await first.locator('.recommendation-details[open]').waitFor();
   await first.getByRole('button',{name:'推荐方案'}).click();
   await first.getByRole('button',{name:'展开养成与配对'}).click();
@@ -418,6 +419,19 @@ async function checkTrial(browser,base) {
     await press(root,'编辑');await press(dialog,name);await press(dialog,'保存进度');
   };
   await preset('未开始');
+  const mode=root.locator('.tt-controls select').first();
+  await mode.tap();
+  await page.locator('.ui-select-menu').waitFor();
+  await mode.tap();
+  assert.ok(await page.locator('.ui-select-menu').isHidden());
+  const difficulties=root.locator('.tt-tabs [data-difficulty]');
+  const colors=await difficulties.evaluateAll(nodes=>nodes.map(n=>getComputedStyle(n).getPropertyValue('--difficulty-color')));
+  assert.equal(new Set(colors).size,4);
+  const easy=root.locator('[data-difficulty=easy]');
+  const selected=await easy.getAttribute('aria-pressed');
+  await easy.tap();
+  assert.notEqual(await easy.getAttribute('aria-pressed'),selected);
+  await easy.tap();
   const other=await visit();
   await press(other.locator('.tt-workspace'),'编辑');
   await preset('全类 Lv.5');
@@ -528,9 +542,11 @@ async function checkNavigation(browser,base,width) {
   const eventUrl=new URL('/global/zh-CN/tools/event-efficiency/?server=global-hmt&eventId=8',base);
   const host=page.locator('event-efficiency-tool');
   const stage=page.locator('arena-team-workbench');
+  const primary=page.locator('.tc-primary-nav');
   const section=async name=>{
     await page.locator('[data-section='+name+']').click();
     await page.locator('[data-section='+name+'][aria-current]').waitFor();
+    assert.deepEqual(await primary.boundingBox(),navBounds,'play tabs stay aligned on '+name);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   };
   const press=name=>page.getByRole('button',{name,exact:true}).click();
@@ -552,6 +568,7 @@ async function checkNavigation(browser,base,width) {
   await page.locator('[data-arena-levels] [data-level=hard]').click();
   await page.goto(eventUrl.href);
   await host.locator('[data-event-task=team][aria-pressed=true]').waitFor();
+  const navBounds=await primary.boundingBox();
   assert.deepEqual(await chart(),ordinary);
   await trial();
   const preset=async name=>{
@@ -747,8 +764,16 @@ async function main() {
       else {
         await checkEventSettings(page,width);
         const field=page.locator('select[data-event]');
-        await field.click();
         const menu=page.locator('.ui-select-menu');
+        await field.click();
+        await menu.waitFor();
+        await field.click();
+        assert.ok(await menu.isHidden(),'a second click closes the picker');
+        await field.click();
+        await menu.locator('[role=option][aria-selected=true]').click();
+        assert.ok(await menu.isHidden());
+        assert.ok(!await field.evaluate(n=>n.matches(':focus-visible')));
+        await field.click();
         const box=await menu.boundingBox();
         assert.ok(box.x>=0 && box.x+box.width<=width);
         await page.keyboard.press('Escape');

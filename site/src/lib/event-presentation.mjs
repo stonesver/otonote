@@ -234,7 +234,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  const tabs=q('.task-subtabs'),quickAction=q('[data-event-task="quick"]');
  tabs.append(q('[data-event-task="challenge"]'));
  tabs.before(banner);
- tabs.className='task-subtabs tc-modes';
+ tabs.className='tc-modes';
  banner.append(bannerLead,tabs);
  q('[data-event-task="team"]').textContent='活动收益';
  q('[data-event-task="challenge"]').textContent='活动曲冲分';

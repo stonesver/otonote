@@ -2,7 +2,11 @@
 let listId = 0;
 export function installSiteSelects(root, {signal} = {}) {
   if (!HTMLElement.prototype.showPopover) return;
-  let current;
+  let current, dismissTarget;
+  // Light dismissal closes an auto popover before the trigger's click arrives.
+  root.addEventListener('pointerdown', event => {
+    dismissTarget = event.target === current ? current : null;
+  }, {signal});
   function open(field, keyboard) {
     if (current === field) return;
     const menu = document.createElement('div');
@@ -60,10 +64,11 @@ export function installSiteSelects(root, {signal} = {}) {
     const listen = (target, type, fn, capture = false) =>
       target.addEventListener(type, fn, {signal:events.signal, capture});
     const close = () => menu.hidePopover();
-    function choose(option) {
+    function choose(option, fromKeyboard = false) {
       if (option.matches(':disabled')) return;
       close();
-      field.focus({preventScroll:true});
+      if (fromKeyboard) field.focus({preventScroll:true});
+      else field.blur();
       if (option.selected) return;
       option.selected = true;
       field.dispatchEvent(new Event('input', {bubbles:true}));
@@ -90,7 +95,7 @@ export function installSiteSelects(root, {signal} = {}) {
       const index = items.indexOf(active);
       if (key === 'Escape') { close(); field.focus({preventScroll:true}); }
       else if (key === 'Enter' || (key === ' ' && focus === list)) {
-        if (active) choose(active.option);
+        if (active) choose(active.option, true);
       } else if (key === 'ArrowDown') highlight(items[Math.min(index + 1, items.length - 1)]);
       else if (key === 'ArrowUp') highlight(items[Math.max(0, index - 1)]);
       else if (key === 'Home' && focus === list) highlight(items[0]);
@@ -145,6 +150,13 @@ export function installSiteSelects(root, {signal} = {}) {
       if (!['Enter', ' ', 'ArrowUp', 'ArrowDown', 'F4'].includes(event.key)) return;
     } else if (event.button !== 0) return;
     event.preventDefault();
+    // Suppress the native picker on press. Open only on completed activation.
+    if (event.type === 'mousedown') return;
+    if (event.type === 'click' && dismissTarget === field) {
+      dismissTarget = null;
+      field.blur();
+      return;
+    }
     open(field, event.type === 'keydown');
   }
   for (const type of ['mousedown', 'click', 'keydown']) root.addEventListener(type, trigger, {signal});

@@ -399,10 +399,16 @@ export function openTrialTasks(host){
     const picker=btn(null,pickSong,'tt-picker');
     const pool=[...new Set(plan.groups.flatMap(g=>g.charts.map(c=>c.trackId)))];
     picker.append(box('tt-covers',...pool.slice(0,4).map(id=>songArtwork(tracks.get(id)))),text(opts.trackId?tracks.get(opts.trackId)?.title:'全部可用歌曲',ids.size+' 张可选谱面'),'编辑');
-    songs.append(picker,box('tt-tabs',...difficulties.map(v=>btn(v.toUpperCase(),()=>{
-      const allowed=opts.allowed.includes(v)?opts.allowed.filter(x=>x!==v):[...opts.allowed,v];
-      if(allowed.length)change({allowed});else showWorkbenchToast('至少保留一种难度');
-    },'',opts.allowed.includes(v)))));
+    const difficultyButtons=box('tt-tabs tool-options');
+    for(const v of difficulties){
+      const toggle=btn(v.toUpperCase(),()=>{
+        const allowed=opts.allowed.includes(v)?opts.allowed.filter(x=>x!==v):[...opts.allowed,v];
+        if(allowed.length)change({allowed});else showWorkbenchToast('至少保留一种难度');
+      },'',opts.allowed.includes(v));
+      toggle.dataset.difficulty=v;
+      difficultyButtons.append(toggle);
+    }
+    songs.append(picker,difficultyButtons);
     const fixed=opts.scope==='fixed';
     const team=box('tt-column',line(node('h3','队伍'),tabs({auto:'自动配队',fixed:'固定队伍'},fixed?'fixed':'auto',v=>change({scope:v==='auto'?'owned':'fixed'}))));
     const fields=box('tt-roster-fields');

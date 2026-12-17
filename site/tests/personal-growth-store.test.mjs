@@ -86,7 +86,7 @@ test('observed instrument imports replace aggregate overrides; missing observati
 test('trial progress and chart records survive import and personal backup without unknown fields',()=>{
  const {store}=setup();
  const record={eventId:8,progresses:[{tryType:6,level:12}],musicScores:[{tryMusicId:1,highScore:8500000}]};
- const raw={...snapshot(),trialEvents:[{...record,secret:'private'}],exportedAt:'2026-12-14T02:30:00Z'};
+ const raw={...snapshot(),trialEvents:[{...record,secret:'test-secret'}],exportedAt:'2026-12-14T02:30:00Z'};
  const saved=store.save(store.fromImport(raw));
  assert.deepEqual(saved.trialEvents,[record]);
  assert.equal(saved.trialReadAt,'2026-12-14T02:30:00.000Z');

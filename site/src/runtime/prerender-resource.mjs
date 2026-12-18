@@ -1,7 +1,7 @@
 import {renderToString, renderContext} from './astro.mjs';
 import {artifact,artifactGlob} from './content.mjs';
 import {routeParams} from './routes.mjs';
-import {loadStylesheet} from './page-readiness.mjs';
+import {prepareTeamAssets} from './page-readiness.mjs';
 
 export async function renderPageResource(input, app, context, options = {}) {
   options.signal?.throwIfAborted();
@@ -23,32 +23,6 @@ export async function renderPageResource(input, app, context, options = {}) {
   return new Response(html, {headers:{'Content-Type':'text/html; charset=utf-8'}});
 }
 
-const teamStyles = new Map();
-function prepareTeamAssets(route, app, background) {
-  const css = new URL(route.css,app.root).href;
-  if (!teamStyles.has(css)) {
-    const existing = [...document.querySelectorAll('link[rel=stylesheet]')].find(link=>link.href===css);
-    const style = existing ?? loadStylesheet(css,document,20000,'not all').catch(error=>{
-      teamStyles.delete(css);
-      throw error;
-    });
-    teamStyles.set(css,style);
-  }
-  const loaded = new Set([...document.querySelectorAll('link[rel=modulepreload]')].map(link=>link.href));
-  const modules = [...route.teamModules, ...route.teamScripts.flatMap(src=>app.modulePreloads[src])];
-  for (const path of new Set(modules)) {
-    const href = new URL(path,app.root).href;
-    if (loaded.has(href)) continue;
-    const link = document.createElement('link');
-    link.rel='modulepreload';
-    link.href=href;
-    if (background) link.fetchPriority='low';
-    link.onerror=()=>link.remove();
-    document.head.append(link);
-  }
-  return teamStyles.get(css);
-}
-
 // Render the same compiled Astro template against the document's pinned manifest.
 // Keep navigation, history and workbench lifecycle in the team center.
 export async function renderTeamPage(url, app, context, {background=false}={}) {
@@ -57,8 +31,9 @@ export async function renderTeamPage(url, app, context, {background=false}={}) {
   const profile=app.dataProfiles[route.dataProfile];
   // The first visit may still need the card and skill collections. Start
   // them together instead of discovering each after the previous await.
+  const modules = [...route.teamModules, ...route.teamScripts.flatMap(src=>app.modulePreloads[src])];
   const [style,page] = await Promise.all([
-    prepareTeamAssets(route,app,background),
+    prepareTeamAssets(route,app.root,modules,background),
     !background && import(new URL(route.module, app.root).href),
     ...profile.files.map(name=>artifact(name,{optional:true})),
     ...profile.groups.map(pattern=>artifactGlob(pattern))

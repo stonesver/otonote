@@ -43,11 +43,37 @@ const resource = name => async (url, options) => {
 globalThis[Symbol.for('ournotes.page-resource.v1')] = resource('renderPageResource');
 globalThis[Symbol.for('ournotes.team-page.v1')] = resource('renderTeamPage');
 
+const readJson=(url,hash)=>checkedJson(url,hash,undefined,{timeoutMs:30000});
+function teamReader(team) {
+  const entry=team.panels[context.base+context.route.replace(/^\/|\/$/g,'')+'/'];
+  team.initialCss=new URL(entry.css,app.root).href;
+  const inputs=document.querySelector('script[data-deferred-json]');
+  const combined=inputs && !inputs.dataset.deferredCards && inputs.dataset.sha256;
+  const cache=new Map();
+  // Only hashes inside this document's pinned release are shared. A rejected
+  // speculative read is evicted so a foreground click can retry it.
+  team.read=hash=>{
+    if (!cache.has(hash)) cache.set(hash,readJson(team.root+hash+'.json',hash).catch(error=>{
+      cache.delete(hash);
+      throw error;
+    }));
+    return cache.get(hash);
+  };
+  return async (url,hash)=>{
+    const data=await team.read(hash);
+    // Event, auto and arena already received full cards with their first paint.
+    if (hash===combined && entry.cards) {
+      cache.set(entry.cards,Promise.resolve({memberCards:data.memberCards,supportCards:data.supportCards}));
+    }
+    return data;
+  };
+}
+
 whenDocumentParsed(document,() => {
   const retry = document.querySelector('[data-tool-retry]');
   retry?.addEventListener('click', () => location.reload());
   void prepareTool({document, locale:context.locale,
-    readJson:(url, hash) => checkedJson(url, hash, undefined, {timeoutMs:30000}),
+    readJson:config.team ? teamReader(config.team) : readJson,
     importModule:url => import(new URL(url, location.href).href),
     onReady:() => document.dispatchEvent(new Event('astro:page-load'))
   });

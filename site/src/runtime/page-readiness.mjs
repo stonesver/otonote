@@ -21,3 +21,28 @@ export function loadStylesheet(href, document, timeoutMs = 20000, media = 'all')
     document.head.append(link);
   });
 }
+
+const teamStyles = new Map();
+export function prepareTeamAssets(route, root, modules, background) {
+  const css = new URL(route.css,root).href;
+  if (!teamStyles.has(css)) {
+    const existing = [...document.querySelectorAll('link[rel=stylesheet]')].find(link=>link.href===css);
+    const style = existing ?? loadStylesheet(css,document,20000,'not all').catch(error=>{
+      teamStyles.delete(css);
+      throw error;
+    });
+    teamStyles.set(css,style);
+  }
+  const loaded = new Set([...document.querySelectorAll('link[rel=modulepreload]')].map(link=>link.href));
+  for (const path of new Set(modules)) {
+    const href = new URL(path,root).href;
+    if (loaded.has(href)) continue;
+    const link = document.createElement('link');
+    link.rel='modulepreload';
+    link.href=href;
+    if (background) link.fetchPriority='low';
+    link.onerror=()=>link.remove();
+    document.head.append(link);
+  }
+  return teamStyles.get(css);
+}

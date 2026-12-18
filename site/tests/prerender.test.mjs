@@ -33,6 +33,40 @@ test('pinned snapshot is lazy, immutable and shared with legacy interaction modu
 });
 
 const args = {app:{routes:[],endpoints:{},scripts:{'/src/layouts/BaseLayout.astro?astro':'scripts/base.js','/src/components/Live2DWorkbench.astro?astro':'scripts/tool.js'}},codeRoot:'/app/releases/abc/',contentRoot:'/content/releases/abc/',base:'/global/en/',pointer:{},bootstrap:'void 0;',css:'page.css',locale:'en',route:'tools/live2d',derivedRoot:'/rendered/releases/pair/'};
+test('team panels share checked cards and rules, and only include the replaceable markup',()=>{
+  const cards={memberCards:[{id:'c',skills:[{name:'skill'}]}],supportCards:[]};
+  const build=(tag,field,route)=>{
+    const data={...cards,[field]:{tables:{Event:[]}},locale:'en'};
+    return prepareHtml(`<header>Shell<nav data-page-editions></nav><div class="context-switcher__panel"></div></header>
+      <main><team-center-nav></team-center-nav><${tag}><script type="application/json">${JSON.stringify(data)}</script></${tag}></main>
+      <script type="module" src="${args.codeRoot}scripts/base.js"></script>
+      <script type="module" src="${args.codeRoot}scripts/${tag}.js"></script>`,{...args,route});
+  };
+  const event=build('event-efficiency-tool','rules','tools/event-efficiency');
+  const free=build('team-draft-workbench','formalRules','tools/deck-builder');
+  const fixed=build('team-center','rules','tools/team');
+  const entries=[event,free,fixed].map((result,i)=>[args.base+i+'/',result.panel]);
+  for(const result of [event,free,fixed]){
+    const {panel,payloads}=result;
+    assert.equal(panel.cards,event.panel.cards);
+    assert.equal(panel.rules,event.panel.rules);
+    const bytes=payloads.find(p=>p.name===panel.hash+'.json').bytes;
+    assert.equal(createHash('sha256').update(bytes).digest('hex'),panel.hash);
+    const body=JSON.parse(bytes);
+    assert.deepEqual(body.data,{locale:'en'});
+    assert.match(body.html,/data-page-editions/);
+    assert.match(body.html,/context-switcher__panel/);
+    assert.doesNotMatch(body.html,/Shell|data-tool-pending|data-tool-gate|<header|<head>|<body>/);
+    assert.deepEqual(JSON.parse(payloads.find(p=>p.name===panel.cards+'.json').bytes),cards);
+  }
+  const html=event.withPanels(entries);
+  assert.equal((html.match(/rel="preload" as="fetch"/g)??[]).length,2);
+  assert.ok(!html.includes('payloads/'+free.panel.hash+'.json'));
+  const config=JSON.parse(html.match(/globalThis\[Symbol\.for\('ournotes\.prerender\.v1'\)\]=(.*?);<\/script>/)[1]);
+  assert.deepEqual(config.team.panels[args.base+'1/'].modules,['scripts/team-draft-workbench.js']);
+  assert.equal(config.team.panels[args.base+'1/'].field,'formalRules');
+});
+
 test('old optimizer bookmarks keep server, team, song and anchor in the canonical workbench', () => {
   const here = new URL('https://example.test/jp/en/tools/optimizer/?server=jp&members=member-1&song=track-1#song-settings');
   const html = redirectHtml('/jp/en/tools/deck-builder/', 'en', {preserveLocation:true});

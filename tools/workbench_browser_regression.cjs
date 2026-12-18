@@ -636,6 +636,15 @@ async function checkTrial(browser,base) {
   console.log('PASS mobile trial guide, progress, legacy backup, navigation, cancellation, batch reuse and undo');
 }
 
+async function freePanelUrl(page) {
+  return page.evaluate(()=>{
+    if (!document.documentElement.hasAttribute('data-prerendered')) return null;
+    const {root,panels}=globalThis[Symbol.for('ournotes.prerender.v1')].team;
+    const free=document.querySelector('[data-section=free]').pathname;
+    return new URL(root+panels[free].hash+'.json',location.href).href;
+  });
+}
+
 async function checkTabWarmup(browser,base) {
   const page=await browser.newPage({viewport:{width:390,height:820},isMobile:true});
   await page.clock.setFixedTime(new Date('2026-12-15T18:00:00+08:00'));
@@ -643,15 +652,17 @@ async function checkTabWarmup(browser,base) {
   const url=new URL('/global/zh-CN/tools/event-efficiency/?server=global-hmt&eventId=8&eventTask=trial',base);
   const requested=[];
   page.on('request',r=>requested.push(r.url()));
-  const free='**/tools_deck-builder_index-*.js';
   const stage='**/tools_arena_index-*.css';
   let release;
   const ready=new Promise(resolve=>{release=resolve;});
   await page.route('**/trial-tasks-ui-*.js',async route=>{await ready;await route.continue();});
   await page.goto(url.href,{waitUntil:'domcontentloaded'});
   await page.locator('.tc-trial-entry[aria-busy]').waitFor();
+  const panel=await freePanelUrl(page);
+  const free=panel ?? '**/tools_deck-builder_index-*.js';
   await page.waitForTimeout(650);
   assert.ok(!requested.some(path=>/tools_(arena|deck-builder)_index-|prerender\/resource\.js/.test(path)));
+  assert.ok(!requested.includes(free));
   const warm=Promise.all([page.waitForResponse(free),page.waitForResponse(stage)]);
   release();
   await page.locator('.tt-title').waitFor();
@@ -660,10 +671,23 @@ async function checkTabWarmup(browser,base) {
   assert.equal(page.url(),trialUrl);
   assert.equal(await page.locator('team-draft-workbench,arena-team-workbench').count(),0);
   assert.equal(await page.locator('link[rel=stylesheet][media="not all"]').count(),2);
+  const entry=await page.evaluateHandle(()=>document.querySelector('[data-event-inputs]')[Symbol.for('ournotes.tool.json.v1')]);
   await page.locator('[data-section=free]').click();
   await page.locator('[data-section=free][aria-current]').waitFor();
-  assert.equal(requested.filter(path=>/tools_deck-builder_index-.*\.js$/.test(path)).length,1);
-  assert.equal(requested.filter(path=>path.endsWith('/_groups/member-cards.json')).length,1);
+  if (panel) {
+    assert.equal(requested.filter(path=>path===panel).length,1);
+    assert.ok(await page.locator('team-draft-workbench').evaluate((host,initial)=>
+      host.data.memberCards===initial.memberCards && host.data.formalRules===initial.rules,entry));
+    await page.locator('[data-section=stage]').click();
+    await page.locator('arena-team-workbench').waitFor();
+    assert.ok(await page.locator('arena-team-workbench').evaluate((host,initial)=>
+      host.data.supportCards===initial.supportCards && host.rules===initial.rules && !!host.stageData,entry));
+    assert.ok(!requested.some(path=>/prerender\/resource\.js|tools_.*_index-.*\.js$|\/_groups\/(member-cards|support-cards|skills)\.json|\/arena\.json/.test(path)));
+  } else {
+    assert.equal(requested.filter(path=>/tools_deck-builder_index-.*\.js$/.test(path)).length,1);
+    assert.equal(requested.filter(path=>path.endsWith('/_groups/member-cards.json')).length,1);
+  }
+  await entry.dispose();
   await page.close();
   console.log('PASS idle tabs: wait for trial, preload both destinations without mounting, reuse inputs');
 }
@@ -727,7 +751,7 @@ async function checkNavigation(browser,base,width) {
   // Keep the first free-play template pending while switching again.
   let resume;
   const paused=new Promise(resolve=>{resume=resolve;});
-  const template='**/tools_deck-builder_index-*.js';
+  const template=await freePanelUrl(page) ?? '**/tools_deck-builder_index-*.js';
   await page.route(template,async route=>{await paused;await route.continue();},{times:1});
   const freeTab=primary.locator('[data-section=free]');
   const requested=page.waitForRequest(template);

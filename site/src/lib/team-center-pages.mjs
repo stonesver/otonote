@@ -1,11 +1,30 @@
 import {bindTeamInputs} from '../runtime/tool-startup.mjs';
 import {resolvePageUrls} from '../runtime/page-urls.mjs';
+import {prepareTeamAssets} from '../runtime/page-readiness.mjs';
 
 // Cache only inert templates, never connected tools, live controls or workers.
 // Each of the five fixed paths reads its selection from the URL on connection.
 const pages = new Map();
 const warmed = new Set();
 let activeStyle;
+
+async function requestPage(url,background) {
+  const team=globalThis[Symbol.for('ournotes.prerender.v1')]?.team;
+  // A cold shell has no approved panel bundle. Keep its original snapshot renderer.
+  if (!team) return globalThis[Symbol.for('ournotes.team-page.v1')](url,{background});
+  const panel=team.panels[url.pathname];
+  const root=globalThis[Symbol.for('ournotes.code-root.v1')];
+  const [style,body,cards,rules]=await Promise.all([
+    prepareTeamAssets(panel,root,panel.modules,background),
+    team.read(panel.hash),
+    panel.cards && team.read(panel.cards),
+    panel.rules && team.read(panel.rules)
+  ]);
+  if (background) return;
+  const value=body.data && {...body.data,...cards,[panel.field]:rules};
+  return {html:body.html,style,initialCss:team.initialCss,teamInputs:{value},
+    scripts:body.scripts.map(path=>new URL(path,root).href)};
+}
 
 // Only warm destinations linked from this view. Never mount a workbench on idle.
 export function warmTeamTabs(nav,signal) {
@@ -27,7 +46,7 @@ export function warmTeamTabs(nav,signal) {
         if (pages.has(link.pathname) || warmed.has(link.pathname)) continue;
         warmed.add(link.pathname);
         try {
-          await globalThis[Symbol.for('ournotes.team-page.v1')](new URL(link.href),{background:true});
+          await requestPage(new URL(link.href),true);
         } catch { return; } // A real click can retry. Stop speculative work on failure.
         schedule();
         return;
@@ -40,13 +59,14 @@ export function warmTeamTabs(nav,signal) {
 }
 
 async function prepare(url) {
-  const {html,style,initialCss,teamInputs}=await globalThis[Symbol.for('ournotes.team-page.v1')](url);
+  const {html,style,initialCss,teamInputs,scripts}=await requestPage(url,false);
   const page=new DOMParser().parseFromString(html,'text/html');
   const main=page.querySelector('main');
-  resolvePageUrls(main,globalThis.__OURNOTES_BASE__,globalThis[Symbol.for('ournotes.code-root.v1')],
+  if (!scripts) resolvePageUrls(main,globalThis.__OURNOTES_BASE__,globalThis[Symbol.for('ournotes.code-root.v1')],
     globalThis[Symbol.for('ournotes.content-root.v1')]);
   activeStyle ??= [...document.querySelectorAll('link[rel=stylesheet]')].find(link=>link.href===initialCss);
-  await Promise.all([...page.querySelectorAll('script[type=module][src]')].map(script=>import(script.src)));
+  const modules=scripts ?? [...page.querySelectorAll('script[type=module][src]')].map(script=>script.src);
+  await Promise.all(modules.map(src=>import(src)));
   const editions=page.querySelector('[data-page-editions]');
   const switcher=page.querySelector('.context-switcher__panel');
   // Release the rest of the parsed site shell.

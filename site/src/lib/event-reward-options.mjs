@@ -91,7 +91,7 @@ export function eventRewardOptions(tool,prefix){
   const next=JSON.stringify(cards);if(next===key)return;key=next;list.replaceChildren();
   for(const reward of cards){
    const kind=reward.resourceType===2?'member':'support',id=`${kind}-card-${reward.resourceId}`,card=tool.data[`${kind}Cards`].find(c=>c.id===id),row=el('li');
-   if(card?.imageUrl){const img=el('img');img.src=card.imageUrl;img.alt='';row.append(img);}
+   if(card?.imageUrl){const img=el('img');img.loading='lazy';img.src=card.imageUrl;img.alt='';row.append(img);}
    row.append(el('strong',card?.displayName??reward.name));
    list.append(row);
   }

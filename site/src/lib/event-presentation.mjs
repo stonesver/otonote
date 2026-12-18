@@ -31,6 +31,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
 
  const banner=el('header',null,'tc-play-header ui-sheet'),bannerLead=el('div',null,'tc-play-banner'),bonusRibbon=el('div',null,'event-bonus-ribbon');
  const cover=el('img',null,'tc-event-art'),logo=el('img',null,'tc-event-logo'),eventName=el('h2'),eventType=el('span');
+ logo.loading='lazy';
  for (const image of [cover,logo]) {
   image.alt='';image.hidden=true;
   on(image,'error',()=>{image.hidden=true;});
@@ -424,7 +425,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   const eid=Number(q('[data-event]').value);
   const visual=host.data.eventVisuals?.[eid];
   const eventSeg=el('span'),attrVisual=visual?.attributes?.[0]!=null?host.data.filterVisualOptions?.attribute?.find(a=>Number(a.value)===Number(visual.attributes[0])):null;
-  if(attrVisual?.icon){const img=el('img');img.src=attrVisual.icon;img.alt='';eventSeg.append(img);}
+  if(attrVisual?.icon){const img=el('img');img.loading='lazy';img.src=attrVisual.icon;img.alt='';eventSeg.append(img);}
   eventSeg.append(document.createTextNode(selectedOptionText(q('[data-event]'))));
   const segs=[eventSeg];
   if(isRush){

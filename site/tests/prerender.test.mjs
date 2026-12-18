@@ -67,6 +67,23 @@ test('team panels share checked cards and rules, and only include the replaceabl
   assert.equal(config.team.panels[args.base+'1/'].field,'formalRules');
 });
 
+test('only direct trial links warm the trial modules, without repeating shared imports',()=>{
+  const app={...args.app,scripts:{...args.app.scripts,'site/src/lib/trial-tasks-ui.mjs':'trial.js'},
+    modulePreloads:{'trial.js':['trial.js','shared.js','plan.js'],'scripts/tool.js':['scripts/tool.js','shared.js']}};
+  const result=prepareHtml(`<main><team-center-nav></team-center-nav><event-efficiency-tool></event-efficiency-tool></main>
+    <script type="module" src="${args.codeRoot}scripts/tool.js"></script>`,{...args,app,route:'tools/event-efficiency'});
+  const html=result.withPanels([]);
+  assert.match(html,/prerender\/bootstrap.js" fetchpriority="high"/);
+  const script=html.match(/<script>(if\(new URLSearchParams.*?)<\/script>/s)[1];
+  const links=[];
+  const document={createElement:()=>({}),head:{append:link=>links.push(link)}};
+  const run=search=>vm.runInNewContext(script,{URLSearchParams,location:{search},document});
+  run('?eventId=8');
+  assert.deepEqual(links,[]);
+  run('?eventId=8&eventTask=trial');
+  assert.deepEqual(links,['trial.js','plan.js'].map(path=>({rel:'modulepreload',href:args.codeRoot+path})));
+});
+
 test('old optimizer bookmarks keep server, team, song and anchor in the canonical workbench', () => {
   const here = new URL('https://example.test/jp/en/tools/optimizer/?server=jp&members=member-1&song=track-1#song-settings');
   const html = redirectHtml('/jp/en/tools/deck-builder/', 'en', {preserveLocation:true});

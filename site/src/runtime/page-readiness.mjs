@@ -25,8 +25,19 @@ export function loadStylesheet(href, document, timeoutMs = 20000, media = 'all')
 const teamStyles = new Map();
 export function prepareTeamAssets(route, root, modules, background) {
   const css = new URL(route.css,root).href;
+  const existing = [...document.querySelectorAll('link[rel=stylesheet]')].find(link=>link.href===css);
+  // Non-matching stylesheets wait behind images. A foreground preload promotes
+  // even an in-flight warmup without applying the destination theme early.
+  let hint;
+  if (!background && !existing?.sheet) {
+    hint=document.createElement('link');
+    hint.rel='preload';
+    hint.as='style';
+    hint.fetchPriority='high';
+    hint.href=css;
+    document.head.append(hint);
+  }
   if (!teamStyles.has(css)) {
-    const existing = [...document.querySelectorAll('link[rel=stylesheet]')].find(link=>link.href===css);
     const style = existing ?? loadStylesheet(css,document,20000,'not all').catch(error=>{
       teamStyles.delete(css);
       throw error;
@@ -44,5 +55,6 @@ export function prepareTeamAssets(route, root, modules, background) {
     link.onerror=()=>link.remove();
     document.head.append(link);
   }
-  return teamStyles.get(css);
+  const ready=teamStyles.get(css);
+  return hint ? Promise.resolve(ready).finally(()=>hint.remove()) : ready;
 }

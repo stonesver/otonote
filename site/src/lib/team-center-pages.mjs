@@ -1,4 +1,4 @@
-import {bindTeamInputs} from '../runtime/tool-startup.mjs';
+import {bindTeamInputs,revealTool} from '../runtime/tool-startup.mjs';
 import {resolvePageUrls} from '../runtime/page-urls.mjs';
 import {prepareTeamAssets} from '../runtime/page-readiness.mjs';
 
@@ -16,7 +16,7 @@ async function requestPage(url,background) {
   const root=globalThis[Symbol.for('ournotes.code-root.v1')];
   const [style,body,cards,rules]=await Promise.all([
     prepareTeamAssets(panel,root,panel.modules,background),
-    team.read(panel.hash),
+    panel.initial ?? team.read(panel.hash),
     panel.cards && team.read(panel.cards),
     panel.rules && team.read(panel.rules)
   ]);
@@ -62,6 +62,11 @@ async function prepare(url) {
   const {html,style,initialCss,teamInputs,scripts}=await requestPage(url,false);
   const page=new DOMParser().parseFromString(html,'text/html');
   const main=page.querySelector('main');
+  const pending=main.querySelector('[data-tool-pending]');
+  if (pending) {
+    main.querySelector('[data-tool-gate]')?.remove();
+    revealTool(pending);
+  }
   if (!scripts) resolvePageUrls(main,globalThis.__OURNOTES_BASE__,globalThis[Symbol.for('ournotes.code-root.v1')],
     globalThis[Symbol.for('ournotes.content-root.v1')]);
   activeStyle ??= [...document.querySelectorAll('link[rel=stylesheet]')].find(link=>link.href===initialCss);

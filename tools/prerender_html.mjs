@@ -65,6 +65,9 @@ export function prepareHtml(html, {app, codeRoot, contentRoot, base, pointer, bo
   };
   const tool = (route.startsWith('tools/') || route === 'my-growth') && all.find(n => toolTags.includes(n.tagName));
   const team = all.some(n=>n.tagName==='team-center-nav');
+  if (team && tool) walk(tool,node=>{
+    if (node.tagName==='img' && !attr(node,'loading')) set(node,'loading','lazy');
+  });
   const panel = {css};
   let panelData;
   // Capture only the replaceable region and its two route-dependent header controls.
@@ -166,6 +169,7 @@ export function prepareHtml(html, {app, codeRoot, contentRoot, base, pointer, bo
     fragment(`<script defer src="${codeRoot}prerender/bootstrap.js"></script>`)[0],
     fragment(`<script defer src="${codeRoot}prerender/navigation.js"></script>`)[0]
   ];
+  if (team) for (const script of runtimeScripts) set(script,'fetchpriority','high');
   initializer.parentNode = head;
   for (const node of runtimeScripts) node.parentNode = head;
   head.childNodes.unshift(initializer, ...runtimeScripts);
@@ -194,6 +198,21 @@ export function prepareHtml(html, {app, codeRoot, contentRoot, base, pointer, bo
     fragment(`<link rel="stylesheet" href="${codeRoot + path}">`)[0]);
   for (const link of sharedStyles) link.parentNode = head;
   head.childNodes.unshift(...sharedStyles);
+  // A direct trial link already selects this lazy feature. Start its static
+  // imports together with initial CSS, without executing the trial UI early.
+  if (route==='tools/event-efficiency' && tool) {
+    const trial=app.scripts['site/src/lib/trial-tasks-ui.mjs'];
+    const paths=app.modulePreloads?.[trial]?.filter(path=>!preloaded.has(path)) ?? [];
+    if (paths.length) {
+      const preload=fragment(`<script>if(new URLSearchParams(location.search).get('eventTask')==='trial'){
+        for(const href of ${safeJson(paths.map(path=>codeRoot+path))}){
+          const link=document.createElement('link');link.rel='modulepreload';link.href=href;document.head.append(link);
+        }
+      }</script>`)[0];
+      preload.parentNode=head;
+      head.childNodes.unshift(preload);
+    }
+  }
   const htmlNode = all.find(n => n.tagName === 'html');
   set(htmlNode, 'data-prerendered', 'true');
   if (team) {

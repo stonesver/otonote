@@ -48,6 +48,7 @@ export function setupQuickOptions(root) {
       const icon = option?.dataset.icon;
       if (icon) {
         const image = document.createElement('img');
+        image.loading = 'lazy';
         image.src = icon; image.alt = ''; image.width = 28; image.height = 28;
         button.dataset.icon = 'true';
         if (option.dataset.round === 'true') button.dataset.round = 'true';

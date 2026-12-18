@@ -49,7 +49,7 @@ export function setupEventWorkbenchView(host,{main,aside,conditionBody,current,c
  function updateRushSelection({active,running}){
   const eventId=q('[data-event]').value;
   if(eventId!==rushEvent){rushExpanded=false;rushEvent=eventId;}
-  refreshRushSongs();
+  if(active)refreshRushSongs();
   if(active&&running&&!rushRunning)rushExpanded=false;
   rushRunning=active&&running;
   const compact=active&&rushHasSelection&&!rushExpanded;

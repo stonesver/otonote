@@ -113,7 +113,7 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
   const triggers = new Map(), endings = new Map(), converters = [], skillTrace = [], commands = [], scores = [];
   const guards = [], guardEnds = new Set();
   if (!withoutSkills) skills.forEach((skill, slot) => {
-    for (const effect of skill.supportEffects) if (effect.guardThreshold && effect.condition.active) guards.push({ slot, effect });
+    for (const effect of skill.supportEffects) if (effect.guardAtMost && effect.active) guards.push({ slot, effect });
   });
   let recoveryAmount = 0, lastFrame = 0;
   const enqueue = (map, frame, value) => { if (!map.has(frame)) map.set(frame, []); map.get(frame).push(value); lastFrame = Math.max(lastFrame, frame); };
@@ -164,7 +164,7 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
       // support can install its own guard once, independently of skill order.
       for (let i = guards.length - 1; i >= 0; i--) {
         const { slot, effect } = guards[i];
-        const hit = notes.findLast(note => note.judgement <= effect.guardThreshold);
+        const hit = notes.findLast(note => note.judgement <= effect.guardAtMost);
         if (!hit) continue;
         guards.splice(i, 1);
         life.add({ timeMs: hit.timeMs, kind: 3 });

@@ -108,6 +108,31 @@ def scalar_record(data, spec, identity=None):
     return record
 
 
+# Global 1.3.1, PlayerData.try_events (63). Keep only public Master keys
+# and achievements. A missing event/progress is not an observed zero.
+def trial_event(data):
+    event = scalar_record(data, {1: ("eventId", MAX_SAFE_INTEGER)}, "eventId")
+    event.update(progresses=[], musicScores=[])
+    specs = {
+        2: ("progresses", "tryType", {1: ("tryType", 255), 2: ("level", 65535)}),
+        3: ("musicScores", "tryMusicId", {1: ("tryMusicId", MAX_SAFE_INTEGER), 2: ("highScore", MAX_SAFE_INTEGER)}),
+    }
+    seen = set()
+    for number, wire, value in fields(data):
+        if number not in specs:
+            continue
+        if wire != 2 or len(seen) >= MAX_RECORDS:
+            raise ExportError("invalid_trial_record")
+        key, identity, spec = specs[number]
+        row = scalar_record(value, spec, identity)
+        index = (number, row[identity])
+        if index in seen:
+            raise ExportError("duplicate_trial_record")
+        seen.add(index)
+        event[key].append(row)
+    return event
+
+
 def extract_growth(data: bytes, *, grpc_frame: bool = False) -> dict:
     if len(data) > MAX_BYTES:
         raise ExportError("response_too_large")
@@ -127,7 +152,16 @@ def extract_growth(data: bytes, *, grpc_frame: bool = False) -> dict:
     growth["tgw"] = None
     identities = {name: set() for name, _, _ in COLLECTIONS.values()}
     count = 0
+    trials = {}
     for number, wire, value in fields(players[0]):
+        if number == 63:
+            if wire != 2 or len(trials) >= MAX_RECORDS:
+                raise ExportError("invalid_trial_event")
+            event = trial_event(value)
+            if event["eventId"] in trials:
+                raise ExportError("duplicate_trial_event")
+            trials[event["eventId"]] = event
+            continue
         if number not in COLLECTIONS and number != 50:
             continue
         if wire != 2:
@@ -160,6 +194,7 @@ def extract_growth(data: bytes, *, grpc_frame: bool = False) -> dict:
         "coverage": {name: "observed" if value is not None else "not_observed"
                      for name, value in growth.items()},
         "growth": growth,
+        **({"trialEvents": list(trials.values())} if trials else {}),
     }
 
 

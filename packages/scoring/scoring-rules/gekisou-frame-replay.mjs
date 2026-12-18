@@ -1,8 +1,9 @@
 import { createFrameClock, gekisouReleaseFrames, skillEndFrame } from './formal-frame-clock.mjs';
 import { createGekisouLuckMachine, createScoringRandom } from './gekisou-luck.mjs';
 import { formalJudgementType } from './formal-judgement.mjs';
-import { createGekisouEffectState, advanceGekisouEffect } from './gekisou-skill-runtime.mjs';
+import { createGekisouEffectState, advanceGekisouEffects } from './gekisou-skill-runtime.mjs';
 import { createTimingJudgementResolver } from './performance-scenarios.mjs';
+import { gekisouPreviousScoreFrameEnd } from './gekisou-timing.mjs';
 import { createLifeReplay, createComboReplay, createOrdinarySkillLifecycle } from './formal-performance-state.mjs';
 
 const f32 = Math.fround;
@@ -18,6 +19,11 @@ export function prepareGekisouEventFrames(rules, timeline, ranges, scenario, per
     wake.add(frame); wake.add(frame + 1);
     // Early input may insert a life command with a future authored time.
     wake.add(clock.indexAt(event.timeMs));
+    // Querying LIFE at an early note's authored time advances its cached
+    // prefix. A COMBO tier can change when the clock first reuses that
+    // prefix, at the start of the note's 40 ms bucket, before the note.
+    const bucketStart = clock.indexAt(gekisouPreviousScoreFrameEnd(event.timeMs) + 1);
+    if (frame < bucketStart) wake.add(bucketStart);
   }
   const delay = Math.max(...rules.tables.LiveJudgementTiming.map(r => r._afterMs));
   for (const range of ranges) {
@@ -28,7 +34,7 @@ export function prepareGekisouEventFrames(rules, timeline, ranges, scenario, per
   return [...wake].sort((a, b) => a - b);
 }
 
-/** Proven fixed PERFECT arrivals for ranking-only LUCK replay. Skills must
+/** Proven fixed PERFECT arrivals for ranking-only replay. Skills must
  * preserve these judgements and the truth of every life-dependent condition. */
 export function prepareGekisouPerfectInput(ranges, scenario, performanceInput) {
   const clock = createFrameClock({ frameRate: scenario.frameRate });
@@ -89,7 +95,7 @@ export function prepareGekisouReplay(rules, timeline, ranges, scenario, performa
  * Score commands retain their native authored/override timestamps and are
  * replayed separately, so a later frame can change an earlier note's score.
  * This is not a recording of the game's input scheduler or random stream. */
-export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, seed, { trace = false, performanceInput = null, ordinarySkills = null, skillOrder = [0,1,2,3,4], eventDriven = false, eventFrames = null, fixedInput = null, prepared = prepareGekisouReplay(rules, timeline, ranges, scenario, performanceInput) } = {}) {
+export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, seed, { trace = false, performanceInput = null, ordinarySkills = null, skillOrder = [0,1,2,3,4], eventDriven = false, eventFrames = null, fixedInput = null, skillLife = null, prepared = prepareGekisouReplay(rules, timeline, ranges, scenario, performanceInput) } = {}) {
   const random = createScoringRandom(seed);
   const { clock, maximumLife, musicLengthMs, windows, damages, justWindows, judgeTiming: resolveJudgement } = prepared;
   const life = performanceInput || ordinarySkills ? createLifeReplay(maximumLife, musicLengthMs) : null;
@@ -108,7 +114,8 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
     history: [], comboHistory: [], countCommands: [], previousLots: [], rushFactor: 0,
     effects: effects.filter(e => e.active && e.missionType === range.missionType).map(e => createGekisouEffectState(e, budgets.get(e.key))), luck: createGekisouLuckMachine(rules, { random }) }));
   const allEffects = states.flatMap(s => s.effects);
-  const sparse = eventDriven && !clock.frames && ranges.every(r => r.missionType === 2) && allEffects.every(e => e.eventDriven);
+  const sparse = eventDriven && !clock.frames && (ranges.every(r => r.missionType === 1) ||
+    ranges.every(r => r.missionType === 2)) && allEffects.every(e => e.eventDriven);
   let changed = false;
   // Operators consume the context synchronously. Reuse its callbacks instead
   // of allocating a context and four closures for every effect on every frame.
@@ -261,9 +268,14 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
         note.lifeAtInput = life.at(note.timeMs); lowestLife = Math.min(lowestLife, note.lifeAtInput);
       }
     }
+    // Score skills see LIFE before an expiring guard is removed. If the two
+    // frames coincide, the post-update sample cannot stand in for that query.
+    if (skillLife?.has(timeMs) && ordinary.nextGuardEndFrame === frame) skillLife.clear();
     changed = ordinary?.advance(frame, frameNotes) ?? false;
     if (performanceInput) {
-      lowestLife = Math.min(lowestLife, life.at(timeMs));
+      const currentLife = life.at(timeMs);
+      lowestLife = Math.min(lowestLife, currentLife);
+      if (skillLife?.has(timeMs)) skillLife.set(timeMs, currentLife);
       if (trace && (frameNotes.length || ordinary?.skillTrace.at(-1)?.frame === frame)) stateTrace.push({ frame, timeMs, life: life.at(timeMs), combo: combo.state.combo, maxCombo: combo.state.maxCombo });
     }
     for (const s of states) {
@@ -284,10 +296,7 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
       // Skill phase: previous-frame counters/lots, current judgement results.
       const ctx = contexts[s.index - 1];
       ctx.notes = notes; ctx.entering = entering; ctx.closing = closing; ctx.frame = frame; ctx.timeMs = timeMs;
-      for (const e of s.effects) {
-        ctx.life = life?.at(timeMs) ?? maximumLife;
-        advanceGekisouEffect(e, ctx);
-      }
+      if (s.effects.length) advanceGekisouEffects(s.effects, ctx, maximumLife);
       if (closing) {
         continue;
       }

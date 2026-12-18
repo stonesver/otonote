@@ -136,3 +136,32 @@ test('equal rewards keep the faster chart in the proven first-place domain',asyn
  const cancelledIndividual=await proveEventYieldGroups({...options,individualProofs:true,signal:controller.signal});
  assert.equal(cancelledIndividual.certificate.perChartBestProven,false);
 });
+
+test('fixed members use the actual cumulative leader count across every support pairing',async()=>{
+ const f=eventYieldOracleFixture(),t=f.rules.tables;
+ t.EventEffect=[];
+ t.SkillTarget.push({_id:990,_skillTargetType:3,_characterID:t.MemberCard.find(m=>m._id===1)._characterID});
+ t.SkillCumulativeCondition.push({_id:991,_skillCumulativeConditionType:3000,_conditionValues:[1],_conditionTargetIDs:[990],_maxCumulativeCount:2});
+ t.MemberCard.find(m=>m._id===3)._leaderSkillID=991;
+ t.LeaderSkillEffect.push({_id:991,_leaderSkillID:991,_level:1,_skillEffectType:1501,_effectValue:2400,
+  _skillCumulativeConditionID:991,_skillTargetIDs:[]});
+ const song=createFormalSongCalculator(f.rules,f.chart);
+ const scores=[];
+ for(const supports of permutations(f.inventory.supportCardIds,5)){
+  const draft={...f.draft,slots:f.draft.slots.map((s,i)=>({...s,supportCardId:supports[i]}))};
+  scores.push({draft,score:song.calculate(draft).minimumScore});
+ }
+ scores.sort((a,b)=>a.score-b.score);
+ assert.ok(scores[0].score<scores.at(-1).score);
+ const input={...f,mode:'ordinary',basis:'minimumScore',liveBoost:1,includeChallenge:false,
+  constraints:{leaderId:'member-card-3',requiredMemberIds:f.inventory.memberCardIds}};
+ const seed={draft:scores[0].draft,song:f.candidate,orderCount:120,reward:{mode:'ordinary'},total:{badges:0,eventPoints:0}};
+ for(const delta of [0,1]){
+  t.LiveScoreRank.forEach(r=>r._requiredScore=r._liveScoreRank===7?scores.at(-1).score+delta:r._liveScoreRank-2);
+  const proof=await proveEventYieldGroups({rules:f.rules,eventId:1,input,candidates:[f.candidate],goal:'badges',individualProofs:true,
+   initialRows:[seed],loadChart:async()=>f.chart,getScoreCache:async()=>new Map()});
+  assert.equal(proof.certificate.perChartBestProven,true);
+  assert.equal(proof.results[0].reward.scoreRank,7-delta);
+  assert.equal(proof.results[0].minimumScore,song.calculate(proof.results[0].draft).minimumScore);
+ }
+});

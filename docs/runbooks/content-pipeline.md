@@ -91,6 +91,17 @@ Global 共用一份审核白名单，JP 独立审核。候选登记时，两种�
 
 已公开试炼活动的旧审核候选可能缺少试炼曲表。核对同区服、同 Master 的 `MasterTryMusic` 后，把 `region`、`masterVersion` 和该期原始行 `songs` 组成 JSON，按 SHA-256 存入私有 `state/objects/`。同一发布入口接受 `target=trial-rules-<活动 ID>:<SHA-256>`，按已公开活动、歌曲、谱面与卡牌补齐冲分输入、试炼曲评分门槛及本期活动 pt 和徽章奖励组。
 
+同一版本需要补试炼任务时，在该对象增加 `trialTables`，按 `TryMission`、`TryLevelReward`、`TryMusicTotalScoreReward` 三个键分别存放本期已核对的 Master 行。公开版本和候选必须对应补充对象的 Master。修复仅替换所选活动的三表记录，按计分投影保留任务条件和奖励门槛。只含歌曲的旧对象保留既有任务数据。发布前用候选快照核对任务数、试炼曲范围、等级奖励和总分奖励。账号进度由养成读取服务提供，静态内容更新不会更新该服务。
+
+已有同版本解包资料和公开快照时，可以在本地生成完整补充对象。先核对原料所属区服和版本。以下命令使用含 `manifest.json` 的版本目录，检查中文投影摘要和已记录的来源表摘要，再按公开范围试算修复。
+
+```sh
+python3 -m tools.trial_supplement --master "$MASTER_DIR" --master-version "$MASTER_VERSION" \
+  --release "$RELEASE_DIR" --event-id "$EVENT_ID" --output "$PRIVATE_OBJECTS_DIR"
+```
+
+命令仅在本地写入以摘要命名的私有对象，输出发布目标和各表行数。核对后沿用上面的私有对象上传和定向修复流程。
+
 内容网关在每个 Worker 实例内短期复用控制记录。有效的快照许可缓存 60 秒，缺失的许可会在下次请求时重读。
 分服撤回记录及其缺失状态缓存 5 秒。读取或校验失败返回 503，下次请求重试。
 撤回后的请求在缓存到期后按新记录检查，旧谱面链接映射到干净快照时使用对应的正文缓存键。

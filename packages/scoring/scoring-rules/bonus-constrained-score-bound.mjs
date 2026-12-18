@@ -25,12 +25,22 @@ export function createBonusConstrainedScoreBound({coefficients,spans,profileFor,
   return bound;
 }
 
+// Keep the hot numeric accumulator outside the closures retained by probes.
+function fillGains(available,gains,gainFor){
+  let largest=0;
+  for(let i=0;i<available.length;i++){
+    const gain=gainFor(available[i]);if(!Number.isFinite(gain)||gain<0)return -1;
+    gains[i]=gain;largest=Math.max(largest,gain);
+  }
+  return largest;
+}
+
 /** The same matching relaxation for an already conservative P-linear
  * envelope. A group may take per-edge and base maxima across normalized
  * charts. integerScore=false retains fractional score/threshold bounds. */
 export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFor:uncachedGainFor,integerScore=true,cutoff=-Infinity,cacheGains=true}) {
   if(!Number.isFinite(baseCoefficient)||baseCoefficient<0||typeof uncachedGainFor!=='function')return null;
-  const gainCache=new WeakMap();
+  const gainCache=cacheGains?new WeakMap():null;
   const gainFor=!cacheGains?uncachedGainFor:edge=>{
     if(!gainCache.has(edge))gainCache.set(edge,uncachedGainFor(edge));
     return gainCache.get(edge);
@@ -39,11 +49,14 @@ export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFo
   // matchingCache belongs to one immutable edge/bonus/mandatory-vertex
   // domain. Chart gains, thresholds and probe weights may change freely.
   const bound=function(available,forced,leader,solution,error,bonusFor,minBonus,constraints={},scoreCutoff=cutoff,matchingCache){
-    const witnesses=new Map();bound.witnesses=[];
+    bound.unconstrainedUpper=Infinity;
+    const witnesses=bound.witnesses=[];
     if(!Number.isSafeInteger(minBonus)||minBonus<0||!Number.isFinite(error)||error<0||solution.weight<=0)return Infinity;
     let data=matchingCache?.data;
     if(!data){
-      const powers=new Float64Array(available.length),bonusValues=new Float64Array(available.length);
+      const length=available.length;
+      const buffer=matchingCache?.buffer?.length>=4*length?matchingCache.buffer:new Float64Array(4*length);
+      const powers=buffer.subarray(0,length),bonusValues=buffer.subarray(length,2*length);
       let largestPower=0,largestBonus=0;
       for(let i=0;i<available.length;i++){
         powers[i]=available[i].weight;
@@ -51,27 +64,25 @@ export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFo
         bonusValues[i]=bonus;
         largestPower=Math.max(largestPower,Math.abs(powers[i]));largestBonus=Math.max(largestBonus,bonus);
       }
-      data={powers,bonusValues,largestPower,largestBonus,gains:new Float64Array(available.length),probeWeights:new Float64Array(available.length)};
+      data={buffer,powers,bonusValues,largestPower,largestBonus,gains:buffer.subarray(2*length,3*length),probeWeights:buffer.subarray(3*length,4*length)};
       if(matchingCache)matchingCache.data=data;
     }
     const {powers,bonusValues,largestPower,largestBonus,gains,probeWeights}=data;
-    let largestGain=0;
-    for(let i=0;i<available.length;i++){
-      const gain=gainFor(available[i]);if(!Number.isFinite(gain)||gain<0)return Infinity;
-      gains[i]=gain;largestGain=Math.max(largestGain,gain);
-    }
-    const options={edges:available,required:forced.map(e=>e.key),requiredMembers:[...new Set([leader,...(constraints.memberRequired??[])])],requiredSupports:constraints.supportRequired??[]};
+    const largestGain=fillGains(available,gains,gainFor);
+    if(largestGain<0)return Infinity;
     const remember=result=>{
       if(!result)return;
       const row={edges:result.edges,weight:result.edges.reduce((s,e)=>s+e.weight,0),bonus:result.edges.reduce((s,e)=>s+bonusFor(e),0)};
-      const key=row.edges.map(e=>e.key).join(';');
-      if(!witnesses.has(key)){
-        if(witnesses.size>=16)witnesses.delete(witnesses.keys().next().value);
-        witnesses.set(key,row);
+      // The solver returns the same immutable edges in key order. Compare
+      // the five references directly instead of serializing every probe.
+      if(!witnesses.some(old=>old.edges.every((e,i)=>e===row.edges[i]))){
+        if(witnesses.length>=16)witnesses.shift();
+        witnesses.push(row);
       }
-      bound.witnesses=[...witnesses.values()];return row;
+      return row;
     };
-    const solve=matchingCache?.solve??createMaximumPairing({...options,compact:true});
+    const solve=matchingCache?.solve??createMaximumPairing({edges:available,required:forced.map(e=>e.key),
+      requiredMembers:[...new Set([leader,...(constraints.memberRequired??[])])],requiredSupports:constraints.supportRequired??[],compact:true});
     if(matchingCache)matchingCache.solve=solve;
     const match=(weight,maximumWeight)=>{
       stats.matchingCalls++;
@@ -80,11 +91,20 @@ export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFo
       // the normal search/fallback path.
       try{return solve(weight,maximumWeight);}catch{return null;}
     };
-    const bonusMaximum=matchingCache?.bonusMaximum!==undefined?matchingCache.bonusMaximum:match(bonusValues,largestBonus);
-    if(matchingCache)matchingCache.bonusMaximum=bonusMaximum;
-    if(!bonusMaximum)return Infinity;
-    remember(bonusMaximum);
-    if(bonusMaximum.weight<minBonus)return 0; // Exact infeasibility certificate.
+    const maximumBonus=()=>{
+      const result=matchingCache?.bonusMaximum!==undefined?matchingCache.bonusMaximum:match(bonusValues,largestBonus);
+      if(matchingCache)matchingCache.bonusMaximum=result;
+      return result;
+    };
+    // The first unconstrained score probe alone can exclude the grade.
+    // When only the last witness is needed it can also settle feasibility.
+    const defer=matchingCache?.lastWitnessOnly;
+    if(!defer){
+      const maximum=maximumBonus();
+      if(!maximum)return Infinity;
+      remember(maximum);
+      if(maximum.weight<minBonus)return 0;
+    }
     const base=baseCoefficient*(1+error);
     let lambda=base/solution.weight,upper=Infinity,feasibleAtCutoff=false;
     if(!Number.isFinite(lambda)||lambda<=0)return Infinity;
@@ -109,7 +129,10 @@ export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFo
       const outward=Math.max(0,sum)+(base+5*(magnitude+allowance)+mu*minBonus)*1e-10;
       const rawUpper=outward*outward/(4*lambda)*(1+1e-10);
       const scoreUpper=integerScore?Math.ceil(rawUpper):rawUpper;
-      if(Number.isFinite(scoreUpper))upper=Math.min(upper,scoreUpper);
+      if(Number.isFinite(scoreUpper)){
+        upper=Math.min(upper,scoreUpper);
+        if(mu===0)bound.unconstrainedUpper=Math.min(bound.unconstrainedUpper,scoreUpper);
+      }
       const gain=result.edges.reduce((s,e)=>s+gainFor(e),0);
       // A bonus-feasible matching reaching the cutoff in this relaxed
       // envelope means no tighter dual bound can exclude that grade here.
@@ -122,6 +145,13 @@ export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFo
     };
     for(let iteration=0;iteration<3;iteration++){
       const initial=probe(lambda,0);if(upper<scoreCutoff||feasibleAtCutoff)return upper;if(!initial)break;
+      if(defer&&iteration===0){
+        const maximum=maximumBonus();
+        if(!maximum)return Infinity;
+        if(maximum.weight<minBonus)return 0;
+        // Restore the original tie order before any further probes.
+        witnesses.length=0;remember(maximum);remember(initial);
+      }
       let chosen=initial;
       if(initial.bonus<minBonus){
         let lo=0,hi=(base+lambda*solution.weight)/Math.max(1,minBonus),low=initial,high;

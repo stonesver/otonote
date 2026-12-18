@@ -29,7 +29,8 @@ function harness(t){
   addEventListener(k,fn){this.listeners[k]=fn;}
   querySelectorAll(selector){return this.children.flatMap(n=>[...(n.className?.split(' ').includes(selector.slice(1))?[n]:[]),...n.querySelectorAll(selector)]);}
  }
- const prior={document:globalThis.document,Worker:globalThis.Worker},nodes=new Map(),workers=[];
+ const prior={document:globalThis.document,Worker:globalThis.Worker,location:globalThis.location},nodes=new Map(),workers=[];
+ globalThis.location=new URL('https://example.org/global/zh-CN/tools/event-efficiency/?server=global-hmt');
  globalThis.document={documentElement:{lang:'zh-CN'},createElement:tag=>{const n=new Node();if(tag==='event-mistake-reference')n.setActive=active=>{n.active=active;};return n;}};
  globalThis.Worker=class extends Node {constructor(){super();workers.push(this);}postMessage(input){this.input=input;}terminate(){this.terminated=true;}};
  t.after(()=>{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete globalThis[k];else globalThis[k]=v;}});
@@ -52,6 +53,13 @@ test('result controls cannot select a lower reward just because its song is shor
  send(data);
  const nodes=n=>[n,...n.children.flatMap(nodes)];
  const oldSort=nodes(q('results')).find(n=>n.textContent==='时长优先');oldSort?.listeners.click();
+ const gradeLink=new URL(nodes(q('results')).find(n=>n.textContent==='本曲判档').href,globalThis.location);
+ assert.equal(gradeLink.pathname,'/global/zh-CN/tools/team/');
+ assert.equal(gradeLink.searchParams.get('onlyChart'),'1');
+ assert.equal(gradeLink.searchParams.get('server'),'global-hmt');
+ const draft=new URLSearchParams(new URLSearchParams(gradeLink.hash.slice(1)).get('team-draft'));
+ assert.equal(draft.get('song'),'music-1');
+ assert.equal(draft.get('difficulty'),'hard');
  const choice=q('results').querySelectorAll('.task-event-plan-choice')[0];
  assert.equal(choice.dataset.yieldPlanKey,'one|one','a shorter song cannot outrank higher rewards');
  assert.equal(oldSort,undefined,'replace the conflicting sorting switch with result filters');
@@ -228,7 +236,7 @@ test('combined objectives stay inside comparison controls and phase tabs preserv
  assert.equal(globalThis.document.activeElement,updatedTabs.children[0]);
 });
 
-test('challenge song switching compares complete budgets, preserves selection and applies the selected team without a search',t=>{
+test('challenge song switching preserves the selected cost and isolates re-pairing from the ordinary team',t=>{
  const {q,send,partial,tool,workers}=harness(t);q('goal').value='both';
  Object.assign(tool.data.rules,{sourceReleaseId:'jp-test'});
  Object.assign(tool.data.rules.tables,{
@@ -268,11 +276,32 @@ test('challenge song switching compares complete budgets, preserves selection an
  pick('default');assert.match(text(challenge()),/比默认推荐相同/);
  q('results').querySelectorAll('.task-event-goal-tabs')[0].children[1].listeners.click();
  pick('points');assert.match(text(challenge()),/比默认推荐相同/);assert.doesNotMatch(text(challenge()),/比默认推荐(?:少|多)/,'pt comparison uses its own default continuation');
- // Applying an alternative uses that chart's actual draft and selected cost.
+ // Use the selected cost for the single-chart handoff, and keep the ordinary team unchanged.
  pick('points');costs().children.find(n=>n.dataset.yieldStageCost==='200').listeners.click();
- let rendered=0;tool.render=()=>rendered++;
- const visibleStage=costs().parentElement.children.find(n=>n.children.some(c=>c.className==='event-result-actions')&&!n.hidden);
- nodes(visibleStage).find(n=>n.textContent==='使用挑战方案').listeners.click();
- assert.equal(tool.draft.selectedSongId,'points');assert.equal(tool.q('song').value,'music-2');assert.equal(tool.q('cost').value,'200');assert.equal(rendered,1);
+ const visibleStage=()=>costs().parentElement.children.find(n=>!n.hidden&&n.querySelectorAll('.event-result-actions').length);
+ for (const cost of ['400','200']) {
+  costs().children.find(n=>n.dataset.yieldStageCost===cost).listeners.click();
+  const link=new URL(nodes(visibleStage()).find(n=>n.textContent==='本曲判档').href,globalThis.location);
+  assert.equal(link.searchParams.get('eventMode'),'challenge');
+  assert.equal(link.searchParams.get('cost'),cost);
+  const chart=new URLSearchParams(new URLSearchParams(link.hash.slice(1)).get('team-draft'));
+  assert.equal(chart.get('song'),'music-2');
+  assert.equal(chart.get('difficulty'),'hard');
+ }
+ const ordinary=structuredClone(tool.draft),song=tool.q('song').value;
+ const settings={open:false};
+ q('challenge-settings').closest=selector=>{assert.equal(selector,'details');return settings;};
+ q('challenge-scope').dispatchEvent=event=>q('challenge-scope').listeners[event.type]();
+ const previous=globalThis.requestAnimationFrame;
+ globalThis.requestAnimationFrame=fn=>fn();
+ t.after(()=>{if(previous===undefined) delete globalThis.requestAnimationFrame;else globalThis.requestAnimationFrame=previous;});
+ nodes(visibleStage()).find(n=>n.textContent==='用这十张重配挑战').listeners.click();
+ assert.deepEqual(tool.draft,ordinary);
+ assert.equal(tool.q('song').value,song);
+ assert.equal(tool.q('mode').value,'ordinary');
+ assert.equal(tool.q('cost').value,'200');
+ assert.equal(q('challenge-scope').value,'saved');
+ assert.equal(q('team-preview').children.length,1);
+ assert.ok(settings.open);
  assert.equal(workers.length,1);assert.deepEqual(data,original,'viewing alternatives does not mutate recommendations or their proofs');
 });

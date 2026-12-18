@@ -49,6 +49,21 @@ EVENT_TABLES = ('LiveScoreRank', 'LiveChallengePoint', 'ChallengeMusic', 'TryMus
 CONTENT_TABLES = (*EVENT_TABLES, 'BandItemLevel')
 
 
+TRIAL_FIELDS = {
+    'TryMission': ('_id', '_eventId', '_missionType', '_level', '_tryType',
+                   '_achievementCount', '_value', '_isEx', '_isTryMusicOnly',
+                   '_isAssistDisallowed', '_liveMusicType', '_useMusicDifficulty',
+                   '_musicDifficulty', '_musicLevel', '_notesJudgement', '_bandId'),
+    'TryLevelReward': ('_eventId', '_level', '_rewardIds'),
+    'TryMusicTotalScoreReward': ('_eventId', '_totalScore', '_rewardIds'),
+}
+
+
+def project_trial_rows(name, rows):
+    fields = TRIAL_FIELDS[name]
+    return [{key: row[key] for key in fields} for row in rows]
+
+
 def bind_scoring_rules(master: Path, release: str, baseline=None):
     """Reuse the implemented model with current parameters, independently of releases.
 
@@ -80,9 +95,25 @@ def bind_scoring_rules(master: Path, release: str, baseline=None):
                 return {**unavailable, 'reason':'invalid_event_inputs'}
             tables[name] = rows
             hashes[f'Master{name}'] = hashlib.sha256(raw).hexdigest()
+    # Mission availability is independent of score and event reward coverage.
+    for name in TRIAL_FIELDS:
+        path = master / f'Master{name}.json'
+        if not path.is_file() or (name != 'TryMission' and 'TryMission' not in tables):
+            continue
+        raw = path.read_bytes()
+        try:
+            rows = json.loads(raw)['_allData']
+            if not isinstance(rows, list):
+                continue
+            tables[name] = project_trial_rows(name, rows)
+        except (ValueError, KeyError, TypeError):
+            continue
+        hashes[f'Master{name}'] = hashlib.sha256(raw).hexdigest()
     # The event threshold calculator needs the current song rank group too.
     music = {r['_id']: r for r in json.loads((master/'MasterLiveMusic.json').read_text())['_allData']}
     for song in tables['LiveMusic']:
+        if 'TryMission' in tables:
+            song['_startAt'] = music[song['_id']].get('_startAt', '')
         if '_liveScoreRankGroup' in music[song['_id']]:
             song['_liveScoreRankGroup'] = music[song['_id']]['_liveScoreRankGroup']
     rules = deepcopy(base)

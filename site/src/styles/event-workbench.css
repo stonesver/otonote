@@ -260,8 +260,7 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
   & .event-subfold .event-recommendations { margin:0; padding:0; border:0; background:transparent; }
   & .event-subfold .event-option-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; margin:0; }
   & .event-subfold .event-challenge-card-scope,
-  & .event-subfold label:has([data-yield-challenge-basis]),
-  & .event-subfold label:has([data-yield-challenge-difficulty]) { grid-column:1/-1; min-width:0; }
+  & .event-subfold label:has([data-yield-challenge-basis]) { grid-column:1/-1; min-width:0; }
   & .event-subfold .event-challenge-scope-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 10px; margin-bottom:4px; font-size:12px; color:var(--tool-muted); }
   & label.event-challenge-band-switch { display:inline-flex; flex:0 0 auto; flex-direction:row; align-items:center; gap:6px; width:auto; min-height:22px; margin:0; font-size:12px; color:var(--tool-ink); cursor:pointer; }
 
@@ -307,10 +306,13 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
   & :is([data-yield-card-bands],[data-challenge-opt-card-bands]) .tool-options button[data-icon-shape="logo"] { min-width:50px; min-height:28px; padding:3px 7px; }
   & :is([data-yield-card-bands],[data-challenge-opt-card-bands]) .tool-options button[data-icon-shape="logo"] img { width:auto; max-width:42px; height:18px; object-fit:contain; }
 
-  & [data-event-calculation-scope] { margin:0; }
-  & [data-event-calculation-scope] .calculation-scope { margin:0; padding:8px 0 0; border:0; border-top:1px solid var(--theme-border-soft); background:transparent; display:grid; gap:6px; }
-  & [data-event-calculation-scope] .calculation-scope > label { display:grid; grid-template-columns:64px minmax(0,1fr); align-items:center; gap:8px; font-size:12px; color:var(--tool-muted); }
-  & [data-event-calculation-scope] .calculation-scope select {
+  & :is([data-event-calculation-scope],.tc-follow-playlist) { margin:0; }
+  & :is([data-event-calculation-scope],.tc-follow-playlist) .calculation-scope { margin:0; padding:8px 0 0; border:0; border-top:1px solid var(--theme-border-soft); background:transparent; display:grid; gap:6px; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+    & > :is(label,.playlist-help,.calculation-scope-actions,details[open]) { grid-column:1/-1; }
+    & > details[open] ul { max-height:145px; overflow:auto; }
+  }
+  & :is([data-event-calculation-scope],.tc-follow-playlist) .calculation-scope > label { display:grid; grid-template-columns:64px minmax(0,1fr); align-items:center; gap:8px; font-size:12px; color:var(--tool-muted); }
+  & :is([data-event-calculation-scope],.tc-follow-playlist) .calculation-scope select {
     appearance:none; -webkit-appearance:none; width:100%; min-width:0; min-height:30px; padding:3px 26px 3px 9px;
     border:1px solid var(--theme-border); border-radius:var(--ds-radius-sm,8px);
     background-color:var(--theme-surface);
@@ -320,29 +322,29 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
     color:var(--tool-ink); font-size:12px; font-weight:500; cursor:pointer;
     transition:border-color 140ms ease,background-color 140ms ease;
   }
-  & [data-event-calculation-scope] .calculation-scope select:hover:not(:disabled) {
+  & :is([data-event-calculation-scope],.tc-follow-playlist) .calculation-scope select:hover:not(:disabled) {
     border-color:color-mix(in srgb,var(--theme-accent) 65%,var(--theme-border));
     background-image:linear-gradient(45deg,transparent 50%,var(--theme-accent) 50%),linear-gradient(135deg,var(--theme-accent) 50%,transparent 50%);
   }
-  & [data-event-calculation-scope] .calculation-scope select:focus-visible {
+  & :is([data-event-calculation-scope],.tc-follow-playlist) .calculation-scope select:focus-visible {
     border-color:var(--theme-accent); outline:2px solid var(--theme-focus); outline-offset:2px;
   }
-  & [data-event-calculation-scope] .calculation-scope-summary { margin:0; font-size:12px; font-weight:600; color:var(--tool-ink); font-variant-numeric:tabular-nums; }
-  & [data-event-calculation-scope] .calculation-scope > details { margin:0; font-size:12px; color:var(--tool-muted); }
-  & [data-event-calculation-scope] .calculation-scope > details > summary { cursor:pointer; font-size:12px; font-weight:500; color:var(--theme-accent); }
-  & [data-event-calculation-scope] .playlist-help { margin:0; font-size:12px; line-height:1.45; color:var(--tool-muted); }
-  & [data-event-calculation-scope] .calculation-scope-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:2px; }
-  & [data-event-calculation-scope] .calculation-scope-actions button {
+  & :is([data-event-calculation-scope],.tc-follow-playlist) .calculation-scope-summary { margin:0; font-size:12px; font-weight:600; color:var(--tool-ink); font-variant-numeric:tabular-nums; }
+  & :is([data-event-calculation-scope],.tc-follow-playlist) .calculation-scope > details { margin:0; font-size:12px; color:var(--tool-muted); }
+  & :is([data-event-calculation-scope],.tc-follow-playlist) .calculation-scope > details > summary { cursor:pointer; font-size:12px; font-weight:500; color:var(--theme-accent); }
+  & :is([data-event-calculation-scope],.tc-follow-playlist) .playlist-help { margin:0; font-size:12px; line-height:1.45; color:var(--tool-muted); }
+  & :is([data-event-calculation-scope],.tc-follow-playlist) .calculation-scope-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:2px; }
+  & :is([data-event-calculation-scope],.tc-follow-playlist) .calculation-scope-actions button {
     min-height:28px; padding:3px 10px; font-size:12px; font-weight:500;
     border:1px solid var(--theme-border); border-radius:var(--ds-radius-sm,8px);
     background:var(--theme-surface); color:var(--tool-ink); cursor:pointer;
     transition:border-color 140ms ease,background-color 140ms ease,color 140ms ease;
   }
-  & [data-event-calculation-scope] .calculation-scope-actions button:hover:not(:disabled) {
+  & :is([data-event-calculation-scope],.tc-follow-playlist) .calculation-scope-actions button:hover:not(:disabled) {
     border-color:color-mix(in srgb,var(--theme-accent) 55%,var(--theme-border));
     background:var(--theme-action-soft); color:var(--theme-accent);
   }
-  & [data-event-calculation-scope] button:disabled { display:none; }
+  & :is([data-event-calculation-scope],.tc-follow-playlist) button:disabled { display:none; }
 
   /* Rush Conditions in Right Column */
   & .event-rush-options { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; margin:0; padding:0; border:0; background:transparent; }
@@ -385,7 +387,7 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
 
   /* Option Buttons & Game Difficulty Semantics */
   & .tool-options { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-  & .tool-options button {
+  & .tool-options:where(:not(.tt-tabs)) button {
     min-height:28px; padding:3px 8px; border-radius:var(--ds-radius-sm,8px); font-size:12px; line-height:1.3;
     background:var(--theme-surface); border:1px solid var(--theme-border); color:var(--tool-ink); font-weight:500;
   }

@@ -7,6 +7,33 @@ import {emptyEventResultFilters,eventPlanDropProbability,eventResultFilterOption
 import {eventYieldStageInput,eventYieldChallengeBandNote} from '../src/lib/event-yield-stage.mjs';
 import {setupEventYieldOptimizer,eventYieldCompletionText,eventYieldStopText,eventYieldProgressText} from '../src/lib/event-yield-ui.mjs';
 import {installProgressDom} from './helpers/progress-dom.mjs';
+test('score and margin filters include every played stage and ignore unused costs',()=>{
+ const rules={tables:{LiveMusic:[{_id:1,_liveScoreRankGroup:1}],LiveScoreRank:[{_group:1,_liveScoreRank:4,_requiredScore:100}]}};
+ const stage=minimumScore=>({song:{title:'Song',trackId:'music-1'},minimumScore,reward:{scoreRank:4}});
+ const row={...stage(200),continuation:{stages:[{plays:1,row:stage(107)},{plays:0,row:stage(80)}]}};
+ const check=options=>filterEventYieldRows([row],{...emptyEventResultFilters(),...options},{rules}).length;
+ assert.equal(check({minScore:107,minMargin:7,query:'SON'}),1);
+ assert.equal(check({minScore:108}),0);
+ assert.equal(check({minMargin:8}),0);
+ assert.equal(check({query:'Other'}),0);
+});
+test('a detached challenge formation owns its cards and growth, sharing only account settings',()=>{
+ const input={mode:'ordinary',includeChallenge:true,scope:'owned',challengeScope:'saved',challengeBasis:'maximumScore',
+   draft:{slots:[{memberCardId:'member-card-1'}],modifiers:{characterRanks:{1:10},growth:{a:1}}},
+   challengeDraft:{slots:[{memberCardId:'member-card-2'}],modifiers:{characterRanks:{1:5},growth:{b:2}}},
+   rewardCards:[{id:'extra'}]};
+ const before=structuredClone(input);
+ const challenge=eventYieldStageInput(input,'challenge'),normal=eventYieldStageInput(input,'ordinary');
+ assert.deepEqual(challenge.draft.slots,input.challengeDraft.slots);
+ assert.deepEqual(challenge.draft.modifiers,{characterRanks:{1:10},growth:{b:2}});
+ assert.equal(challenge.scope,'selected');
+ assert.equal(challenge.basis,'maximumScore');
+ assert.deepEqual(challenge.rewardCards,[]);
+ assert.deepEqual(normal.draft,input.draft);
+ challenge.draft.slots.reverse();challenge.draft.modifiers.growth.b=8;
+ assert.deepEqual(input,before);
+ assert.throws(()=>eventYieldStageInput({...input,challengeDraft:null},'challenge'),/挑战队伍/);
+});
 test('completed individual comparisons describe every song rather than provisional alternatives',()=>{
  const summary=eventYieldCompletionText({coverageComplete:true,allProven:true,failures:[],rows:Array(93).fill({}),
   fullyOptimizedCharts:97,available:97,done:97,prunedCharts:0,

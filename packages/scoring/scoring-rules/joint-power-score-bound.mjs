@@ -63,9 +63,9 @@ export function createJointPowerScoreBound({coefficients,spans,profileFor,metric
       for (const group of groups.values()) {
         const choices = Array(5).fill(null);
         for (const e of prices ? group.edges : group.profiles.values()) {
-          const {gains,mean}=dataFor(e);
+          const {gains,mean}=dataFor(e), price=prices?.get(e.support)??0;
           for (let i=0;i<5;i++) {
-            const gain = metric === 'maximumScore' ? gains[i] : mean, value = lambda*e.weight+gain-(prices?.get(e.support)??0);
+            const gain = metric === 'maximumScore' ? gains[i] : mean, value = lambda*e.weight+gain-price;
             if (!choices[i] || value > choices[i].value) choices[i] = {value,power:e.weight,gain,edge:e};
           }
         }

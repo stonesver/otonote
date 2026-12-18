@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { compileTestEffect, fixture } from './fixtures/gekisou-skill-fixture.mjs';
 import { replayGekisouFrames } from '../../packages/scoring/scoring-rules/gekisou-frame-replay.mjs';
 import { createGekisouSongCalculator } from '../../packages/scoring/scoring-rules/gekisou-song-score.mjs';
-import { createGekisouEffectState, advanceGekisouEffect } from '../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs';
+import { compileGekisouEffects, createGekisouEffectState, advanceGekisouEffect } from '../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs';
 import { UnsupportedSkillMechanismError } from '../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
 
 const rules = JSON.parse(readFileSync(new URL('../../packages/scoring/data/formal-scoring-rules.json', import.meta.url)));
@@ -144,4 +144,72 @@ test('zero-probability release never silently removes an active effect', () => {
     release: [[{ type: 4011, value: 0 }]], definition: { _effectValue: 2000, _activationTimeSecond: 0 } });
   const result = run([effect], [1000, 1100, 1200], [5, 1, 1]);
   assert.deepEqual(result.events.map(n => n.lifeAtInput), [1000, 920, 840]);
+});
+
+function comboEffects(skillId, level, copies = 1) {
+  const { rules, draft } = fixture();
+  draft.modifiers.growth = {};
+  for (let i = 0; i < copies; i++) {
+    rules.tables.MemberCard[i]._gekisouSkillID = skillId;
+    draft.modifiers.growth[draft.slots[i].memberCardId] = { gekisouSkillLevel: level };
+  }
+  return compileGekisouEffects(rules, draft, true, [1]);
+}
+
+test('COMBO and LIFE gates reproduce native activation, removal, re-entry and command order', () => {
+  const single = JSON.parse(readFileSync(new URL('./fixtures/gekisou-combo-threshold-native.json', import.meta.url)));
+  const paired = JSON.parse(readFileSync(new URL('./fixtures/gekisou-life-combo-native.json', import.meta.url)));
+  const threshold = { skillId: 13, level: 5, effectOrder: [single.effectId],
+    frames: single.rows.map((row, i) => ({ ...row, life: 1000, now: 1010 + i * 10, last: 1009 + i * 10,
+      phases: { [single.effectId]: row.phase } })) };
+  for (const { skillId, level, effectOrder, frames } of [threshold, ...paired.cases]) {
+    const effects = comboEffects(skillId, level);
+    const states = effectOrder.map(id => createGekisouEffectState(effects.find(e => e.definition._id === id)));
+    const handles = new Map();
+    let bonus = 0;
+    for (const [frame, row] of frames.entries()) {
+      const commands = [];
+      const ctx = { section: { combo: row.combo, history: [{ timeMs: row.last }] }, life: row.life,
+        frame, timeMs: row.now, dirty() {}, trace() {}, factor() {},
+        count(e, timeMs, value) {
+          bonus += value;
+          commands.push({ action: value > 0 ? 'add' : 'remove', timeMs, value, key: e.key });
+        } };
+      for (const e of states) advanceGekisouEffect(e, ctx);
+      assert.equal(bonus, row.activeBonus);
+      assert.deepEqual(states.map(e => e.executing), effectOrder.map(id => [2, 3].includes(row.phases[id])));
+      assert.equal(commands.length, row.commands.length);
+      for (const [i, { action, timeMs, value, handle }] of row.commands.entries()) {
+        const command = commands[i];
+        assert.equal(command.action, action);
+        assert.equal(command.timeMs, timeMs);
+        if (action === 'add') {
+          assert.equal(command.value, value);
+          handles.set(handle, command.key);
+        } else {
+          assert.equal(command.key, handles.get(handle));
+          handles.delete(handle);
+        }
+      }
+    }
+    assert.equal(states.reduce((n, e) => n + e.uses, 0),
+      frames.flatMap(row => row.commands).filter(c => c.action === 'add').length);
+  }
+});
+
+test('COMBO thresholds recount the triggering note, drop after a break and re-arm independently', () => {
+  for (const id of [12, 13]) for (const [i, threshold] of [50, 45, 40, 35, 25].entries()) {
+    const streak = Array(threshold + 1).fill(5), grades = [...streak, 1, ...streak];
+    const result = run(comboEffects(id, i + 1, 2), grades.map((_, n) => 1000 + n * 5), grades);
+    const gain = 1 + 2 * (id === 12 ? 4 : 5);
+    const counts = streak.map((_, n) => n + 1 < threshold ? n + 1 : threshold - 1 + gain * (n + 2 - threshold));
+    assert.deepEqual(result.states[0].comboHistory.map(row => row.combo), [...counts, 0, ...counts]);
+    assert.deepEqual(result.states[0].effects.map(e => [e.uses, e.executing]), [[2, false], [2, false]]);
+  }
+});
+
+test('LIFE tiers apply after the first hit and observe COMBO only between batches', () => {
+  const result = run(comboEffects(19, 1), [1000, 1100, 1200, 1200, 1300, 1400, 1500, 1600], [5, 5, 1, 5, 5, 1, 5, 5]);
+  assert.deepEqual(result.states[0].comboHistory.map(row => row.combo), [1, 6, 0, 3, 6, 0, 1, 4]);
+  assert.deepEqual(result.transitions.filter(t => t.action === 'start').map(t => t.timeMs), [1001, 1200, 1501]);
 });

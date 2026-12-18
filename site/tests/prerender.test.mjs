@@ -69,7 +69,7 @@ test('tool payload and complete static code closure start from the HTML head',()
  assert.ok(head.includes('workspacePreloads'),'intent can preload the workspace closure');
  assert.ok(!head.includes('rel="modulepreload" href="/app/releases/abc/chunks/workspace.js"'),'popup remains lazy until intent');
 });
-for (const [route, tag] of [['song-ranking','song-ranking'],['event-efficiency','event-efficiency-tool'],['ap-grade','ap-grade-tool'],['deck-builder','team-draft-workbench'],['song-calculator','scoring-research-workbench']]) {
+for (const [route, tag] of [['song-ranking','song-ranking'],['event-efficiency','event-efficiency-tool'],['team','team-center'],['arena','arena-team-workbench'],['deck-builder','team-draft-workbench'],['song-calculator','scoring-research-workbench']]) {
   test(`${route} keeps its controls hidden while preparing the cached payload`, () => {
     const result = prepareHtml(`<html><head></head><body><main><${tag}><h2>Results</h2><script type="application/json">{"rows":[1,2]}</script></${tag}></main><script type="module" src="/app/releases/abc/scripts/tool.js"></script></body></html>`, {...args,route:`tools/${route}`});
     assert.equal(result.payloads.length,1);
@@ -176,4 +176,23 @@ test('large ordinary route stylesheets and shared prerender runtime scripts stay
   const config = JSON.parse(result.html.match(/globalThis\[Symbol\.for\('ournotes\.prerender\.v1'\)\]=(.*?);<\/script>/)[1]);
   assert.equal(config.app.routes, undefined);
   assert.equal(config.app.scripts, undefined);
+});
+
+test('fixed-team pages share checked card details without preloading them for empty teams', () => {
+ const cards={memberCards:[{id:'member-card-1',skills:['leader']}],supportCards:[{id:'support-card-1',skills:[]}]};
+ const urls=[];
+ for (const [tag,route,field] of [['team-center','team','rules'],['scoring-research-workbench','song-calculator','formalRules']]) {
+  const data={...cards,[field]:{tables:{}},tracks:[{id:'music-1'}]};
+  const result=prepareHtml(`<main><${tag}><script type="application/json">${JSON.stringify(data)}</script></${tag}></main>`,{...args,route:'tools/'+route});
+  const hash=result.html.match(/data-cards-sha256="([^"]+)"/)[1];
+  const url=args.derivedRoot+'payloads/'+hash+'.json';
+  urls.push(url);
+  assert.ok(result.html.includes(`data-deferred-cards="${url}"`));
+  assert.ok(!result.html.includes(`href="${url}"`));
+  assert.deepEqual(JSON.parse(result.payloads.find(p=>p.name===hash+'.json').bytes),cards);
+  const page=result.payloads.map(p=>JSON.parse(p.bytes)).find(p=>p.tracks);
+  assert.deepEqual(page.memberCards,[{id:'member-card-1'}]);
+  assert.deepEqual(page.supportCards,[{id:'support-card-1'}]);
+ }
+ assert.equal(urls[0],urls[1]);
 });

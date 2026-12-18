@@ -57,6 +57,6 @@ export function createEventTeamView(tool,draft,options={}) {
 }
 
 export function eventTeamSaveButton(draft, name) {
- const button=eventElement('button',document.documentElement.lang==='en'?'Save team':'保存队伍','ui-btn-outline');button.type='button';
+ const button=eventElement('button',document.documentElement.lang==='en'?'Save team':'保存队伍','ui-btn-outline team-save-result');button.type='button';
  button.addEventListener('click',()=>requestTeamSave(draft,name));return button;
 }

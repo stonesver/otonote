@@ -8,7 +8,7 @@ const el = (tag,text,cls) => {const n=document.createElement(tag);if(text!=null)
 const fmt = n => Number.isFinite(n) ? n.toLocaleString(undefined,{maximumFractionDigits:2}) : '—';
 const seconds = n => `${fmt(n/1000)} s`;
 const liveSeconds = n => `${Number.isFinite(n) ? (n/1000).toFixed(2) : '—'} s`;
-const effectNames = {2000:['得分提升','Score boost'],2004:['指定判定加分','Judgement score boost'],15000:['技能延长','Skill extension'],3001:['生命恢复','Life recovery'],3003:['LIFE 减少无效','LIFE guard'],12006:['判定转换','Judgement conversion'],13000:['JUST 计数加成','JUST count bonus'],12000:['COMBO 计数加成','COMBO count bonus'],11001:['LUCK 槽增益','LUCK gauge gain'],13002:['JUST 累计加成','Cumulative JUST bonus'],11002:['LUCK 点数追加','Extra LUCK points'],11003:['LUCK 槽追加','Extra LUCK gauge'],2001:['得分提升','Score boost'],4004:['JUST 判定扩大','JUST window'],11005:['LUCK 抽奖保底','LUCK minimum result'],13005:['Perfect 转 JUST','Perfect to JUST'],12004:['判定辅助','Judgement assistance']};
+const effectNames = {2000:['得分提升','Score boost'],2004:['指定判定加分','Judgement score boost'],15000:['技能延长','Skill extension'],3001:['生命恢复','Life recovery'],3003:['生命保护','Life guard'],12006:['判定转换','Judgement conversion'],13000:['JUST 计数加成','JUST count bonus'],12000:['COMBO 计数加成','COMBO count bonus'],11001:['LUCK 槽增益','LUCK gauge gain'],13002:['JUST 累计加成','Cumulative JUST bonus'],11002:['LUCK 点数追加','Extra LUCK points'],11003:['LUCK 槽追加','Extra LUCK gauge'],2001:['得分提升','Score boost'],4004:['JUST 判定扩大','JUST window'],11005:['LUCK 抽奖保底','LUCK minimum result'],13005:['Perfect 转 JUST','Perfect to JUST'],12004:['判定辅助','Judgement assistance']};
 const effectName = type => effectNames[type] ? say(...effectNames[type]) : say('技能效果','Skill effect');
 const label = (variant,random) => variant.kind==='explicit' ? say('指定判定回放','Entered performance') : variant.kind==='best' ? (random?say('最高分样本','Highest sample'):say('最高分顺序','Highest order')) : (random?say('最低分样本','Lowest sample'):say('最低分顺序','Lowest order'));
 function cardFor(data,kind,id){return data?.[`${kind}Cards`]?.find(c=>c.id===id);}
@@ -23,9 +23,9 @@ function effectsList(data,skill,events=[]){
     let value=effect.rate!=null?` +${fmt(effect.rate*100)}%`:effect.type===15000?` +${seconds(effect.value)}`:'';
     item.append(el('strong',`${effectName(effect.type)}${value}`),el('span',state,'activation-state'));
     item.append(el('small',kind==='member'?say('角色技能','Member skill'):say('留影支援','Snap support')));if(name)item.append(el('small',name));
+    if(effect.guardAtMost&&traced) item.append(el('small',say('保护开始 ','Guard starts ')+seconds(traced.timeMs)));
     if(effect.durationMs!=null)item.append(el('small',say(`持续 ${seconds(effect.durationMs)}`,`Duration ${seconds(effect.durationMs)}`)));
     if(active&&effect.contribution?.startsWith('no_score_change'))item.append(el('small',say('当前 AP／满生命条件下不增加分数','No score gain under the current AP / full-life assumptions')));
-    if(effect.type===3003&&traced?.active)item.append(el('small',say(`触发于 ${seconds(traced.timeMs)}`,`Triggered at ${seconds(traced.timeMs)}`)));
     if(traced?.currentLife!=null)item.append(el('small',say(`判定条件时生命 ${fmt(traced.currentLife)}`,`Life at condition check: ${fmt(traced.currentLife)}`)));
     list.append(item);
   }

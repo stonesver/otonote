@@ -13,11 +13,15 @@ const en = locale === 'en';
 </nav>
 <script>
   import {pageEditionHref} from '../lib/page-edition.mjs';
-  const context = location.pathname.match(/^\/(jp|global)\/(zh-CN|en)/);
-  if (context) for (const container of document.querySelectorAll<HTMLElement>('[data-page-editions]')) {
-    for (const link of container.querySelectorAll<HTMLAnchorElement>('[data-page-edition]')) link.href = link.dataset.counterpart ? `${link.dataset.counterpart}?view=page` : pageEditionHref(location.pathname,location.search,link.dataset.pageEdition,context[2]);
-    const missing = new URLSearchParams(location.search).has('unavailable');
-    const message = container.querySelector('[data-edition-message]') ?? document.querySelector('[data-edition-message]');
-    if (missing && message) message.textContent = context[2] === 'en' ? 'This entry is not listed in this edition yet.' : '此版本暂未收录对应内容';
+  function syncEditions() {
+    const context = location.pathname.match(/^\/(jp|global)\/(zh-CN|en)/);
+    if (context) for (const container of document.querySelectorAll<HTMLElement>('[data-page-editions]')) {
+      for (const link of container.querySelectorAll<HTMLAnchorElement>('[data-page-edition]')) link.href = link.dataset.counterpart ? `${link.dataset.counterpart}?view=page` : pageEditionHref(location.pathname,location.search,link.dataset.pageEdition,context[2]);
+      const missing = new URLSearchParams(location.search).has('unavailable');
+      const message = container.querySelector('[data-edition-message]') ?? document.querySelector('[data-edition-message]');
+      if (missing && message) message.textContent = context[2] === 'en' ? 'This entry is not listed in this edition yet.' : '此版本暂未收录对应内容';
+    }
   }
+  syncEditions();
+  if (document.querySelector('team-center-nav')) document.addEventListener('team-center:change',syncEditions);
 </script>

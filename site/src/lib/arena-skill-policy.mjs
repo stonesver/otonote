@@ -3,7 +3,7 @@ import { maximumPairing } from './scoring-rules/maximum-pairing.mjs';
 import { SearchQueue } from './scoring-rules/search-queue.mjs';
 
 export const arenaSkillRoles = { count: '计数', window: '扩窗', conversion: '转换', score: '得分' };
-const effectRoles = { 13000: 'count', 13002: 'count', 4004: 'window', 13005: 'conversion', 2000: 'score', 2001: 'score' };
+const effectRoles = { 12000: 'count', 13000: 'count', 13002: 'count', 4004: 'window', 13005: 'conversion', 2000: 'score', 2001: 'score' };
 const kinds = ['member', 'support'];
 
 export function normalizeArenaSkillPreferences(value = {}) {
@@ -24,14 +24,14 @@ export function normalizeArenaSkillPreferences(value = {}) {
 /** All arena members belong to the selected band. The scoring compiler's
  * static eligibility depends on that paired band and the card's actual level;
  * LIFE/interval conditions remain conditional, not promised activations. */
-export function createArenaSkillPolicy(rules, input, settings) {
+export function createArenaSkillPolicy(rules, input, settings, mission = 3) {
   const limits = kinds.flatMap(kind => Object.entries(settings.limits[kind])
     .filter(([, range]) => range.min > 0 || range.max < 5).map(([role, range]) => ({ kind, role, ...range })));
   if (!limits.length && settings.preference === 'none') return null;
   const roles = new Map(), firstMember = input.inventory.memberCardIds[0], firstSupport = input.inventory.supportCardIds[0];
   for (const kind of kinds) for (const id of input.inventory[`${kind}CardIds`]) {
     const slot = { memberCardId: kind === 'member' ? id : firstMember, supportCardId: kind === 'support' ? id : firstSupport };
-    const effects = compileGekisouEffects(rules, { ...input.draft, slots: [slot] }, true, [3]);
+    const effects = compileGekisouEffects(rules, { ...input.draft, slots: [slot] }, true, [mission]);
     roles.set(id, new Set(effects.filter(e => e.sourceCardId === id && e.active)
       .map(e => effectRoles[e.definition._skillEffectType]).filter(Boolean)));
   }

@@ -9,7 +9,7 @@ import { reconstructFormalChart, FORMAL_CHART_MODEL_VERSION } from "./formal-cha
 import { stableSnapshotHash } from "../scoring-engine.mjs";
 import { referenceScoringRules } from '../scoring-release-gate.mjs';
 import { summarizeScoreDistribution, SCORE_DISTRIBUTION_VERSION } from './score-distribution.mjs';
-import { liveSkillCommands, createScoreTimelineReplay, compareScoreFactors } from './formal-score-replay.mjs';
+import { liveSkillCommands, createScoreTimelineReplay, createIdealFactorReplay, compareScoreFactors } from './formal-score-replay.mjs';
 import { SCORE_MODEL_VERSION } from './model-version.mjs';
 
 const f32 = Math.fround;
@@ -86,14 +86,15 @@ export function prepareFormalChart(rules, chart) {
     chartHash: stableSnapshotHash({ chart, ruleSetVersion: rules.ruleSetVersion, modelVersion: SCORE_MODEL_VERSION, topologyVersion: FORMAL_CHART_MODEL_VERSION }) };
 }
 
-export function createFormalSongCalculator(rules, chart, { eventAdapters = [], scorePrecision = 'full', frameRate = 60 } = {}) {
+export function createFormalSongCalculator(rules, chart, { eventAdapters = [], scorePrecision = 'full', frameRate = 60, sparseFactors = false, songContext } = {}) {
   if (![30, 60, 120].includes(frameRate)) throw new Error('模拟帧率须为 30、60 或 120');
   const orders = skillOrdersFor(scorePrecision);
   const timeline = prepareFormalChart(rules, chart);
   const replayTimeline = createScoreTimelineReplay(timeline.events, frameRate);
-  const formation = createFormationCalculator(rules, { eventAdapters });
-  const resolveSkills = createFormalSkillResolver(rules);
-  const resolveDynamicSkills = createFormalSkillResolver(rules, { dynamic: true });
+  const factorReplay = sparseFactors && createIdealFactorReplay(timeline.events, frameRate);
+  const formation = songContext?.formation ?? createFormationCalculator(rules, { eventAdapters });
+  const resolveSkills = songContext?.resolveSkills ?? createFormalSkillResolver(rules);
+  const resolveDynamicSkills = songContext?.resolveDynamicSkills ?? createFormalSkillResolver(rules, { dynamic: true });
   const setting = (key) => Number(rules.tables.LiveSettings.find((r) => r._key === key)?._value);
   const judgement = rules.tables.LiveJudgementParameter.find((r) => r._noteSimulateJudgement === 5)._scorePercent;
   const idealSkillCommands = createOrdinaryIdealSkillCommands(timeline, frameRate, setting('life_base'));
@@ -101,7 +102,23 @@ export function createFormalSongCalculator(rules, chart, { eventAdapters = [], s
   // never on formation power. Reuse that history across candidate teams inside
   // this calculator, retaining native replay for every previously unseen stream.
   const factorHistories = new Map();
+  // The ideal replay overwrites every note factor before scoring. Each
+  // order consumes its factors synchronously, so one chart buffer suffices.
+  const idealFactors = factorReplay && timeline.events.length * 4 <= 4 * 1024 * 1024
+    ? new Float32Array(timeline.events.length) : null;
   let factorHistoryBytes = 0;
+  // Dynamic ideal commands are immutable and reused across activation
+  // orders. Serialize each command once, still omitting only its owner.
+  const encoded = new WeakMap();
+  function commandKey(command) {
+    let key = encoded.get(command);
+    if (key === undefined) {
+      const { ownerId, ...rest } = command;
+      key = JSON.stringify(rest);
+      encoded.set(command, key);
+    }
+    return key;
+  }
   function calculate(draft, { includeTrace = false } = {}) {
     if (draft.slots?.length !== 5 || draft.slots.some((s) => !s.memberCardId || !s.supportCardId)) throw new Error("请选择五张成员卡和五张留影");
     if (draft.selectedSongId !== timeline.trackId || draft.selectedDifficulty !== timeline.difficulty) throw new Error("歌曲或难度与载入谱面不一致");
@@ -143,8 +160,9 @@ export function createFormalSongCalculator(rules, chart, { eventAdapters = [], s
       const commands = replaySkills ? idealSkillCommands(replaySkills, order)
         : liveSkillCommands(order, skills, timeline.skillTimes, frameRate);
       // Key the effective command order, keeping duplicate order probability.
-      const cacheKey = !trace && !scoreAdapters
-        ? JSON.stringify(commands.slice().sort(compareScoreFactors).map(({ ownerId, ...c }) => c)) : null;
+      const sorted = !trace && !scoreAdapters ? commands.slice().sort(compareScoreFactors) : null;
+      const cacheKey = !sorted ? null : idealFactors && replaySkills
+        ? sorted.map(commandKey).join(',') : JSON.stringify(sorted.map(({ ownerId, ...c }) => c));
       if (cacheKey !== null && orderCache.has(cacheKey)) return orderCache.get(cacheKey);
       const valueAt = (event, factor) => {
         const cache = scoreCaches[event.scoreIndex];
@@ -154,21 +172,35 @@ export function createFormalSongCalculator(rules, chart, { eventAdapters = [], s
       };
       const history = cacheKey === null ? null : factorHistories.get(cacheKey);
       const factors = !history && cacheKey !== null && timeline.events.length * 4 <= 4 * 1024 * 1024
-        ? new Float32Array(timeline.events.length) : null;
-      const replay = history ? null : replayTimeline({ commands, retainNotes: trace || scoreAdapters,
+        ? idealFactors ?? new Float32Array(timeline.events.length) : null;
+      if (factors && factorReplay) factorReplay(sorted, factors);
+      const effective = history ?? (factorReplay && factors);
+      const replay = effective ? null : replayTimeline({ commands, retainNotes: trace || scoreAdapters,
         scoreNote(event, state) {
           const factor = f32(state.general + state.perfect), i = event.scoreIndex;
           if (factors) factors[i] = factor;
           return { scoreUpFactor: factor, score: valueAt(event, factor) };
         } });
-      if (factors) {
+      if (factors && !factorReplay) {
         while (factorHistories.size && (factorHistories.size >= 512 || factorHistoryBytes + factors.byteLength > 4 * 1024 * 1024)) {
           const key = factorHistories.keys().next().value;
           factorHistoryBytes -= factorHistories.get(key).byteLength; factorHistories.delete(key);
         }
         factorHistories.set(cacheKey, factors); factorHistoryBytes += factors.byteLength;
       }
-      let score = history ? timeline.events.reduce((sum,event,i) => sum + valueAt(event, history[i]), 0) : replay.score, cumulativeScore = 0;
+      let score = effective ? 0 : replay.score, cumulativeScore = 0;
+      if (effective) {
+        let lastCache, lastFactor, value;
+        for (let i = 0; i < effective.length; i++) {
+          const factor = effective[i], cache = scoreCaches[i];
+          if (cache !== lastCache || factor !== lastFactor) {
+            value = valueAt(timeline.events[i], factor);
+            lastCache = cache;
+            lastFactor = factor;
+          }
+          score += value;
+        }
+      }
       const notes = trace ? replay.notes.sort((a, b) => a.scoreIndex - b.scoreIndex).map(event => {
         cumulativeScore += event.result.score;
         const { result, sequence, ...note } = event;

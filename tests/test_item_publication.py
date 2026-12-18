@@ -142,6 +142,19 @@ class ItemPublicationTests(unittest.TestCase):
             for key, expected in [('TryMusic', 10), ('LiveMusic', 10), ('LiveMusicScore', 100), ('EventEffect', 3),
                                   ('LiveEventPoint', 7), ('LiveEventReward', 9), ('LiveScoreRank', 10)]:
                 self.assertEqual([r['_id'] for r in tables[key]], [expected])
+        from tools.scoring_content import TRIAL_FIELDS
+        extra = {key: [{**dict.fromkeys(fields, 1), '_eventId': 2, '_rewardIds': [5], 'private': 'drop'}]
+                 for key, fields in TRIAL_FIELDS.items()}
+        current['tables']['TryMission'] = [{'_eventId': 1, '_id': 7}]
+        for _ in range(2):
+            tables = repair_trial(current, incoming, catalog, events, 2, songs, extra)['tables']
+            self.assertEqual([r['_eventId'] for r in tables['TryMission']], [1, 2])
+            for name, fields in TRIAL_FIELDS.items():
+                self.assertEqual(set(tables[name][-1]), set(fields))
+        repair_trial(current, incoming, catalog, events, 2, songs)
+        self.assertEqual(len(current['tables']['TryMission']), 2)
+        with self.assertRaisesRegex(ValueError, 'complete event'):
+            repair_trial(current, incoming, catalog, events, 2, songs, {'TryMission': [{'_eventId': 3}]})
         with self.assertRaisesRegex(ValueError, 'published trial'):
             repair_trial(current, incoming, catalog, [], 2, songs)
 

@@ -4,11 +4,12 @@ export async function loadPageInputs(loadContent, loadRoute) {
   return {content, route};
 }
 
-export function loadStylesheet(href, document, timeoutMs = 20000) {
+export function loadStylesheet(href, document, timeoutMs = 20000, media = 'all') {
   return new Promise((resolve, reject) => {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
     link.href = href;
+    link.media = media;
     const finish = error => {
       clearTimeout(timer);
       link.onload = link.onerror = null;

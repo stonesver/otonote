@@ -1,3 +1,4 @@
+import {mountTeamSettings} from './team-settings.mjs';
 import {enhanceTaskSwitcher} from './tool-task-switcher.mjs';
 import {createTeamSearchPlaceholder} from './team-search-placeholder.mjs';
 import {planningUiText} from './team-planning-translations.mjs';
@@ -47,8 +48,7 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
   const cards=node('div',null,'team-card-field'), cardActions=node('div',null,'team-card-actions');
   const manage=button('管理养成');manage.dataset.openTeamWorkspace='inventory';
   const edit=button('编辑手选队伍');edit.dataset.openTeamWorkspace='editor';
-  const planning=button('培养设置');
-  cardActions.append(manage,edit,planning);
+  cardActions.append(manage,edit);
   const scopeNote=node('small',null,'team-scope-note');
   cards.append(kind.closest('label'),scopeNote,q('[data-search-card-bands]'),cardActions);
   const modeField=mode.closest('label');modeField.hidden=false;
@@ -57,12 +57,15 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
   const growth=q('[data-planning-panel]').closest('.task-condition-group');
   goals.classList.add('team-primary-goals');growth.classList.add('team-primary-growth');
   grid.append(goals,growth);
-  context.append(node('h2','计算条件','ds-panel-title'),grid);
-  if(host.calculationScope){grid.append(q('[data-playlist-task]'));context.append(host.calculationScope.root);}
+  context.append(grid);
+  if(host.calculationScope){
+    const task=q('[data-playlist-task]');
+    grid.append(goals,task,q('[data-shortlist-difficulty]'),song,host.calculationScope.root,cards,growth,modeField,profile.closest('label'));
+  }
   q('.workbench-mode-choices').hidden=true;
-  const footer=node('div',null,'team-setup-actions'), advancedSummary=node('span',null,'team-advanced-summary');
+  const footer=node('div',null,'team-setup-actions');
   adjust.textContent=ui('高级设置');adjust.classList.add('team-advanced-entry');
-  footer.append(adjust,advancedSummary);context.append(footer,guidance);
+  footer.append(adjust);context.append(footer,guidance);
   run.textContent=ui('推荐队伍');
   cancel.textContent=ui('停止');
   const dock=node('footer',null,'event-action-dock team-action-dock'),dockCopy=node('div',null,'event-action-copy'),dockTitle=node('strong'),dockNote=node('small'),actions=node('div',null,'event-dock-actions');
@@ -74,6 +77,9 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
   const summary=node('section',null,'team-condition-summary'), summaryCopy=node('div'), summarySong=node('strong'), summaryConditions=node('span');
   summaryCopy.append(summarySong,summaryConditions);
   const modify=button('修改条件');summary.append(summaryCopy,modify);shell.before(summary);
+  const save=button(host.data.locale==='en'?'Save team':'保存队伍','ui-btn-primary');
+  actions.append(save);
+  listen(save,'click',()=>results.querySelector('.recommendation:not([hidden]) .team-save-result')?.click());
   const warning=node('p','修改条件将停止本次计算。','team-edit-warning');context.prepend(warning);
   q('#optimizer-results-title').textContent=ui('推荐队伍');
   const count=node('span',null,'team-result-count');q('#optimizer-results-title').after(count);
@@ -88,20 +94,12 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
     {button:saved,icon:'compare'},
   ]);
 
-  function openAdvanced(target) {
-    if(!target||!context.contains(target))adjust.click();
-    if(target) {
-      // Retain the original controls in the rail or dialog; reveal their target if needed.
-      for(let parent=target.parentElement;parent&&parent!==conditionBody;parent=parent.parentElement) {
-        if(parent.tagName==='DETAILS')parent.open=true;
-      }
-      target.scrollIntoView({block:'nearest'});
-      [...target.querySelectorAll('select,input,button')].find(n=>!n.disabled&&n.getClientRects().length)?.focus();
-    }
-  }
-  listen(planning,'click',()=>openAdvanced(q(kind.value==='trial'?'[data-planning-trial]':'[data-planning-training]')));
-  listen(host,'calculator-edit-planning',()=>openAdvanced(q('[data-planning-training]')));
-  listen(modify,'click',()=>{expanded=!expanded;refresh();if(expanded)songButton.focus();});
+  const comparisonTeam=node('details',null,'tc-compare-current ui-sheet');
+  const comparisonTitle=node('summary',host.data.locale==='en'?'Current team for substitutions':'当前编成与换卡对照');
+  current.before(comparisonTeam);
+  comparisonTeam.append(comparisonTitle);
+  const settings=host.calculationScope && mountTeamSettings({host,context,grid,goals,profile,song,cards,growth,footer,adjust,cardActions,kind,button,listen});
+  listen(modify,'click',()=>{expanded=!expanded;refresh();if(expanded){context.scrollIntoView({block:'start'});songButton.focus({preventScroll:true});}});
   listen(tasks,'click',()=>refresh());
   listen(run,'click',()=>{expanded=false;});
 
@@ -110,7 +108,8 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
     workspaceStatus.hidden=!host.teamWorkspaceContext?.error;
     setText(cancel,ui('停止'));
     const optimizer=host.optimizerState??{};
-    const resultCount=results.querySelectorAll('.recommendation').length;
+    const chartCount=results.querySelectorAll('.tc-recommendations > details').length;
+    const resultCount=chartCount||results.querySelectorAll('.recommendation').length;
     const state=teamWorkbenchState({...optimizer,hasResults:resultCount>0},feedback.dataset.state,comparing);
     pending.update({running:optimizer.running,hasResults:resultCount>0,active:!comparing,title:host.data.locale==='en'?'Finding your team':'正在寻找推荐队伍'});
     if(state==='setup'||state==='running'&&previousState!=='running')expanded=false;
@@ -118,17 +117,25 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
     context.hidden=rail.hidden=comparing||state!=='setup'&&!expanded;
     summary.hidden=comparing||state==='setup';
     dock.hidden=comparing;
+    const finished=state==='results'&&!expanded&&!chartCount;
+    save.hidden=!finished;
+    run.hidden=finished;
+    const parent=finished?actions:summary;
+    if(modify.parentElement!==parent)parent.insertBefore(modify,finished?save:null);
+    dockCopy.hidden=finished;
+    dock.classList.toggle('tc-finished',finished);
     main.hidden=false;shell.hidden=false;
+    comparisonTeam.hidden=!comparing;
+    if(comparing && current.parentElement!==comparisonTeam)comparisonTeam.append(current);
+    if(!comparing && current.parentElement===comparisonTeam)comparisonTeam.after(current);
     current.hidden=!comparing&&state!=='setup';
     resultStep.hidden=comparing;
-    calculation.hidden=comparing||state==='setup';
+    calculation.hidden=finished||comparing||state==='setup';
     cancel.hidden=state!=='running';
     warning.hidden=state!=='running'||!expanded;
     guidance.hidden=Boolean(optimizer.ready);
     const isManual=kind.value==='selected'||kind.value==='training'&&q('[data-planning-training-scope]').value==='selected';
     edit.hidden=!isManual;
-    planning.hidden=!['training','trial'].includes(kind.value);
-    setText(planning,ui(kind.value==='trial'?'选择试用卡':'培养设置'));
     const inventory=host.teamWorkspaceContext?.inventory??host.cardInventory;
     const inventoryCount=host.data.locale==='en'
       ? `${inventory?.memberCardIds?.length??0} members · ${inventory?.supportCardIds?.length??0} memories`
@@ -137,34 +144,36 @@ export function setupTeamWorkbenchView(host, {main, shell, aside, conditionBody,
     setText(scopeNote,scope[kind.value]??'');
     const explicit=q('[data-performance-explicit]').value.trim();
     const custom=explicit||['[data-performance-spread]','[data-performance-miss]','[data-performance-start]','[data-performance-end]'].some(s=>q(s).value!=='')||Number(q('[data-performance-bias]').value)!==0;
-    const playlistTask=q('[data-playlist-task] select')?.value==='playlist';song.hidden=playlistTask;const playlistNote=q('.team-playlist-note');if(playlistNote)playlistNote.hidden=!playlistTask;
-    setText(summarySong,playlistTask?'歌单逐曲推荐 · 每曲独立队伍':songLabel.textContent);
-    setText(summaryConditions,[selectedOptionText(kind),selectedOptionText(mode),ui(explicit?'导入演出记录':custom?'自定义发挥':selectedOptionText(profile)),cardBandFilterSummary(q('[data-search-band]'),q('[data-search-support-band]'),host.data.locale),playlistTask?host.calculationScope?.summary:null].filter(Boolean).join(' · '));
-    setText(dockTitle,songLabel.textContent);
-    setText(dockNote,summaryConditions.textContent);
+    const songTask=q('[data-playlist-task] select')?.value;
+    const batch=songTask==='playlist'||songTask==='shortlist';
+    song.hidden=batch;const playlistNote=q('.team-playlist-note');if(playlistNote)playlistNote.hidden=!batch;
+    setText(summarySong,batch?(songTask==='playlist'?'歌单逐曲推荐 · 每曲独立队伍':'按卡池选歌 · 快速初筛'):songLabel.textContent);
+    setText(summaryConditions,[selectedOptionText(kind),selectedOptionText(mode),ui(explicit?'导入演出记录':custom?'自定义发挥':selectedOptionText(profile)),cardBandFilterSummary(q('[data-search-band]'),q('[data-search-support-band]'),host.data.locale),batch?host.calculationScope?.summary:null].filter(Boolean).join(' · '));
+    setText(dockTitle,state==='setup' && batch?selectedOptionText(mode):summarySong.textContent);
+    const chartCountText=(host.calculationScope?.snapshot?.chartCount??0)+(host.data.locale==='en'?' charts':' 张谱面');
+    setText(dockNote,state==='setup' && batch?[ui('自动配队'),chartCountText].join(' · '):summaryConditions.textContent);
     setText(run,state==='setup'||state==='running'?ui('推荐队伍'):host.data.locale==='en'?'Recommend again':'重新推荐');
     const customConstraints=q('[data-search-constraints]').value.trim();
     const limited=customConstraints&&customConstraints!=='{}'||['[data-search-band]','[data-search-support-band]','[data-search-attribute]','[data-search-support-attribute]'].some(s=>[...q(s).selectedOptions].some(o=>o.value))||q('[data-planning-window-limit]').value!=='5';
-    setText(advancedSummary,[ui(({expected_song_score:'平均分',minimum_song_score:'较低分表现',maximum_song_score:'较高分表现',formation_power:'综合力'})[q('[data-pairing-objective]').value]),ui(limited?'已设编成限制':'不限卡片'),...(custom?[ui('自定义发挥')]:[])].join(' · '));
+    settings?.({state,expanded,limited,songTask,isManual});
     setText(modify,ui(expanded?'收起条件':'修改条件'));
     modify.setAttribute('aria-expanded',String(expanded));
     if(!context.id)context.id='team-default-conditions';modify.setAttribute('aria-controls',context.id);
-    setText(count,resultCount?(host.data.locale==='en'?`${resultCount} teams`:`${resultCount} 套`):'');
+    setText(count,chartCount?(host.data.locale==='en'?`${chartCount} charts`:`${chartCount} 张谱面`):resultCount?(host.data.locale==='en'?`${resultCount} teams`:`${resultCount} 套`):'');
     boundary.hidden=!resultCount;
     q('[data-search-state]').hidden=state==='results'&&q('[data-search-state]').textContent===ui('本次比较完成');
     // Keep actionable failures and incomplete-result warnings visible; move verbose telemetry to the existing details.
     progress.hidden=state==='running'||state==='setup'||state==='error'||state==='results'&&q('[data-search-state]').textContent===ui('本次比较完成');
-    if(state==='results'&&!progress.hidden)calculation.hidden=false;
+    if(!finished&&state==='results'&&!progress.hidden)calculation.hidden=false;
     q('[data-results-empty]').hidden=state!=='setup';
     q('#optimizer-results').hidden=!resultCount;
-    q('#optimizer-results-title').closest('header').hidden=!resultCount;
+    q('#optimizer-results-title').closest('header').hidden=!resultCount||finished;
     notes.hidden=state==='running'||state==='error'||!optimizer.finished;
-    const help=q('.team-help');if(help)help.hidden=comparing;
   }
   const observer=new MutationObserver(refresh);
   observer.observe(results,{childList:true});
   observer.observe(feedback,{childList:true,subtree:true,characterData:true});
   const dockSize=new ResizeObserver(([entry])=>host.style.setProperty('--event-dock-height',`${Math.ceil(entry.target.getBoundingClientRect().height)}px`));dockSize.observe(dock);
   refresh();
-  return {refresh,destroy(){events.abort();observer.disconnect();dockSize.disconnect();myTeams.remove();}};
+  return {refresh,destroy(){events.abort();observer.disconnect();dockSize.disconnect();}};
 }

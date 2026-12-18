@@ -1,13 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { compileTestEffect } from './fixtures/gekisou-skill-fixture.mjs';
+import { eventYieldOracleFixture } from './helpers/event-yield-oracle-fixture.mjs';
 import { preparePresetDraft, presetWindowCardCount, selectPresetPortfolio, comparePresetReplacement, evaluatePresetPool } from '../src/lib/preset-portfolio.mjs';
 import { generatePresetCandidates } from '../src/lib/preset-candidates.mjs';
 import { createInventoryManager } from '../src/lib/inventory-manager.mjs';
 import { createTeamDraft } from '../src/lib/team-draft.mjs';
 import { replayGekisouFrames } from '../src/lib/scoring-rules/gekisou-frame-replay.mjs';
-const rules = JSON.parse(readFileSync(new URL('../src/data/formal-scoring-rules.json', import.meta.url)));
-const chart = JSON.parse(readFileSync(new URL('../public/data/music-charts/music-chart-10003803.json', import.meta.url)));
+const rulePath = new URL('../src/data/formal-scoring-rules.json', import.meta.url);
+const chartPath = new URL('../public/data/music-charts/music-chart-10003803.json', import.meta.url);
+const { rules, chart } = existsSync(rulePath) || existsSync(chartPath)
+  ? { rules: JSON.parse(readFileSync(rulePath)), chart: JSON.parse(readFileSync(chartPath)) }
+  : eventYieldOracleFixture();
 chart.sourceReleaseId = rules.sourceReleaseId;
 const draft = () => createTeamDraft({ selectedSongId: chart.trackId, selectedDifficulty: chart.difficulty,
   slots: [1,2,3,4,5].map(i => ({ memberCardId: `member-card-${i}`, supportCardId: `support-card-${i}` })) });
@@ -45,16 +50,19 @@ test('maximizing trainable growth never grants awakening or breakthrough', () =>
 });
 test('4004 uses the two millisecond base on each side and continuous level 5 stays active', () => {
   const ranges=[{index:1,missionType:3,startMs:0,endMs:10000}];
-  const effect={key:'window',active:true,missionType:3,probability:100,trigger:[{_conditionType:7020}],
-    definition:{_skillEffectType:4004,_skillTriggerType:2,_effectValue:20000,_activationTimeSecond:0}};
+  const windowEffect = value => compileTestEffect(rules, {
+    type: 4004, trigger: [[{ type: 7020 }]],
+    definition: { _skillTriggerType: 2, _effectValue: value, _activationTimeSecond: 0 },
+  });
+  const effect = windowEffect(20000);
   for(const offset of [-7,-6,6,7]) {
     const timeline={events:[100,9000].map(timeMs=>({timeMs,type:1,critical:false,weight:100,comboFactor:1}))};
     const replay=replayGekisouFrames(rules,timeline,ranges,[effect],{ranks:[1],timingOffsetMs:offset,frameRate:60},1);
     assert.deepEqual(replay.events.map(e=>e.judgement),Array(2).fill(Math.abs(offset)<=6?6:5));
   }
-  effect.definition._effectValue=30000;
+  const levelFive = windowEffect(30000);
   for(const offset of [8,9]) {
-    const replay=replayGekisouFrames(rules,{events:[{timeMs:100,type:1}]},ranges,[effect],{ranks:[1],timingOffsetMs:offset,frameRate:60},1);
+    const replay=replayGekisouFrames(rules,{events:[{timeMs:100,type:1}]},ranges,[levelFive],{ranks:[1],timingOffsetMs:offset,frameRate:60},1);
     assert.equal(replay.events[0].judgement,offset===8?6:5);
   }
 });

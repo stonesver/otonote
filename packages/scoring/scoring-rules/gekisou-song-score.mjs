@@ -1,4 +1,5 @@
-import { createFrameClock } from './formal-frame-clock.mjs';
+import { prepareGekisouOrders } from './gekisou-order-replay.mjs';
+import { createFrameClock, skillEndFrame } from './formal-frame-clock.mjs';
 import { liveSkillCommands, replayScoreTimeline, compareScoreFactors } from './formal-score-replay.mjs';
 import { summarizeScoreDistribution, SCORE_DISTRIBUTION_VERSION } from './score-distribution.mjs';
 import { SCORE_MODEL_VERSION } from './model-version.mjs';
@@ -9,18 +10,46 @@ import { requiresOrdinarySkillReplay, createFormalSkillResolver } from './formal
 import { calculateFormalNoteCore } from './formal-note-core.mjs';
 import { gekisouTimingCombo, gekisouScoreSection } from './gekisou-timing.mjs';
 import { normalizeGekisouOpponents, rankGekisouSection } from './gekisou-ranking.mjs';
-import { gekisouRankingBonus, gekisouComboFactor } from './gekisou-rules.mjs';
+import { gekisouRankingBonus, createGekisouComboFactor } from './gekisou-rules.mjs';
 import { replayGekisouFrames, prepareGekisouReplay, prepareGekisouEventFrames, prepareGekisouPerfectInput } from './gekisou-frame-replay.mjs';
 import { gekisouSettlementActions } from './gekisou-score-settlement.mjs';
 import { createEventPipeline } from './event-rules.mjs';
 import { validateAgainstTimeline } from './formal-performance-replay.mjs';
-import { createComboReplay } from './formal-performance-state.mjs';
+import { createComboReplay, createOrdinarySkillLifecycle } from './formal-performance-state.mjs';
 import { createPerformanceScenario, createTimingJudgementResolver } from './performance-scenarios.mjs';
 import { stableSnapshotHash } from '../scoring-engine.mjs';
 import { compileGekisouEffects } from './gekisou-skill-runtime.mjs';
 export { compileGekisouEffects } from './gekisou-skill-runtime.mjs';
 
+// Once effective judgements and LIFE at each activation are fixed, ordinary
+// score commands depend only on the slot and its activation position. Run
+// the existing lifecycle for five rotations to cover every such pair.
+function scoreCommandsByPosition(skills, times, replay, life, frameNotes) {
+  const { clock, events } = replay;
+  const scores = skills.map(({ liveEffects }) => ({ liveEffects, supportEffects: [] }));
+  const frames = new Set(times.map(t => clock.indexAt(t)));
+  for (const skill of scores) for (const effect of skill.liveEffects) {
+    if (effect.durationRawMs > 0) for (const t of times) frames.add(skillEndFrame(clock, t, effect.durationRawMs).frame);
+    if (effect.cumulative || effect.release) for (const f of frameNotes.keys()) frames.add(f);
+  }
+  const sequence = [...frames].sort((a, b) => a - b).map(frame => [frame, frameNotes.get(frame)?.map(i => events[i]) ?? []]);
+  const table = times.map(() => scores.map(() => []));
+  for (let shift = 0; shift < scores.length; shift++) {
+    const order = scores.map((_, i) => (i + shift) % scores.length);
+    const ordinary = createOrdinarySkillLifecycle({ skills: scores, skillTimes: times, skillOrder: order,
+      clock, life: { at: t => life.get(t) }, skillEndFrame });
+    for (const [frame, notes] of sequence) ordinary.advance(frame, notes);
+    for (const command of ordinary.commands) {
+      const slot = Math.floor(command.ownerId / 100);
+      table[order.indexOf(slot)][slot].push(command);
+    }
+  }
+  return order => order.flatMap((slot, i) => table[i][slot]);
+}
+
 const f32 = Math.fround;
+const scoreFields = { 3: 'good', 4: 'great', 5: 'perfect', 6: 'just' };
+const noteRate = (factor, judgement) => f32(factor.general + (factor[scoreFields[judgement]] ?? 0));
 const defaultSeed = 20260927;
 
 export function gekisouOrderSeed(index, seed = defaultSeed) {
@@ -42,7 +71,7 @@ export function normalizeGekisouScenario(input = {}) {
   confirmationDelayFrames.forEach(value => requireInteger(value, 'confirmation delay frames', 0, 3600));
   const opponents = normalizeGekisouOpponents(input.opponents);
   return { ranks: [...ranks], timingOffsetMs, batches, seed, frameRate, opponents, confirmationDelayFrames: [...confirmationDelayFrames], ...(clock.frames ? { frames: clock.frames } : {}),
-    replayVersion: 5, settlementModel: confirmationDelayFrames.some(Boolean) ? 'multiplayer_explicit_confirmation_delay' : 'multiplayer_first_eligible_frame',
+    replayVersion: 7, settlementModel: confirmationDelayFrames.some(Boolean) ? 'multiplayer_explicit_confirmation_delay' : 'multiplayer_first_eligible_frame',
     judgement: 'all_perfect_or_just', life: 'full', assist: false,
     timingModel: clock.frames ? 'explicit_clock_native_phase_order' : 'ideal_clock_native_phase_order', rankingModel: opponents.length ? 'opponent_section_results' : 'fixed_section_ranks' };
 }
@@ -78,6 +107,9 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
   }
   const music = rules.tables.LiveMusic.find(r => `music-${r._id}` === timeline.trackId);
   const missions = [1, 2, 3].map(i => music[`_gekisouMission${i}`]);
+  const comboOnly = missions.every(m => m === 1);
+  const canSkipIdleFrames = !scenario.frames && (comboOnly || missions.every(m => m === 2));
+  const taskComboFactor = missions.includes(1) && createGekisouComboFactor(rules);
   const rawRanges = timeline.gekisouRanges;
   if (!rawRanges || rawRanges.length !== 3 || missions.some(m => ![1, 2, 3].includes(m))) throw new Error('谱面缺少三个有效激奏段');
   const ranges = rawRanges.map((r, i) => ({ index: i + 1, missionType: missions[i], ...r }));
@@ -87,7 +119,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
   // Keep their actual arrival frames; a delayed PERFECT still changes combo
   // queries and section settlement compared with ideal zero-offset input.
   const resolveJudgement = performanceInput && createTimingJudgementResolver(rules);
-  const perfectTimeline = performanceInput && !scenario.frames && missions.every(m => m === 2) &&
+  const perfectTimeline = performanceInput && canSkipIdleFrames &&
     rules.tables.LiveJudgementParameter.find(row => row._noteSimulateJudgement === 5)?._damage === 0 &&
     performanceInput.judgements.every(note => resolveJudgement(note) === 5)
     ? { ...timeline, events: performanceInput.judgements } : null;
@@ -125,7 +157,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
     const randomSampling = missions.includes(2) || effects.some(e => e.active && e.random);
     // Ordinary skill order changes score commands, not the Gekisou frame
     // machine. Reuse deterministic history across all 120 order sweeps.
-    const deterministicReplay = randomSampling || performanceInput ? null : replayGekisouFrames(rules, timeline, ranges, effects, scenario, scenario.seed, { prepared: preparedReplay });
+    const deterministicReplay = randomSampling || ordinarySkills ? null : replayGekisouFrames(rules, timeline, ranges, effects, scenario, scenario.seed, { prepared: preparedReplay });
     const pipeline = createEventPipeline(rules, draft.modifiers?.event, eventAdapters);
     const common = { totalPower: formation.total.total, scoreAdjustmentFactor: setting('note_score_adjustment_factor'),
       musicScoreLevelFactor: timeline.difficultyFactor, convertedNoteCount: timeline.convertedNoteCount,
@@ -138,24 +170,50 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
     const maximumLife = setting('life_base');
     const upperLife = ordinarySkills?.some(skill => skill.supportEffects.some(e => e.type === 3001)) ? maximumLife * 2 : maximumLife;
     const fixedLifeThreshold = threshold => threshold <= maximumLife || threshold > upperLife;
-    const fixedPerfect = rankingOnly && perfectTimeline && pipeline.context.id == null && effects.every(e => !e.active || e.eventDriven) &&
+    const stableLife = rankingOnly && performanceInput && pipeline.context.id == null &&
       effects.every(e => !e.active || Object.values(e.conditions).every(sets => sets.every(set => set.conditions.every(c =>
         c._conditionType !== 2001 || fixedLifeThreshold(c._conditionValues[0]))))) &&
+      ordinarySkills.every(skill => skill.supportEffects.every(e => e.type !== 3001 ||
+        e.value >= 0 && e.value <= 0x7fffffff - upperLife) &&
+        skill.liveEffects.every(e => e.condition.kind !== 'life_at_least' || fixedLifeThreshold(e.condition.threshold)));
+    const fixedPerfect = stableLife && perfectTimeline &&
+      effects.every(e => !e.active || e.eventDriven && (!e.operator.convert || !e.targets.includes(5) || e.definition._effectValue === 5)) &&
       ordinarySkills.every(skill => skill.supportEffects.every(e => e.type === 15000 || e.type === 3003 ||
         e.type === 12006 && (!e.targets.includes(5) || e.value === 5) ||
-        e.type === 3001 && e.value >= 0 && e.value <= 0x7fffffff - upperLife) &&
-        skill.liveEffects.every(e => !e.cumulative && !e.release?.includes(5) && e.durationRawMs > 0 &&
-          (e.condition.kind !== 'life_at_least' || fixedLifeThreshold(e.condition.threshold))));
+        e.type === 3001) &&
+        skill.liveEffects.every(e => !e.cumulative && !e.release?.includes(5) && e.durationRawMs > 0));
     if (fixedPerfect) fixedInput ??= prepareGekisouPerfectInput(ranges, scenario, performanceInput);
+    if (rankingOnly && canSkipIdleFrames) eventFrames ??= prepareGekisouEventFrames(rules, timeline, ranges, scenario, performanceInput);
+    // Healing and timed conversions can alter the history. Keep the exact
+    // activation positions of those slots in the key. With three such slots
+    // there are already 60 histories for 120 orders, so replay directly.
+    const grouped = rankingOnly && comboOnly && performanceInput && !fixedPerfect && !randomSampling &&
+      !scenario.frames && !eventAdapters.length && pipeline.context.id == null &&
+      effects.every(e => !e.active || e.eventDriven);
+    const variable = grouped ? ordinarySkills.map(skill => skill.supportEffects.some(e =>
+      (e.type === 3001 || e.type === 12006 && !e.startup) && e.condition.active !== false)) : [];
+    const histories = grouped && variable.filter(Boolean).length <= 2 ? new Map() : null;
+    const shareOrders = !comboOnly && stableLife && !scenario.frames && !randomSampling && !samplePlan && orders.length > 1;
+    let shared, perfectReplay;
     function run(order, seed, trace = false) {
-      if (rankingOnly && !scenario.frames && missions.every(m => m === 2)) eventFrames ??= prepareGekisouEventFrames(rules, timeline, ranges, scenario, performanceInput);
-      const replay = !trace && !ordinarySkills && deterministicReplay || replayGekisouFrames(rules,
+      const key = histories && order.map(slot => variable[slot] ? slot : '-').join('');
+      const cached = histories?.get(key);
+      const skillLife = histories && !cached ? new Map(timeline.skillTimes.map(t =>
+        [preparedReplay.clock.at(preparedReplay.clock.indexAt(t)).timeMs, null])) : null;
+      const replay = cached?.replay ?? ((!trace && (shared?.replay || deterministicReplay || perfectReplay)) || replayGekisouFrames(rules,
         fixedPerfect ? perfectTimeline : timeline, ranges, effects, scenario, seed, { trace,
           performanceInput: fixedPerfect ? null : performanceInput, ordinarySkills: fixedPerfect ? null : ordinarySkills,
-          skillOrder: order, prepared: preparedReplay, eventDriven: rankingOnly, eventFrames, fixedInput: fixedPerfect ? fixedInput : null });
+          skillOrder: order, prepared: preparedReplay, eventDriven: rankingOnly, eventFrames, fixedInput: fixedPerfect ? fixedInput : null, skillLife }));
+      if (skillLife?.size) histories.set(key, { replay, skillLife });
+      if (comboOnly && fixedPerfect && !randomSampling && !trace) perfectReplay = replay;
+      if (shareOrders && shared === undefined) {
+        shared = prepareGekisouOrders(replay, ordinarySkills, timeline, preparedReplay, rules.tables.LiveComboScoreBonus);
+      }
       const states = replay.states.map(s => ({ ...s, noteScore: 0, finalNoteScore: 0 }));
       const comboViews = states.map(() => ({ history: [], length: 0 }));
-      const ordinaryCommands = replay.ordinaryCommands ?? liveSkillCommands(order, perfect, timeline.skillTimes, scenario.frameRate, just, replay.clock);
+      if (cached) cached.commands ??= scoreCommandsByPosition(ordinarySkills, timeline.skillTimes, replay,
+        cached.skillLife, preparedReplay.frameNotes);
+      const ordinaryCommands = cached ? cached.commands(order) : shared?.commandsFor(order) ?? replay.ordinaryCommands ?? liveSkillCommands(order, perfect, timeline.skillTimes, scenario.frameRate, just, replay.clock);
       const commandKey = performanceInput ? null : JSON.stringify(ordinaryCommands.slice().sort(compareScoreFactors).map(({ ownerId, ...c }) => c));
       const cacheKey = !performanceInput && !randomSampling && !trace && !eventAdapters.length && pipeline.context.id == null
         ? (ownerSensitive ? JSON.stringify(ordinaryCommands) : commandKey) : null;
@@ -171,29 +229,35 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
         s.rankingPercent = bonus.percent;
         return bonus.additionalScore;
       }, { confirmationDelayFrames: scenario.confirmationDelayFrames }));
-      const ordinaryCombo = performanceInput ? createComboReplay(rules.tables.LiveComboScoreBonus) : null;
+      const ordinaryCombo = performanceInput && !shared?.scoreNotes.fixedCombo ? createComboReplay(rules.tables.LiveComboScoreBonus) : null;
+      function scoreSingleNote(event, factor) {
+        const s = states[event.sectionIndex - 1], judgement = event.judgement;
+        const view = comboViews[event.sectionIndex - 1];
+        const combo = s?.missionType === 1 ? gekisouTimingCombo(view.history, event.timeMs, view.length) : 0;
+        const ordinaryComboFactor = ordinaryCombo?.at(event.timeMs).comboFactor ?? event.comboFactor;
+        const comboFactor = s?.missionType === 1 ? f32(ordinaryComboFactor * taskComboFactor(combo)) : ordinaryComboFactor;
+        const scoreUpFactor = noteRate(factor, judgement);
+        const luckPercent = 100 + factor.luck;
+        const params = { totalPower: common.totalPower, scoreAdjustmentFactor: common.scoreAdjustmentFactor,
+          musicScoreLevelFactor: common.musicScoreLevelFactor, convertedNoteCount: common.convertedNoteCount,
+          eventBonusFactor: common.eventBonusFactor, lifeOnusFactor: common.lifeOnusFactor,
+          assistModeNoteScoreFactor: common.assistModeNoteScoreFactor, currentLife: event.lifeAtInput ?? common.currentLife,
+          noteFactorPercent: event.weight, judgementFactorPercent: judgementPercent.get(judgement),
+          comboBonusFactor: comboFactor, scoreUpFactor, luckScoreFactorPercent: Math.min(200, luckPercent) };
+        const score = calculateFormalNoteCore(pipeline.apply('note_score', params, { draft, note: event, sectionIndex: s?.index })).score;
+        return { score, scoreUpFactor, comboFactor, luckPercent, combo };
+      }
       const scoreReplay = replayScoreTimeline({ events: replay.events, commands, frameActions, frameRate: scenario.frameRate, clock: replay.clock, retainNotes: trace,
-        preparedNotes: fixedPerfect ? fixedInput.scoreNotes : null,
-        beforeInputs: notes => { for (const note of notes) ordinaryCombo?.add(note.timeMs, note.judgement); },
+        preparedNotes: fixedPerfect ? fixedInput.scoreNotes : shared?.scoreNotes,
+        beforeInputs: notes => { if (ordinaryCombo) for (const note of notes) ordinaryCombo.add(note.timeMs, note.judgement); },
         scoreNote(event, factor) {
-          const s = states[event.sectionIndex - 1], judgement = event.judgement;
-          const view = comboViews[event.sectionIndex - 1];
-          const combo = s?.missionType === 1 ? gekisouTimingCombo(view.history, event.timeMs, view.length) : 0;
-          const ordinaryComboFactor = ordinaryCombo?.at(event.timeMs).comboFactor ?? event.comboFactor;
-          const comboFactor = s?.missionType === 1 ? f32(ordinaryComboFactor * gekisouComboFactor(rules, combo)) : ordinaryComboFactor;
-          const scoreUpFactor = f32(factor.general + (factor[{3:'good',4:'great',5:'perfect',6:'just'}[judgement]] ?? 0));
-          const luckPercent = 100 + factor.luck;
-          const params = { totalPower: common.totalPower, scoreAdjustmentFactor: common.scoreAdjustmentFactor,
-            musicScoreLevelFactor: common.musicScoreLevelFactor, convertedNoteCount: common.convertedNoteCount,
-            eventBonusFactor: common.eventBonusFactor, lifeOnusFactor: common.lifeOnusFactor,
-            assistModeNoteScoreFactor: common.assistModeNoteScoreFactor, currentLife: event.lifeAtInput ?? common.currentLife,
-            noteFactorPercent: event.weight, judgementFactorPercent: judgementPercent.get(judgement),
-            comboBonusFactor: comboFactor, scoreUpFactor, luckScoreFactorPercent: Math.min(200, luckPercent) };
-          const score = calculateFormalNoteCore(pipeline.apply('note_score', params, { draft, note: event, sectionIndex: s?.index })).score;
-          return { score, scoreUpFactor, comboFactor, luckPercent, combo };
+          if (!event.groupNotes) return scoreSingleNote(event, factor);
+          const rate = noteRate(factor, event.judgement);
+          if (!event.scores.has(rate)) event.scores.set(rate, { score: event.groupNotes.reduce((sum, n) => sum + scoreSingleNote(n, factor).score, 0) });
+          return event.scores.get(rate);
         } });
       let referenceSections = !performanceInput && referenceCache.get(commandKey);
-      if (!rankingOnly && !referenceSections) {
+      if (!rankingOnly && singleReplay?.includeReference !== false && !referenceSections) {
         const referenceStates = states.map(s => ({ ...s }));
         const referenceCombo = performanceInput ? createComboReplay(rules.tables.LiveComboScoreBonus) : null;
         replayScoreTimeline({ events: replay.events, commands: ordinaryCommands, frameRate: scenario.frameRate, clock: replay.clock,
@@ -249,6 +313,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
       const seed = requireInteger(singleReplay.seed, 'replay seed', 0, 0xffffffff);
       const result = run(order, seed, includeTrace);
       return { score: result.score, noteScore: result.noteScore, rankingBonus: result.rankingBonus,
+        performance: result.performance, sections: result.sections,
         power: formation.total.total, scenario,
         ...(includeTrace ? { slots: formation.slots,
           skillPlayback: playback([{ kind: 'explicit', order, seed, ...result }]) } : {}) };
@@ -327,9 +392,9 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
       scoreUpFactor: f32(ordinaryFactor + 10 * supportBound + 1), luckScoreFactorPercent: 200,
       convertedNoteCount: timeline.convertedNoteCount, eventBonusFactor: 1, lifeOnusFactor: 1, assistModeNoteScoreFactor: 1, currentLife: 1000 }).score, 0) * (1 + maxRank / 100));
   }
-  function replaySample(draft, { seed, mutedCardId, includeTrace = false }) {
+  function replaySample(draft, { seed, mutedCardId, includeTrace = false, includeReference = true }) {
     if (!performanceInput) throw Error('单次回放需要指定玩家操作');
-    return calculate(draft, { singleReplay: { seed, mutedCardId }, includeTrace });
+    return calculate(draft, { singleReplay: { seed, mutedCardId, includeReference }, includeTrace });
   }
   return { calculate, replaySample, calculateRankingSamples: (draft, { samplePlan } = {}) => calculate(draft, { rankingOnly: true, samplePlan }), timeline: { ...timeline, warnings }, scenario, upperBound };
 }

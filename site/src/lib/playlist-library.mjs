@@ -58,7 +58,7 @@ export function createPlaylistLibrary({data,store,recommended,getFilters,getSele
  const apply=p=>{onUse({kind:recommended.includes(p)?'recommended':'playlist',id:p.id});if(!standalone){panel.close();return;}
   showDetail(p);const navigation=el('nav',null,'playlist-tool-links');navigation.setAttribute('aria-label','用歌单计算');
   const prefix=location.pathname.match(/^\/(global|jp)\/[^/]+/)?.[0]??'';
-  for(const [path,label] of [['deck-builder','配队推荐'],['song-calculator','估分与选曲'],['event-efficiency','活动收益']]){const a=el('a',label);a.href=`${prefix}/tools/${path}/${location.search}`;if(path==='song-calculator'){const url=new URL(a.href);url.searchParams.set('view','songs');a.href=url.href;}a.addEventListener('click',()=>onNavigate(a));navigation.append(a);}
+  for(const [path,label] of [['deck-builder','配队推荐'],['team','估分与选曲'],['event-efficiency','活动收益']]){const a=el('a',label);a.href=`${prefix}/tools/${path}/${location.search}`;if(path==='deck-builder'){const url=new URL(a.href);url.searchParams.set('songTask','playlist');a.href=url.href;}a.addEventListener('click',()=>onNavigate(a));navigation.append(a);}
   panel.body.querySelector('.playlist-detail-actions').after(navigation);report('选择工具后将带入这份歌单，不会自动开始计算。');navigation.querySelector('a').focus();};
  const useLabel=standalone?'选择计算工具':'用于当前计算';
  let menuTrigger=null;

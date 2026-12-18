@@ -35,14 +35,14 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
         self.assertEqual(self.inventory['coverage']['completeDefinitions'], 214)
         self.assertEqual(sum(len(s['effects']) for s in self.skills.values()), 1800)
 
-    def test_known_combo_difference_blocks_calculation_not_summary(self):
-        blocked = [s for s in self.skills.values() if s['consumers']['score']['status'] == 'blocked']
-        self.assertEqual({s['key'] for s in blocked}, {f'GekisouSkill:{n}' for n in [12, 13, 18, 19]})
-        self.assertEqual(sum(len(s['effects']) for s in blocked), 30)
-        for s in blocked:
+    def test_combo_runtime_covers_the_audited_lifetimes_and_root_timestamps(self):
+        skills = [self.skills[f'GekisouSkill:{n}'] for n in [12, 13, 18, 19]]
+        self.assertEqual(sum(len(s['effects']) for s in skills), 30)
+        for s in skills:
+            self.assertEqual(s['consumers']['score']['status'], 'conditional')
             self.assertEqual(s['expressionStatus'], 'complete')
             self.assertEqual(s['consumers']['summary']['status'], 'derivable')
-            self.assertEqual(s['consumers']['team']['status'], 'blocked')
+            self.assertEqual(s['consumers']['team']['status'], 'conditional')
             self.assertFalse(s['consumers']['summary']['integrated'])
         single = self.skills['GekisouSkill:13']['effects'][-1]
         self.assertEqual(single['timing']['installTime'], 'last_combo_judgement')
@@ -53,6 +53,20 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
         positive = {p['positive'] for e in self.skills['GekisouSkill:18']['effects']
                     for p in e['conditions']['trigger']['anyOf'][0]['allOf'] if p['code'] == 2001}
         self.assertEqual(positive, {True, False})
+
+    def test_one_shot_guard_is_specific_to_the_bad_ceiling(self):
+        tables = copy.deepcopy(self.tables)
+        tables['SkillConditionSet'].append({'_id': 91000, '_group': 91000, '_conditionIds': [15]})
+        row = dict(tables['SupportSkillEffect'][0], _skillEffectType=3003, _skillTriggerConditionGroup=91000,
+                   _skillTriggerType=1, _skillConditionGroup=186, _effectExecuteLimitCount=1,
+                   _effectValue=0, _activationTimeSecond=5, _effectLimitCount=0, _skillTargetIDs=[])
+        inventory = Inventory(tables, 'test')
+        guard = inventory.effect('SupportSkill', row)
+        self.assertEqual(guard['operation']['name'], 'life.guard')
+        self.assertEqual(guard['timing']['installTime'], 'last_matching_judgement')
+        self.assertEqual(guard['runtimeAdaptations'], [])
+        row['_effectExecuteLimitCount'] = 2
+        self.assertIn('ordinary_trigger_adapter', inventory.effect('SupportSkill', row)['runtimeAdaptations'])
 
     def test_conversion_count_target_and_budget_are_independent(self):
         s = self.skills['GekisouSupportSkill:76']

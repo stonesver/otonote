@@ -1,13 +1,27 @@
+import {deferredTeamCards,needsTeamCards} from '../lib/fixed-team-inputs.mjs';
+
 export const toolTags = ['personal-growth-workbench', 'team-draft-workbench',
   'scoring-research-workbench', 'live2d-workbench', 'song-ranking',
-  'event-efficiency-tool', 'ap-grade-tool', 'gacha-history-tool'];
+  'event-efficiency-tool', 'team-center', 'arena-team-workbench', 'gacha-history-tool'];
 // Component display:grid/flex rules must not override the initial hidden state.
 export const toolPendingStyle = '[data-tool-pending] { display: none !important; }';
 
 // Bootstrap and interaction modules are separate bundles; share parsed data
 // through the owning DOM node without another stringify/parse of the rules.
 const toolJson = Symbol.for('ournotes.tool.json.v1');
-const directJson = '[data-team-draft-data],[data-scoring-research-data],[data-event-inputs],[data-ap-inputs],[data-personal-growth-data]';
+const directJson = '[data-team-draft-data],[data-scoring-research-data],[data-event-inputs],[data-ap-inputs],[data-arena-data],[data-personal-growth-data]';
+// Browser-rendered templates and their workbenches share a document. Keep
+// inputs out of HTML and bind them before custom elements can connect.
+export function teamToolJson(locals, value) {
+  if (!locals.teamInputs) return JSON.stringify(value).replaceAll('<', '\\u003c');
+  locals.teamInputs.value = value;
+  return '';
+}
+
+export function bindTeamInputs(container, inputs) {
+  if (inputs.value) container.querySelector(directJson)[toolJson] = {...inputs.value};
+}
+
 export function readToolJson(node) {
   return node[toolJson] ?? JSON.parse(node.textContent || '{}');
 }
@@ -64,11 +78,14 @@ export async function prepareTool({document, readJson, importModule, locale, onR
   document.documentElement?.setAttribute?.('data-tool-hydrating', '');
   try {
     const payloads = await Promise.all([...region.querySelectorAll('script[data-deferred-json]')].map(async node => {
-      const [value, rules] = await Promise.all([
+      const readCards = () => readJson(node.dataset.deferredCards, node.dataset.cardsSha256);
+      const [value, rules, cards] = await Promise.all([
         readJson(node.dataset.deferredJson, node.dataset.sha256),
-        node.dataset.deferredRules ? readJson(node.dataset.deferredRules, node.dataset.rulesSha256) : undefined
+        node.dataset.deferredRules ? readJson(node.dataset.deferredRules, node.dataset.rulesSha256) : undefined,
+        node.dataset.deferredCards && needsTeamCards(new URL(document.URL)) ? readCards() : undefined
       ]);
       if (node.dataset.deferredRules) value[node.dataset.rulesField] = rules;
+      if (node.dataset.deferredCards) Object.assign(value, cards ?? deferredTeamCards(value, readCards));
       return { node, value };
     }));
     for (const {node, value} of payloads) {

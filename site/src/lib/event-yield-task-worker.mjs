@@ -19,9 +19,18 @@ self.addEventListener('message',async({data:{id,task}})=>{
    }
    return caches.get(c.id);
   };
-  const candidateCache=new Map(),challengePlanCache=new Map(),yieldControl=createCalculationScheduler();
-  let reportedAt=-Infinity;
-  const onProgress=p=>{const now=performance.now();if(now-reportedAt<120)return;reportedAt=now;self.postMessage({id,type:'progress',progress:p});};
+  // Let the worker service pending events without a nested timer delay.
+  const sleep=globalThis.scheduler?.yield?()=>globalThis.scheduler.yield():undefined;
+  const candidateCache=new Map(),challengePlanCache=new Map(),yieldControl=createCalculationScheduler({sleep});
+  let reportedAt=-Infinity,lastCandidate;
+  const onProgress=p=>{
+   const now=performance.now();if(now-reportedAt<120)return;reportedAt=now;
+   // Each proof publishes immutable candidates. Counters change much
+   // more often than the team, whose draft includes the entire inventory.
+   const {bestCandidate,...progress}=p;
+   if(bestCandidate&&bestCandidate!==lastCandidate)progress.bestCandidate=lastCandidate=bestCandidate;
+   self.postMessage({id,type:'progress',progress});
+  };
   let result;
   if(kind==='challenge'){
    const candidate=task.candidate,chart=await loader.loadChart(candidate),scoreCache=await getScoreCache(candidate,'challenge',input,chart),records=[];

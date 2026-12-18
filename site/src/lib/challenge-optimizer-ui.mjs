@@ -1,3 +1,4 @@
+import {resultSong} from './workbench-team-view.mjs';
 import {eventScoreSongs} from './scoring-rules/event-efficiency.mjs';
 import {hasApTimingInstructions} from './ap-timing-presentation.mjs';
 import {readCardBandConstraints,cardBandFilterSummary} from './card-band-constraints.mjs';
@@ -65,9 +66,12 @@ export function setupChallengeOptimizer(tool){
       const heading=reuse?cached.heading:el('h4',null,'challenge-opt-heading');
       const label=index===0?(results.certifiedSearch?.bestProven?'最佳配队':'当前最佳候选'):`备选 ${index}`;
       card.hidden=row!==selected;
-      const title=`${label} · ${row.apTimingPlan?(hasApTimingInstructions(row.apTimingPlan)?'微操预计分':'正拍预计分'):maximum?'最高估计分':'平均估计分'} ${fmt(row.value)}`;if(heading.textContent!==title)heading.textContent=title;
+      const title=`${label} · ${row.apTimingPlan?(hasApTimingInstructions(row.apTimingPlan)?'微操预计分':'正拍预计分'):maximum?'最高估计分':'平均估计分'}`;
+      if(!reuse||cached.title!==title)heading.textContent=`${title}\n${fmt(row.value)}`;
       let tab=tabCache.get(id);if(!tab){tab=el('button');tab.type='button';tab.dataset.challengeTeamKey=id;tab.addEventListener('click',()=>{selectedTeam=id;render();});}
-      if(tab.textContent!==label)tab.textContent=label;tab.setAttribute('aria-pressed',String(row===selected));buttons.push(tab);nextTabs.set(id,tab);
+      if(tab.textContent!==label)tab.textContent=label;
+      tab.dataset.score=fmt(row.value);
+      tab.setAttribute('aria-pressed',String(row===selected));buttons.push(tab);nextTabs.set(id,tab);
       if(!reuse){
         card.append(heading);
         const chips=el('div',null,'challenge-opt-metrics');
@@ -85,6 +89,8 @@ export function setupChallengeOptimizer(tool){
           chips.append(chip('较当前',`${row.delta>=0?'+':'−'}${fmt(Math.abs(row.delta))}`,row.delta>=0?'good':'warn'));
         }
         card.append(chips);
+        const song=resultSong(tool.data,tool.draft);
+        if(song)card.append(song);
         card.append(createEventTeamView(tool,row.draft,{mode:'challenge',eventId:Number(tool.q('event').value),summary:row}));
         const apply=el('button','应用队伍','ui-btn-soft');apply.type='button';apply.addEventListener('click',()=>{
           tool.teamWorkspaceContext.applyDraft(row.draft);tool.q('bonus-source').value='team';
@@ -95,7 +101,7 @@ export function setupChallengeOptimizer(tool){
         actions.append(apply,eventTeamSaveButton(row.draft,'挑战出分队伍'));
         card.append(actions);
       }
-      nextArticles.set(id,{signature,card,heading});view.push(card);
+      nextArticles.set(id,{signature,card,heading,title});view.push(card);
     }
     reconcileCalculationView(tabs,buttons);reconcileCalculationView(q('results'),view);
     if(focused)nextTabs.get(focused)?.focus?.({preventScroll:true});articleCache=nextArticles;tabCache=nextTabs;

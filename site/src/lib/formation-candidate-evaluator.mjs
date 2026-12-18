@@ -7,14 +7,14 @@ import {stableSnapshotHash} from './scoring-engine.mjs';
 const metrics = {expected_song_score:'expectedScore',minimum_song_score:'minimumScore',maximum_song_score:'maximumScore'};
 
 /** One context per worker. Master indexes and chart reconstruction are reused. */
-export function createCandidateEvaluator({rules,chart,mode='ordinary',objective='formation_power',gekisouScenario,performanceScenario,scorePrecision='full',eventAdapters=[]}, existing={}) {
+export function createCandidateEvaluator({rules,chart,mode='ordinary',objective='formation_power',gekisouScenario,performanceScenario,scorePrecision='full',eventAdapters=[],sparseFactors=false}, existing={}) {
   // This cache belongs to this exact calculator context (chart, rules, samples
   // and precision). Include the whole draft so growth/account changes cannot hit.
   const work={calculations:0,cacheHits:0}, cache=existing.scoreCache;
   const calculator = existing.calculator ?? createFormationCalculator(rules,{eventAdapters});
   const song = existing.song ?? (metrics[objective] ? performanceScenario
     ? createScenarioSongCalculator(rules,chart,{mode,performanceScenario,scenario:gekisouScenario,scorePrecision,eventAdapters}) : mode==='gekisou'
-    ? createGekisouSongCalculator(rules,chart,{scenario:gekisouScenario,scorePrecision,eventAdapters}) : createFormalSongCalculator(rules,chart,{scorePrecision,eventAdapters}) : null);
+    ? createGekisouSongCalculator(rules,chart,{scenario:gekisouScenario,scorePrecision,eventAdapters}) : createFormalSongCalculator(rules,chart,{scorePrecision,eventAdapters,sparseFactors}) : null);
   function score(candidate) {
     const key=cache ? stableSnapshotHash(candidate) : null;
     if(cache?.has(key)){work.cacheHits++;return cache.get(key);}

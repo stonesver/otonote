@@ -687,6 +687,28 @@ async function checkNavigation(browser,base,width) {
   await host.locator('[data-event-task=team][aria-pressed=true]').waitFor();
   const navBounds=await primary.boundingBox();
   assert.deepEqual(await chart(),ordinary);
+  // Keep the first free-play template pending while switching again.
+  let resume;
+  const paused=new Promise(resolve=>{resume=resolve;});
+  const template='**/tools_deck-builder_index-*.js';
+  await page.route(template,async route=>{await paused;await route.continue();},{times:1});
+  const freeTab=primary.locator('[data-section=free]');
+  const requested=page.waitForRequest(template);
+  await freeTab.click();
+  await requested;
+  assert.equal(await freeTab.getAttribute('aria-busy'),'true');
+  assert.deepEqual(await primary.boundingBox(),navBounds);
+  assert.equal(await page.locator('[data-navigation-wait]').count(),0);
+  await primary.locator('[data-section=event]').click();
+  assert.equal(await primary.locator('[aria-busy]').count(),0);
+  await freeTab.click();
+  await section('stage');
+  const arrived=page.waitForResponse(template);
+  resume();
+  await arrived;
+  await section('event');
+  assert.equal(await primary.locator('[aria-busy]').count(),0);
+  assert.deepEqual(await chart(),ordinary);
   await trial();
   const preset=async name=>{
     await page.locator('.tt-workspace').getByRole('button',{name:'编辑',exact:true}).click();

@@ -636,9 +636,44 @@ async function checkTrial(browser,base) {
   console.log('PASS mobile trial guide, progress, legacy backup, navigation, cancellation, batch reuse and undo');
 }
 
+async function checkTabWarmup(browser,base) {
+  const page=await browser.newPage({viewport:{width:390,height:820},isMobile:true});
+  await page.clock.setFixedTime(new Date('2026-12-15T18:00:00+08:00'));
+  await page.addInitScript(()=>Object.defineProperty(navigator,'connection',{value:{effectiveType:'3g'}}));
+  const url=new URL('/global/zh-CN/tools/event-efficiency/?server=global-hmt&eventId=8&eventTask=trial',base);
+  const requested=[];
+  page.on('request',r=>requested.push(r.url()));
+  const free='**/tools_deck-builder_index-*.js';
+  const stage='**/tools_arena_index-*.css';
+  let release;
+  const ready=new Promise(resolve=>{release=resolve;});
+  await page.route('**/trial-tasks-ui-*.js',async route=>{await ready;await route.continue();});
+  await page.goto(url.href,{waitUntil:'domcontentloaded'});
+  await page.locator('.tc-trial-entry[aria-busy]').waitFor();
+  await page.waitForTimeout(650);
+  assert.ok(!requested.some(path=>/tools_(arena|deck-builder)_index-|prerender\/resource\.js/.test(path)));
+  const warm=Promise.all([page.waitForResponse(free),page.waitForResponse(stage)]);
+  release();
+  await page.locator('.tt-title').waitFor();
+  const trialUrl=page.url();
+  await warm;
+  assert.equal(page.url(),trialUrl);
+  assert.equal(await page.locator('team-draft-workbench,arena-team-workbench').count(),0);
+  assert.equal(await page.locator('link[rel=stylesheet][media="not all"]').count(),2);
+  await page.locator('[data-section=free]').click();
+  await page.locator('[data-section=free][aria-current]').waitFor();
+  assert.equal(requested.filter(path=>/tools_deck-builder_index-.*\.js$/.test(path)).length,1);
+  assert.equal(requested.filter(path=>path.endsWith('/_groups/member-cards.json')).length,1);
+  await page.close();
+  console.log('PASS idle tabs: wait for trial, preload both destinations without mounting, reuse inputs');
+}
+
 // Global HMT #8 has a current MyGO!!!!! COMBO stage at this instant.
 async function checkNavigation(browser,base,width) {
   const page=await browser.newPage({viewport:{width,height:850},isMobile:width<600,hasTouch:width<600});
+  // Keep the cold-click path deterministic and check both automatic warmup opt-outs.
+  await page.addInitScript(connection=>Object.defineProperty(navigator,'connection',{value:connection}),
+    width<600?{saveData:true}:{effectiveType:'2g'});
   await page.clock.setFixedTime(new Date('2026-12-15T18:00:00+08:00'));
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -687,6 +722,8 @@ async function checkNavigation(browser,base,width) {
   await host.locator('[data-event-task=team][aria-pressed=true]').waitFor();
   const navBounds=await primary.boundingBox();
   assert.deepEqual(await chart(),ordinary);
+  await page.waitForTimeout(650);
+  assert.equal(await page.locator('link[rel=modulepreload][href*="tools_deck-builder_index-"]').count(),0);
   // Keep the first free-play template pending while switching again.
   let resume;
   const paused=new Promise(resolve=>{resume=resolve;});
@@ -694,8 +731,9 @@ async function checkNavigation(browser,base,width) {
   await page.route(template,async route=>{await paused;await route.continue();},{times:1});
   const freeTab=primary.locator('[data-section=free]');
   const requested=page.waitForRequest(template);
+  const style=page.waitForRequest('**/tools_deck-builder_index-*.css');
   await freeTab.click();
-  await requested;
+  await Promise.all([requested,style]);
   assert.equal(await freeTab.getAttribute('aria-busy'),'true');
   assert.deepEqual(await primary.boundingBox(),navBounds);
   assert.equal(await page.locator('[data-navigation-wait]').count(),0);
@@ -887,6 +925,7 @@ async function main() {
   const browser = await playwright().chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL});
   try {
     if(process.argv.includes('--navigation')){
+      await checkTabWarmup(browser,base);
       for(const width of [360,1440])await checkNavigation(browser,base,width);
       return;
     }

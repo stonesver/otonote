@@ -18,6 +18,25 @@ test('page inputs follow shared static imports, deduplicate profiles and exclude
   assert.equal(manifest.buildRoot, undefined);
 });
 
+test('team tabs preload only the template graph and its own interaction entries',()=>{
+ const manifest={buildRoot:'/code',routes:[{module:'team.js'},{module:'other.js'}],scripts:{
+   '/src/components/TeamCenterNav.astro?astro&type=script':'nav.js',
+   '/src/pages/team.astro?astro&type=script':'play.js',
+   '/src/pages/other.astro?astro&type=script':'other.js'
+ }};
+ const outputs={
+   '/code/team.js':{inputs:{'site/src/pages/team.astro':{}},imports:[
+     {path:'/code/shared.js',kind:'import-statement'},{path:'/code/lazy.js',kind:'dynamic-import'}
+   ]},
+   '/code/shared.js':{inputs:{'site/src/components/TeamCenterNav.astro':{}},imports:[]},
+   '/code/other.js':{inputs:{'site/src/pages/other.astro':{}},imports:[]}
+ };
+ attachDataProfiles(manifest,{outputs},new Map());
+ assert.deepEqual(manifest.routes[0].teamModules,['team.js','shared.js']);
+ assert.deepEqual(manifest.routes[0].teamScripts,['nav.js','play.js']);
+ assert.equal(manifest.routes[1].teamModules,undefined);
+});
+
 test('interaction preloads flatten static imports and keep lazy content and engines out',()=>{
  const edge=path=>({path,kind:'import-statement'});
  const outputs={

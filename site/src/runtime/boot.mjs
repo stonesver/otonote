@@ -29,7 +29,7 @@ async function start() {
   ]);
   globalThis[Symbol.for('ournotes.content-root.v1')] = content.root;
   globalThis[Symbol.for('ournotes.page-resource.v1')] = (url, options) => renderPageResource(url, app, context, options);
-  globalThis[Symbol.for('ournotes.team-page.v1')] = url => renderTeamPage(url, app, context);
+  globalThis[Symbol.for('ournotes.team-page.v1')] = (url,options) => renderTeamPage(url, app, context, options);
   let props = {};
   if (page.getStaticPaths) {
     const entries = await page.getStaticPaths({});

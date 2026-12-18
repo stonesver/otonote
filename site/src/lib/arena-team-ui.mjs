@@ -243,7 +243,7 @@ class ArenaTeamWorkbench extends HTMLElement {
   }
   async loadStage(explicitBand) {
     try {
-      this.stageData = await artifact('projection/arena.json', { optional: true });
+      this.stageData = await (this.data.stageData ?? artifact('projection/arena.json', { optional: true }));
       if (!this.isConnected) return;
       if (!explicitBand && !this.stageTouched && this.stageData) {
         const just = this.data.bands.find(band => {

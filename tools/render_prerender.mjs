@@ -5,6 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {prepareHtml, redirectHtml} from './prerender_html.mjs';
 import {prerenderLoadingArt} from './prerender_loading_art.mjs';
+import {checkedJson} from '../site/src/runtime/content.mjs';
 import {localizeHtmlWithStats} from '../site/src/lib/html-localizer.ts';
 
 const [codeArg, storeArg, outputArg, locale = 'zh-CN', pointerArg, region = 'global'] = process.argv.slice(2);
@@ -52,6 +53,7 @@ if (!boot) throw Error('Missing renderer exports');
 const {renderToString, renderContext} = await import(new URL(boot, fileRoot));
 const loadingArt = await prerenderLoadingArt({store, contentRoot:content.root, codeRoot});
 const results = [];
+const teamPages = [];
 for (const route of app.routes) {
   // Readers load each episode from the pinned snapshot; publishing keeps one shared reader shell.
   if (['stories/episodes/[id]','database/details/[...record]','404'].includes(route.pattern)) continue;
@@ -75,10 +77,19 @@ for (const route of app.routes) {
       count++; continue;
     }
     if (locale === 'en') html = localizeHtmlWithStats(html, 'en').html;
-    const prepared = prepareHtml(html, {app, codeRoot, contentRoot:content.root, base, pointer, loadingArt, css:route.css, stylesheet, locale, route:route.pattern, derivedRoot});
+    const arena=route.pattern==='tools/arena' && content.locales[locale].files['projection/arena.json'];
+    let stageData;
+    if (arena) {
+      // Stage selection only needs the schedule, never rank art or reward tables.
+      const {schemaVersion,region,serverScopes,sourceReleaseId,sourceRevision,timeZone,capabilities,seasons,leagues,regulations}
+        = await checkedJson(content.root+arena.path,arena.sha256);
+      stageData={schemaVersion,region,serverScopes,sourceReleaseId,sourceRevision,timeZone,capabilities,seasons,leagues,regulations};
+    }
+    const prepared = prepareHtml(html, {app, codeRoot, contentRoot:content.root, base, pointer, loadingArt, css:route.css, stylesheet, locale, route:route.pattern, derivedRoot,stageData});
     const target = join(output, base, path, 'index.html');
     await mkdir(dirname(target), {recursive:true});
-    await writeFile(target, prepared.html);
+    if (prepared.panel) teamPages.push({path:base+path+'/',target,prepared});
+    else await writeFile(target, prepared.html);
     for (const payload of prepared.payloads) {
       await mkdir(join(output, 'payloads'), {recursive:true});
       await writeFile(join(output, 'payloads', payload.name), payload.bytes);
@@ -87,5 +98,7 @@ for (const route of app.routes) {
   }
   results.push({route:route.pattern, pages:count});
 }
+const panels=teamPages.map(({path,prepared})=>[path,prepared.panel]);
+for (const {target,prepared} of teamPages) await writeFile(target,prepared.withPanels(panels));
 await writeFile(join(output, `report-${region}-${locale}.json`), JSON.stringify({schemaVersion:1, codeId:metadata.codeId, pointer, locale, region, results}, null, 2));
 console.log(JSON.stringify({locale, region, pages:results.reduce((sum, r) => sum + r.pages, 0), routes:results.length}));

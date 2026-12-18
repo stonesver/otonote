@@ -1,25 +1,72 @@
 import {bindTeamInputs} from '../runtime/tool-startup.mjs';
-import {loadStylesheet} from '../runtime/page-readiness.mjs';
 import {resolvePageUrls} from '../runtime/page-urls.mjs';
+import {prepareTeamAssets} from '../runtime/page-readiness.mjs';
 
 // Cache only inert templates, never connected tools, live controls or workers.
 // Each of the five fixed paths reads its selection from the URL on connection.
 const pages = new Map();
+const warmed = new Set();
 let activeStyle;
 
+async function requestPage(url,background) {
+  const team=globalThis[Symbol.for('ournotes.prerender.v1')]?.team;
+  // A cold shell has no approved panel bundle. Keep its original snapshot renderer.
+  if (!team) return globalThis[Symbol.for('ournotes.team-page.v1')](url,{background});
+  const panel=team.panels[url.pathname];
+  const root=globalThis[Symbol.for('ournotes.code-root.v1')];
+  const [style,body,cards,rules]=await Promise.all([
+    prepareTeamAssets(panel,root,panel.modules,background),
+    team.read(panel.hash),
+    panel.cards && team.read(panel.cards),
+    panel.rules && team.read(panel.rules)
+  ]);
+  if (background) return;
+  const value=body.data && {...body.data,...cards,[panel.field]:rules};
+  return {html:body.html,style,initialCss:team.initialCss,teamInputs:{value},
+    scripts:body.scripts.map(path=>new URL(path,root).href)};
+}
+
+// Only warm destinations linked from this view. Never mount a workbench on idle.
+export function warmTeamTabs(nav,signal) {
+  const paused=()=>signal.aborted || document.hidden || nav.pending ||
+    navigator.connection?.saveData || ['slow-2g','2g'].includes(navigator.connection?.effectiveType);
+  const idle=window.requestIdleCallback ?? (fn=>setTimeout(fn,300));
+  function schedule() {
+    if (paused()) return;
+    const busy=nav.closest('main').querySelector('[data-tool-pending],.tc-trial-entry[aria-busy]');
+    if (busy) {
+      const observer=new MutationObserver(()=>{observer.disconnect();schedule();});
+      observer.observe(busy,{attributes:true,attributeFilter:['data-tool-pending','aria-busy']});
+      signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
+      return;
+    }
+    idle(async ()=>{
+      if (paused()) return;
+      for (const link of nav.querySelectorAll('[data-section][href]:not([aria-current])')) {
+        if (pages.has(link.pathname) || warmed.has(link.pathname)) continue;
+        warmed.add(link.pathname);
+        try {
+          await requestPage(new URL(link.href),true);
+        } catch { return; } // A real click can retry. Stop speculative work on failure.
+        schedule();
+        return;
+      }
+    });
+  }
+  const afterLoad=()=>setTimeout(schedule,400);
+  if (document.readyState==='complete') afterLoad();
+  else window.addEventListener('load',afterLoad,{once:true,signal});
+}
+
 async function prepare(url) {
-  const {html,css,initialCss,teamInputs}=await globalThis[Symbol.for('ournotes.team-page.v1')](url);
+  const {html,style,initialCss,teamInputs,scripts}=await requestPage(url,false);
   const page=new DOMParser().parseFromString(html,'text/html');
   const main=page.querySelector('main');
-  resolvePageUrls(main,globalThis.__OURNOTES_BASE__,globalThis[Symbol.for('ournotes.code-root.v1')],
+  if (!scripts) resolvePageUrls(main,globalThis.__OURNOTES_BASE__,globalThis[Symbol.for('ournotes.code-root.v1')],
     globalThis[Symbol.for('ournotes.content-root.v1')]);
-  const styles=[...document.querySelectorAll('link[rel=stylesheet]')];
-  activeStyle ??= styles.find(link=>link.href===initialCss);
-  const existing=styles.find(link=>link.href===css);
-  const [style]=await Promise.all([
-    existing ?? loadStylesheet(css,document,20000,'not all'),
-    ...[...page.querySelectorAll('script[type=module][src]')].map(script=>import(script.src))
-  ]);
+  activeStyle ??= [...document.querySelectorAll('link[rel=stylesheet]')].find(link=>link.href===initialCss);
+  const modules=scripts ?? [...page.querySelectorAll('script[type=module][src]')].map(script=>script.src);
+  await Promise.all(modules.map(src=>import(src)));
   const editions=page.querySelector('[data-page-editions]');
   const switcher=page.querySelector('.context-switcher__panel');
   // Release the rest of the parsed site shell.

@@ -328,7 +328,8 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  });
  on(missionAction,'click',async()=>{
    trialActive=true;
-   const {openTrialTasks}=await import('./trial-tasks-ui.mjs');
+   missionAction.setAttribute('aria-busy','true');
+   const {openTrialTasks}=await import('./trial-tasks-ui.mjs').finally(()=>missionAction.removeAttribute('aria-busy'));
    if(!trialActive||!host.isConnected||!host.isTrial())return;
    host.dataset.trialActive='true';
    for(const b of tabs.querySelectorAll('[data-event-task]'))b.setAttribute('aria-pressed','false');

@@ -2,7 +2,7 @@ import {installSiteSelects} from './site-select.mjs';
 import {readTeamNavigation, teamReturnHash, teamSection, teamHref} from './team-center-navigation.mjs';
 import {scopedStorageKey} from './game-servers.mjs';
 import {serializeTeamDraftSearch} from './team-draft.mjs';
-import {teamPage,showTeamPage} from './team-center-pages.mjs';
+import {teamPage,showTeamPage,warmTeamTabs} from './team-center-pages.mjs';
 
 const destinations = {event:'event',free:'auto',stage:'stage'};
 const freeScreens = ['auto','single','batch'];
@@ -32,6 +32,7 @@ class TeamCenterNav extends HTMLElement {
     this.updateSections();
     if (globalThis[Symbol.for('ournotes.team-page.v1')]) {
       this.path=location.pathname;
+      warmTeamTabs(this,signal);
       for (const link of this.querySelectorAll('[data-section]')) {
         link.dataset.astroPrefetch='false';
         link.addEventListener('click',event=>{

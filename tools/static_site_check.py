@@ -62,7 +62,7 @@ def check(base, assets):
                         if not 0 < width <= 32:
                             raise ValueError(f"Homepage navigation icon is {width}px: {path}")
                     if suffix == "tools/song-ranking/":
-                        page.locator("song-ranking tbody tr").first.wait_for(
+                        page.locator('song-ranking tbody tr[data-podium="1"]').first.wait_for(
                             timeout=60000
                         )
                     print("OK", path, flush=True)

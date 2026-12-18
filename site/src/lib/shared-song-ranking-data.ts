@@ -5,7 +5,7 @@ import {combineSongRankings,neutralRankingRulesFingerprint} from './shared-song-
 import {loadSongRankingData} from './song-ranking-data.mjs';
 import rules from '../data/formal-scoring-rules.json';
 import {scoringRulesAvailable} from './scoring-release-gate.mjs';
-import {attachSkillReferences} from './song-ranking-skill-data.mjs';
+import {attachSkillReferences,currentRankingData} from './song-ranking-skill-data.mjs';
 const {region,locale}=activeReleaseContext;
 const other=region==='jp'?'global':'jp';
 const [secondary,otherData,otherRules] = await Promise.all([
@@ -25,8 +25,9 @@ if (scoringRulesAvailable(rules,catalog.release.id)) {
   try {nativeData=await editionArtifact(region,'supplemental/song-rankings.json',{optional:true});} catch {}
 }
 export const sharedSongRankings=combineSongRankings([
-  {edition:region,catalog,data:nativeData,neutralRulesFingerprint:await neutralRankingRulesFingerprint(rules,catalog.release.id)},
-  ...(secondary?[{edition:other,catalog:secondary,data:otherData,
+  {edition:region,catalog,data:await currentRankingData(region,catalog,rules,nativeData,locale),
+    neutralRulesFingerprint:await neutralRankingRulesFingerprint(rules,catalog.release.id)},
+  ...(secondary?[{edition:other,catalog:secondary,data:await currentRankingData(other,secondary,otherRules,otherData,locale),
     neutralRulesFingerprint:await neutralRankingRulesFingerprint(otherRules,secondary.release.id)}]:[])
 ],{region,locale});
 await attachSkillReferences(sharedSongRankings,[{edition:region,catalog,rules},{edition:other,catalog:secondary,rules:otherRules}],locale);

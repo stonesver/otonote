@@ -26,7 +26,8 @@ GLOBAL_REVIEW_RELEASE = re.compile(r'global-prod-remote-[A-Za-z0-9-]+-([a-f0-9]{
 from tools.arena_public import arena_master_version
 
 
-def build_arena_content(master_root, release_id, region, locale="zh-CN", review=None):
+def build_arena_content(master_root, release_id, region, locale="zh-CN", review=None, *,
+                        referenced_texts=None):
     """Only an explicit per-release review can admit rows into public content.
 
     Review is a private build input, never copied into the projection. Time v1
@@ -94,7 +95,10 @@ def build_arena_content(master_root, release_id, region, locale="zh-CN", review=
         out['sourceMasterVersions']=versions
     texts = {r["_id"]: r for r in tables["MasterText"]}
     def name(row):
-        return resolve_localized_text(texts.get(row.get("_nameTextId")), locale, str(row["_id"])).text
+        text = texts.get(row.get("_nameTextId"))
+        if referenced_texts is not None and text is not None:
+            referenced_texts[text["_id"]] = text
+        return resolve_localized_text(text, locale, str(row["_id"])).text
     def number(row, key):
         value = row[key]
         if type(value) is not int:

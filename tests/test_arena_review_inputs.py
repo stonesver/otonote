@@ -93,7 +93,14 @@ class ArenaReviewRenewalTests(unittest.TestCase):
         fixture = ArenaContentTests(); fixture.setUp(); self.addCleanup(fixture.doCleanups)
         self.root = fixture.root
         # An unapproved future row must stay excluded after renewal.
+        fixture.tables['MasterArenaSeason'][0]['_nameTextId'] = 'season'
         fixture.tables['MasterArenaSeason'].append(dict(fixture.tables['MasterArenaSeason'][0], _id=2))
+        fixture.tables['MasterArenaSeason'][1]['_nameTextId'] = 'future'
+        fixture.tables['MasterArenaLeague'][0]['_nameTextId'] = 'league'
+        fixture.tables['MasterArenaRank'][0]['_nameTextId'] = 'rank'
+        self.texts = fixture.tables['MasterText']
+        self.texts.extend(dict(_id=k, _english=k, _simplifiedChinese=k)
+                          for k in ('season', 'league', 'rank', 'future'))
         fixture.seal()
         self.review = fixture.review
         self.review['tables']['MasterArenaSeason']['publishedIds'] = [1]
@@ -165,7 +172,58 @@ class ArenaReviewRenewalTests(unittest.TestCase):
         self.assertEqual(result['renewal'], 'unchanged')
         self.assertEqual((self.root/binding['OURNOTES_ARENA_REVIEW_PATH']).read_bytes(), canonical(self.review))
 
-    def test_any_reviewed_table_change_in_any_region_blocks_environment_binding(self):
+    def change_text_manifest(self, rows):
+        raw = canonical({'_allData': rows})
+        for manifest in self.manifests.values():
+            if manifest['version'] in self.new.values():
+                entry = next(r for r in manifest['files'] if r['name'] == 'MasterText.bin')
+                entry.update(hash=digest(raw), size=len(raw))
+        return raw
+
+    def test_only_texts_used_by_approved_rows_follow_the_new_master(self):
+        before = canonical(self.bundle)
+        raw = self.change_text_manifest([dict(_id='unrelated')] + self.texts[:-1][::-1])
+        with patch('tools.arena_review_inputs.fetch_master_text', return_value=raw) as fetch:
+            result, binding = self.prepare()
+        fetch.assert_called_once()
+        self.assertEqual(result['renewal'], 'renewed')
+        self.assertEqual(canonical(self.bundle), before)
+        path = self.root / binding['OURNOTES_ARENA_REVIEW_PATH']
+        self.assertEqual((path.parent/'MasterText.json').read_bytes(), raw)
+        (self.root/'MasterText.json').write_bytes(raw)
+        target = self.release.replace(self.old['global-hmt'], self.new['global-hmt'])
+        with patch.dict(os.environ, binding):
+            selected = read_arena_review(dict(region='global', contentReleaseId=target, masterRoot='.'), self.root)
+        self.assertEqual(selected['tables']['MasterText']['publishedIds'], ['item', 'season', 'league', 'rank'])
+        for locale in ('zh-CN', 'en'):
+            value = build_arena_content(self.root, target, 'global', locale, selected)
+            self.assertEqual(value['seasons'][0]['name'], 'season')
+            self.assertEqual(value['leagues'][0]['name'], 'league')
+            self.assertEqual(value['ranks'][0]['name'], 'rank')
+            self.assertTrue(value['capabilities']['rewards'])
+        (self.root/'MasterText.json').write_bytes(raw + b' ')
+        with self.assertRaisesRegex(ValueError, 'table changed'):
+            build_arena_content(self.root, target, 'global', review=selected)
+
+    def test_referenced_text_changes_missing_rows_and_duplicates_require_review(self):
+        for row in self.texts[:-1]:
+            rest = [r for r in self.texts if r != row]
+            for change in ([], [row, row], [dict(row, _english='changed')]):
+                with self.subTest(text=row['_id'], count=len(change)):
+                    raw = self.change_text_manifest(rest + change)
+                    with patch('tools.arena_review_inputs.fetch_master_text', return_value=raw):
+                        with self.assertRaisesRegex(ValueError, 'renewal required'):
+                            self.prepare()
+                    self.assertFalse((self.root/'github-env').exists())
+
+    def test_unverified_text_download_blocks_environment_binding(self):
+        self.change_text_manifest(self.texts)
+        with patch('tools.arena_review_inputs.fetch_master_text', side_effect=ValueError('digest mismatch')):
+            with self.assertRaisesRegex(ValueError, 'regional Master verification failed'):
+                self.prepare()
+        self.assertFalse((self.root/'github-env').exists())
+
+    def test_one_region_diverging_blocks_binding_before_text_download(self):
         import copy
         original = copy.deepcopy(self.manifests)
         for server, version in self.new.items():
@@ -174,8 +232,10 @@ class ArenaReviewRenewalTests(unittest.TestCase):
                     self.manifests = copy.deepcopy(original)
                     target = next(v for v in self.manifests.values() if v['version']==version)
                     next(row for row in target['files'] if row['name']==name+'.bin')['hash'] = '0'*64
-                    with self.assertRaisesRegex(ValueError, 'renewal required'):
-                        self.prepare()
+                    with patch('tools.arena_review_inputs.fetch_master_text') as fetch:
+                        with self.assertRaisesRegex(ValueError, 'reviewed tables changed'):
+                            self.prepare()
+                        fetch.assert_not_called()
                     self.assertFalse((self.root/'github-env').exists())
 
     def test_manifest_failure_or_incomplete_region_review_blocks_renewal(self):

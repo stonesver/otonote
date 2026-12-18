@@ -27,7 +27,7 @@ test('a document keeps its snapshot after current changes, including lazy data',
   const key=Symbol.for('ournotes.content.snapshot.v1');delete globalThis[key];
   const rootKey=Symbol.for('ournotes.content-root.v1');
   const originalFetch=globalThis.fetch,originalLocation=globalThis.location,originalRoot=globalThis[rootKey];
-  let currentReads=0;const root='/content/releases/'+'a'.repeat(24)+'/';
+  let currentReads=0,dataReads=0;const root='/content/releases/'+'a'.repeat(24)+'/';
   const data=JSON.stringify({version:'old'}),hash=s=>createHash('sha256').update(s).digest('hex');
   const manifest=JSON.stringify({schemaVersion:1,region:'global',root,locales:{'zh-CN':{files:{
     safe:{path:'zh-CN/data.json',sha256:hash(data)},escape:{path:'../private.json',sha256:hash(data)}
@@ -36,13 +36,15 @@ test('a document keeps its snapshot after current changes, including lazy data',
   globalThis.fetch=async url=>{
     if(url==='/content/current.json') {currentReads++;return new Response(JSON.stringify({schemaVersion:1,manifest:root+'manifest.json',sha256:hash(manifest)}));}
     if(url===root+'manifest.json')return new Response(manifest);
-    if(url===root+'zh-CN/data.json')return new Response(data);
+    if(url===root+'zh-CN/data.json')return ++dataReads===1 ? new Response(null,{status:503}) : new Response(data);
     throw Error('Unexpected URL '+url);
   };
   try {
     await snapshot();await snapshot();assert.equal(currentReads,1);
     assert.equal(globalThis[rootKey],root,'media root is ready before templates consume snapshot data');
+    await assert.rejects(artifact('safe'),/503/);
     assert.deepEqual(await artifact('safe'),{version:'old'});
+    assert.equal(dataReads,2,'retry failed warmup against the same pinned release');
     assert.equal(await artifact('absent', {optional:true}),null);
     assert.equal(currentReads,1);
     await assert.rejects(artifact('escape'),/清单不完整/);

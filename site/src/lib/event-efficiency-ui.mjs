@@ -21,7 +21,9 @@ const percent=node=>{if(node.value.trim()==='')throw Error('请填写游戏显�
 class EventEfficiencyTool extends HTMLElement {
  connectedCallback(){
   if(this.ready)return;this.ready=true;
-  this.data=readToolJson(this.querySelector('[data-event-inputs]'));
+  const inputs=readToolJson(this.querySelector('[data-event-inputs]'));
+  const eventCard=card=>({...card,...inputs.cardVisuals[card.id]});
+  this.data={...inputs,memberCards:inputs.memberCards.map(eventCard),supportCards:inputs.supportCards.map(eventCard)};
   this.q=s=>this.querySelector(`[data-${s}]`);
   this.draft=createTeamDraft(parseTeamDraftSearch(location.search,{memberCardIds:new Set(this.data.memberCards.map(c=>c.id)),supportCardIds:new Set(this.data.supportCards.map(c=>c.id)),musicTrackIds:new Set(this.data.tracks.map(t=>t.id))},location.hash).draft);
   this.personalGrowthStore=createPersonalGrowthStore({rules:this.data.rules,vipRanks:this.data.vipRanks});

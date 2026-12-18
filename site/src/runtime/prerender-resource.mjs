@@ -1,6 +1,7 @@
 import {renderToString, renderContext} from './astro.mjs';
 import {artifact,artifactGlob} from './content.mjs';
 import {routeParams} from './routes.mjs';
+import {prepareTeamAssets} from './page-readiness.mjs';
 
 export async function renderPageResource(input, app, context, options = {}) {
   options.signal?.throwIfAborted();
@@ -24,19 +25,22 @@ export async function renderPageResource(input, app, context, options = {}) {
 
 // Render the same compiled Astro template against the document's pinned manifest.
 // Keep navigation, history and workbench lifecycle in the team center.
-export async function renderTeamPage(url, app, context) {
+export async function renderTeamPage(url, app, context, {background=false}={}) {
   const find = path => app.routes.find(item => item.pattern === path.replace(/^\/|\/$/g, ''));
   const route = find(url.pathname.slice(context.base.length));
   const profile=app.dataProfiles[route.dataProfile];
   // The first visit may still need the card and skill collections. Start
   // them together instead of discovering each after the previous await.
-  const [page] = await Promise.all([
-    import(new URL(route.module, app.root).href),
+  const modules = [...route.teamModules, ...route.teamScripts.flatMap(src=>app.modulePreloads[src])];
+  const [style,page] = await Promise.all([
+    prepareTeamAssets(route,app.root,modules,background),
+    !background && import(new URL(route.module, app.root).href),
     ...profile.files.map(name=>artifact(name,{optional:true})),
     ...profile.groups.map(pattern=>artifactGlob(pattern))
   ]);
+  if (background) return;
   const teamInputs = {};
   let html = await renderToString(renderContext(url, {}, app, {teamInputs}), page.default, {}, {}, true);
   if (context.locale === 'en') html = (await import('../lib/html-localizer.ts')).localizeHtmlWithStats(html, 'en').html;
-  return {html, teamInputs, css:new URL(route.css, app.root).href, initialCss:new URL(find(context.route).css, app.root).href};
+  return {html, teamInputs, style, initialCss:new URL(find(context.route).css, app.root).href};
 }

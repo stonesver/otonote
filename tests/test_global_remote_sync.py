@@ -233,6 +233,11 @@ class GlobalRemoteTest(unittest.TestCase):
 
     def test_paths_and_hosts_are_closed(self):
         self.assertEqual(remote_path("https://dummy.net/asset/Android/volume(1).bundle"), "/asset/Android/volume(1).bundle")
+        path = "/asset/Android/cri_assets_cri/sound/effect _loop"
+        self.assertEqual(remote_path("https://dummy.net" + path), path)
+        for unsafe in ("effect%20_loop", "effect /file", " ../file", " /file"):
+            with self.subTest(name=unsafe), self.assertRaises(ProtocolError):
+                remote_path("https://dummy.net/asset/Android/" + unsafe)
         for url in ("https://dummy.net/asset/Android/../x", "https://dummy.net/asset/Android/%2e%2e/x",
                     "https://dummy.net/asset/Android/x?token=1", "https://attacker.test/asset/Android/x"):
             with self.subTest(url=url), self.assertRaises(ProtocolError):

@@ -59,6 +59,8 @@ python3 -m tools.arena_sync check
 
 Global 升级先遵循官方推荐客户端、包签名和解码绑定，见[Global 解码器](../reference/global-decoder.md)。JP 见[自动升级](../reference/jp-client-upgrade.md)和[出口配置](jp-egress.md)。未知材料、版本拒绝或解码失败均保留旧公开内容。
 
+Global 目录中的资源名可含内部空格。下载计划和缓存回执保留原名，仅发送 HTTP 请求时将空格编码为 `%20`。目录输入仍拒绝预编码路径、路径穿越和非预期主机。
+
 舞台投影随上述候选链交付。私有 `arenaReview` 输入绑定公开条目、源表摘要及独立核验的时间／区服／奖励关联，不自动公开解包未来条目。编译器仍支持未提供复核时生成能力关闭的投影，但 Global 正常生产通过 `--require-arena` 在上传前拒绝缺失或关闭的舞台条件、段位和基础 AP，并核对两种语言及 Master 身份，保留原公开指针。
 
 Global 完整生产通过 `--renew-unchanged` 核对三服 Master。若只有 `MasterText` 更新，且舞台引用的文本行全部一致，自动续绑本次私有副本。引用的文本改变、缺失或重复，其他受审表变化，三服当前清单不一致或核验失败时，停止生产并要求人工复核。操作见[舞台复核输入](rankings.md#向现有公开快照加入舞台投影)。字段契约见[舞台资料核验闸门](../reference/arena-stage.md#当前生产输入与核验闸门)。核验 JSON 不复制到公开内容；旧候选的读取兼容不等于允许缺失舞台的 Global 新发布。

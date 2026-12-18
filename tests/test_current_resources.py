@@ -11,6 +11,29 @@ from tools.global_remote_sync import file_hash, write_json
 
 
 class ResourceCacheTests(unittest.TestCase):
+    def test_cri_space_is_encoded_only_for_http_and_cache_identity_is_preserved(self):
+        from tools.resource_pipeline.transport import DownloadReceipt
+        with tempfile.TemporaryDirectory() as tmp:
+            resource = CurrentResources.__new__(CurrentResources)
+            resource.cache = Path(tmp)
+            cdn = 'https://l14-prod-hk-patch-sirius.gamerfusiontech.com/prod/hk_' + 'a' * 32
+            resource.report = {'observation': {'cdnRoot': cdn}, 'catalogSha256': 'catalog-a'}
+            resource.downloaded, resource.budget, resource.imports, resource.used = 0, 4, {}, {}
+            name = 'cri_assets_cri/sound/effect _loop'
+            location = SimpleNamespace(primary_key=name, expected_size=4,
+                                       internal_id='https://dummy.net/asset/Android/' + name)
+
+            def download(request, output):
+                self.assertEqual(request.url, cdn + '/asset/Android/cri_assets_cri/sound/effect%20_loop')
+                output.write(b'data')
+                return DownloadReceipt(200, {}, 4)
+
+            with patch('tools.global_remote_sync.HttpTransport.download', side_effect=download) as fetch:
+                path = resource.get(location)
+                self.assertEqual(resource.used[name]['url'], cdn + '/asset/Android/' + name)
+                self.assertEqual(resource.get(location), path)
+                fetch.assert_called_once()
+
     def test_ampersand_bundle_uses_verified_download_and_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
             resource = CurrentResources.__new__(CurrentResources)

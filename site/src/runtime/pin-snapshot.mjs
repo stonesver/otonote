@@ -12,6 +12,9 @@ export function pinSnapshot(pointer) {
       throw new Error('网站与内容版本不兼容');
     }
     return manifest;
+  }).catch(error => {
+    promise = null;
+    throw error;
   });
   const key = Symbol.for('ournotes.content.snapshot.v1');
   if (globalThis[key]) throw new Error('Content snapshot already initialized');

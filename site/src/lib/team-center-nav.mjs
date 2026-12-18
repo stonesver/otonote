@@ -2,6 +2,7 @@ import {installSiteSelects} from './site-select.mjs';
 import {readTeamNavigation, teamReturnHash, teamSection, teamHref} from './team-center-navigation.mjs';
 import {scopedStorageKey} from './game-servers.mjs';
 import {serializeTeamDraftSearch} from './team-draft.mjs';
+import {teamPage,showTeamPage} from './team-center-pages.mjs';
 
 const destinations = {event:'event',free:'auto',stage:'stage'};
 const freeScreens = ['auto','single','batch'];
@@ -35,14 +36,18 @@ class TeamCenterNav extends HTMLElement {
         link.dataset.astroPrefetch='false';
         link.addEventListener('click',event=>{
           if (modified(event) || event.defaultPrevented) return;
-          if (!link.href) { this.pending=null; return; }
+          if (!link.href) { this.clearPending(); return; }
           event.preventDefault();
-          this.navigate(new URL(link.href),true);
+          if (this.pending && link.hasAttribute('aria-current')) { this.clearPending(); return; }
+          this.navigate(new URL(link.href),true,link);
         },{signal});
       }
       window.addEventListener('popstate',()=>{
-        this.pending=null;
-        if (location.pathname!==this.path) this.navigate(new URL(location.href),false);
+        this.clearPending();
+        if (location.pathname!==this.path) {
+          const link=[...this.querySelectorAll('[data-section]')].find(item=>item.pathname===location.pathname);
+          this.navigate(new URL(location.href),false,link);
+        }
       },{signal});
     }
     window.addEventListener('pageshow',event=>{
@@ -110,22 +115,33 @@ class TeamCenterNav extends HTMLElement {
       }
       this.activate(this.screen==='auto' && params.get('compare')==='1'?'compare':this.screen);
     }
-    window.addEventListener('pagehide',()=>{this.pending=null;this.remember();},{signal});
+    window.addEventListener('pagehide',()=>{this.clearPending();this.remember();},{signal});
   }
-  async navigate(url,push) {
+  clearPending() {
+    this.pending=null;
+    this.querySelector('[data-section][aria-busy]')?.removeAttribute('aria-busy');
+    this.querySelector('.tc-switch-status').textContent='';
+  }
+  async navigate(url,push,link) {
+    if (push && this.pending?.href===url.href) return;
+    this.clearPending();
     this.pending=url;
+    const status=this.querySelector('.tc-switch-status');
+    const en=document.documentElement.lang.startsWith('en');
+    link?.setAttribute('aria-busy','true');
+    status.textContent=(en?'Loading ':'正在加载')+(link?.textContent.trim()??'')+'…';
     try {
-      const {teamPage,showTeamPage}=await import('./team-center-pages.mjs');
       const page=await teamPage(url);
       if (!this.isConnected || this.pending!==url) return;
       this.remember(push);
       if (push) history.pushState(null,'',url);
       showTeamPage(page);
     } catch (error) {
-      if (this.pending!==url) return;
+      if (!this.isConnected || this.pending!==url) return;
+      this.clearPending();
       console.error(error);
-      if (push) location.assign(url);
-      else location.reload();
+      if (!push) {location.reload();return;}
+      status.textContent=en?'Could not load. Select the tab to retry.':'加载失败，请再次点击标签重试。';
     }
   }
   updateSections() {
@@ -143,7 +159,7 @@ class TeamCenterNav extends HTMLElement {
       }
     }
   }
-  disconnectedCallback() {this.events?.abort();}
+  disconnectedCallback() {this.events?.abort();this.clearPending();}
   updateLinks(compare) {
     for (const link of this.querySelectorAll('[data-performance]')) {
       link.dataset.astroPrefetch='false';

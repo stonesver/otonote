@@ -1,5 +1,5 @@
 import {pinSnapshot} from './pin-snapshot.mjs';
-import {checkedJson, pageContext} from './content.mjs';
+import {checkedJson, pageContext, snapshot} from './content.mjs';
 import {prepareTool,whenDocumentParsed} from './tool-startup.mjs';
 
 const config = globalThis[Symbol.for('ournotes.prerender.v1')];
@@ -34,7 +34,9 @@ async function loadFullApp() {
 const resource = name => async (url, options) => {
   const [module, resolvedApp] = await Promise.all([
     import(new URL('prerender/resource.js', app.root).href),
-    loadFullApp()
+    loadFullApp(),
+    // A team switch always needs the pinned content manifest. Fetch it alongside the renderer.
+    name==='renderTeamPage' && snapshot()
   ]);
   return module[name](url, resolvedApp, context, options);
 };

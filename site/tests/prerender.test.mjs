@@ -20,6 +20,13 @@ test('pinned snapshot is lazy, immutable and shared with legacy interaction modu
   assert.equal(one,two);
   assert.deepEqual(calls,[pointer.manifest]);
   delete globalThis[Symbol.for('ournotes.content.snapshot.v1')];
+  pinSnapshot(pointer);
+  globalThis.fetch = async () => new Response(null,{status:503});
+  await assert.rejects(snapshot(), /503/);
+  globalThis.fetch = async url => {calls.push(url); return new Response(text);};
+  assert.deepEqual(await snapshot(),one);
+  assert.deepEqual(calls,[pointer.manifest,pointer.manifest]);
+  delete globalThis[Symbol.for('ournotes.content.snapshot.v1')];
   pinSnapshot({...pointer,sha256:'0'.repeat(64)});
   await assert.rejects(snapshot(), /校验失败/);
   delete globalThis[Symbol.for('ournotes.content.snapshot.v1')];

@@ -1,14 +1,28 @@
 import {eventYieldGaps} from './event-yield-goals.mjs';
+import {gradeFacts} from './event-result-presentation.mjs';
 import {bandIconUrl} from './arena-band-icons.mjs';
 
 const DIFFICULTY_ORDER=['easy','normal','hard','expert'];
-export const emptyEventResultFilters=()=>({difficulties:[],levels:[],bands:[],maxDropProbability:null,highestRewardOnly:false});
+export const emptyEventResultFilters=()=>({difficulties:[],levels:[],bands:[],maxDropProbability:null,highestRewardOnly:false,query:'',minScore:null,minMargin:null});
 export const activeEventResultFilters=filters=>Number(Boolean(filters.difficulties?.length))+Number(Boolean(filters.levels.length))+Number(Boolean(filters.bands.length))
- +Number(filters.maxDropProbability!==null)+Number(filters.highestRewardOnly);
+ +Number(filters.maxDropProbability!==null)+Number(filters.highestRewardOnly)
+ +Number(Boolean(filters.query))+Number(filters.minScore!=null)+Number(filters.minMargin!=null);
+
+const usedStages=row=>[row,...(row.continuation?.stages??[]).filter(stage=>stage.plays>0).map(stage=>stage.row)];
+export function eventPlanMeetsRisk(row,filters,rules){
+ if(filters.maxDropProbability!=null){
+  const risk=eventPlanDropProbability(row);
+  if(risk===null||risk>filters.maxDropProbability)return false;
+ }
+ if(filters.minScore==null && filters.minMargin==null)return true;
+ return usedStages(row).every(stage=>Number.isFinite(stage.minimumScore)
+  && (filters.minScore==null || stage.minimumScore>=filters.minScore)
+  && (filters.minMargin==null || gradeFacts(stage,rules).margin>=filters.minMargin));
+}
 
 /** Per-play risk: every stage actually used by the plan must meet the limit. */
 export function eventPlanDropProbability(row){
- const stages=[row,...(row.continuation?.stages??[]).filter(stage=>stage.plays>0).map(stage=>stage.row)];
+ const stages=usedStages(row);
  if(stages.some(stage=>!stage.gradeProbabilities?.length))return null;
  return Math.max(...stages.map(stage=>stage.gradeProbabilities.reduce((sum,g)=>sum+(g.rank<stage.reward.scoreRank?g.probability:0),0)));
 }
@@ -25,17 +39,17 @@ export function eventResultFilterOptions(rows,tracks=[]){
   bands:[...bands].map(([value,label])=>({value,label}))};
 }
 
-export function filterEventYieldRows(rows,filters,{tracks=[],goal='badges'}={}){
+export function filterEventYieldRows(rows,filters,{tracks=[],goal='badges',rules}={}){
  const byTrack=new Map(tracks.map(track=>[track.id,track]));
  const reference=filters.highestRewardOnly?eventYieldGaps(rows,goal).reference:null;
  return rows.filter(row=>{
+  if(filters.query&&!row.song.title.toLocaleLowerCase().includes(filters.query.toLocaleLowerCase()))return false;
   if(filters.difficulties?.length&&!filters.difficulties.includes(row.song?.difficulty))return false;
   if(filters.levels.length&&!filters.levels.includes(row.song.level))return false;
   if(filters.bands.length&&!byTrack.get(row.song.trackId)?.bandIds?.some(id=>filters.bands.includes(String(id))))return false;
   if(reference&&(row.total.badges!==reference.total.badges||row.total.eventPoints!==reference.total.eventPoints
     ||goal==='grade'&&row.reward.scoreRank!==reference.reward.scoreRank))return false;
-  if(filters.maxDropProbability!==null){const risk=eventPlanDropProbability(row);if(risk===null||risk>filters.maxDropProbability)return false;}
-  return true;
+  return eventPlanMeetsRisk(row,filters,rules);
  });
 }
 
@@ -54,6 +68,18 @@ export function eventResultFilterControls({rows,tracks,filters,open,onOpen,onCha
  trigger.setAttribute('aria-controls',panel.id);trigger.setAttribute('aria-expanded',String(open));
  trigger.addEventListener('click',()=>{const expanded=panel.hidden;panel.hidden=!expanded;trigger.setAttribute('aria-expanded',String(expanded));onOpen(expanded);});
  const options=eventResultFilterOptions(rows,tracks);
+ const fields=el('div',null,'tc-risk-fields');
+ for(const [key,label] of [['query','搜索歌曲'],['minScore','各阶段最低分'],['minMargin','最低分超档分差']]){
+  const item=el('label',label),input=control(el('input'),key);
+  input.type=key==='query'?'search':'number';
+  input.value=filters[key]??'';input.placeholder=key==='query'?'歌名':'不限';
+  input.addEventListener('change',event=>{
+   event.stopPropagation();
+   onChange({...filters,[key]:key==='query'?input.value.trim():input.value===''?null:input.valueAsNumber});
+  });
+  item.append(input);fields.append(item);
+ }
+ panel.append(fields);
  const checkbox=(label,key,checked,change)=>{
   const item=el('label',null,'event-result-filter-option'),input=control(el('input'),key);input.type='checkbox';input.checked=checked;
   if(checked)input.setAttribute('checked','');

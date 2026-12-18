@@ -15,7 +15,7 @@ export function parsePerformanceInput(text, rules, chart, labels = getRuntimeUiL
  * clears both, so a previous chart can never silently supply its judgements. */
 export function setupPerformanceInput(root, { getChart, rules, recalculate, labels = getRuntimeUiLabels('zh-CN').scoringResearch.performance }) {
   const find = name => root.querySelector(`[data-performance-${name}]`);
-  let applied = null, chartId = null, fileRequest = 0;
+  let applied = null, chartId, fileRequest = 0;
   const status = message => { find('status').textContent = message; };
   const apply = () => {
     applied = null;

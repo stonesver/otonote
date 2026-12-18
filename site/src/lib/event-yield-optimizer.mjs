@@ -5,7 +5,7 @@ import {optimizePractical,PRACTICAL_SEARCH_WARNINGS} from './practical-optimizer
 import {createEventEfficiency} from './scoring-rules/event-efficiency.mjs';
 import {searchEventFormations} from './event-formation-search.mjs';
 import {resolveSearchInput} from './scoring-rules/formation-input.mjs';
-import {maximumPairing,partitionPairing} from './scoring-rules/maximum-pairing.mjs';
+import {maximumPairing,partitionPairing,createGridPairingFactory} from './scoring-rules/maximum-pairing.mjs';
 import {compilePairingModels,draftFromPairing} from './inventory-optimizer.mjs';
 import {createCandidateEvaluator} from './formation-candidate-evaluator.mjs';
 import {skillMechanismIssue} from '../../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
@@ -51,6 +51,24 @@ export function createEventYieldRewardTransform({model,candidate,basis='minimumS
      spentFire:mode!=='challenge'?plays*liveBoost:0,remainingFire:mode!=='challenge'?budget-plays*liveBoost:0,
      earnedCP:mode==='ordinary'?plays*reward.challengePoints:0,startingCP,continuation,total,value:total[metric],song:candidate};
  };
+}
+
+// The unconstrained ceiling uses the complete member x support pool. Each
+// currency is additive, so its exact maximum is the five best characters
+// (one variant each) plus the five best distinct supports, in any pairing.
+export function eventBonusCeiling(inventory,cardBonus){
+ const members=inventory.memberCardIds.map(id=>cardBonus('member',id));
+ const supports=inventory.supportCardIds.map(id=>cardBonus('support',id));
+ const topFive=values=>values.sort((a,b)=>b-a).slice(0,5).reduce((sum,n)=>sum+n,0);
+ const maximum=kind=>{
+  const best=new Map();
+  for(const card of members){
+   const character=card.characterIds[0];
+   best.set(character,Math.max(best.get(character)??0,card[kind]));
+  }
+  return topFive([...best.values()])+topFive(supports.map(card=>card[kind]));
+ };
+ return {rewardBP:maximum('rewardBP'),eventPointBP:maximum('eventPointBP')};
 }
 
 export async function optimizeEventYield({rules,eventId,draft,chart,candidate,scope='owned',inventory,constraints={},mode='ordinary',
@@ -140,7 +158,7 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
  const finish=async report=>{
    if(refineStability&&!refineScoreTies&&!signal?.aborted&&report.scoringCoverage?.complete!==false){
      report.results=await refineEventYieldTeams({rules,chart,input:resolved,eventAdapters,results:report.results,transformScore,goal,
-       scoreCache,counters:report.practical,signal,yieldControl,onProgress});
+       scoreCache,counters:report.practical,cardBonus,signal,yieldControl,onProgress});
    }
    return report;
  };
@@ -150,58 +168,43 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
    const witnessKey=candidateCache?eventCandidateKey(rules,next,inventory,scope,eventAdapters,true,constraints)+':ceiling-witness-event='+eventId:null;
    let prepared=witnessKey?candidateCache.get(witnessKey):null;
    witnessReport={attempted:true,candidateCacheHit:Boolean(prepared),fullScoreCalculations:0,scoreCacheHits:0,success:false};
-   if(prepared){
-     // A cached team is only a proposal. Recompute the proof ceiling from the
-     // current rules even when release metadata is unchanged (e.g. a caller
-     // supplies a corrected EventEffect table in a new rules object).
-     const characters=new Map(rules.tables.MemberCard.map(row=>[`member-card-${row._id}`,row._characterID]));
-     const edges=input.inventory.memberCardIds.flatMap(member=>input.inventory.supportCardIds.map(support=>
-       ({key:`${member}|${support}`,member,support,character:characters.get(member),...pairBonus({member,support})})));
-     const maximum=kind=>maximumPairing({edges:edges.map(edge=>({...edge,weight:edge[kind]}))});
-     const rewards=maximum('rewardBP'),points=maximum('eventPointBP');
-     prepared={...prepared,bonusCeiling:rewards&&points?{rewardBP:rewards.weight,eventPointBP:points.weight}:null};
-   }
+   // Recompute from this run's rules even when the proposed slots are cached.
+   const ceiling=eventBonusCeiling(input.inventory,cardBonus);
    if(!prepared){
-     const characters=new Map(rules.tables.MemberCard.map(row=>[`member-card-${row._id}`,row._characterID]));
-     const edges=input.inventory.memberCardIds.flatMap(member=>input.inventory.supportCardIds.map(support=>
-       ({key:`${member}|${support}`,member,support,character:characters.get(member),...pairBonus({member,support})})));
-     const maximum=kind=>maximumPairing({edges:edges.map(edge=>({...edge,weight:edge[kind]}))});
-     const rewards=maximum('rewardBP'),points=maximum('eventPointBP');
-     if(rewards&&points){
-       const ceiling={rewardBP:rewards.weight,eventPointBP:points.weight};
-       let models;
-       try { models=await compilePairingModels(rules,input,{eventAdapters,signal,yieldControl,modelCache,pairCache:candidateCache,
-         pairCacheKey:candidateCache?'power:'+eventCandidateKey(rules,next,inventory,scope,eventAdapters,false,constraints):null}); }
-       catch (error) { witnessReport.unsupported=skillMechanismIssue(error); models=[]; }
-       // A failed witness proves nothing. The practical fallback reports the
-       // precise unsupported leaders and retains fully supported teams.
-       let best;
-       // Bonus is integer. Ten times the largest absolute edge power exceeds
-       // every possible five-edge power difference; the matching therefore
-       // keeps sum-bonus exact and uses actual power only among its ties.
-       const maxPower=Math.max(0,...(models??[]).map(m=>Math.max(...m.edges.map(e=>Math.abs(e.weight))))),scale=10*maxPower+1;
-       for(const model of models??[]){
-         const weight=e=>{const b=pairBonus(e);return (b.rewardBP+b.eventPointBP)*scale+e.weight;};
-         const largest=Math.max(...model.edges.map(e=>Math.abs(weight(e))));
-         // maximumPairing's own mandatory-vertex reward must also stay exact.
-         if(!Number.isSafeInteger((10*largest+1)*11))continue;
-           const matching=maximumPairing({edges:model.edges,required:input.constraints.lockedPairs.map(p=>`${p.memberCardId}|${p.supportCardId}`),
-             requiredMembers:[model.leader,...input.constraints.requiredMemberIds],requiredSupports:input.constraints.requiredSupportIds,weight});
-         if(matching&&(!best||matching.weight>best.matching.weight))best={model,matching};
-         onProgress?.({phase:'event-witness',stage:'尝试全局收益上界见证',completed:(models??[]).indexOf(model)+1,total:models.length});
-         await yieldControl();if(signal?.aborted)break;
-       }
-       prepared={bonusCeiling:ceiling,slots:best?draftFromPairing(input,best.model.leader,best.matching.edges).slots:null};
-       if(witnessKey&&!signal?.aborted)candidateCache.set(witnessKey,prepared);
+     let models;
+     try { models=await compilePairingModels(rules,input,{eventYield:true,eventAdapters,signal,yieldControl,modelCache,pairCache:candidateCache,
+       pairCacheKey:candidateCache?'power:'+eventCandidateKey(rules,next,inventory,scope,eventAdapters,false,constraints):null}); }
+     catch (error) { witnessReport.unsupported=skillMechanismIssue(error); models=[]; }
+     // A failed witness proves nothing. The practical fallback reports the
+     // precise unsupported leaders and retains fully supported teams.
+     const grid=input.constraints.lockedPairs.length?null:createGridPairingFactory({compact:false});
+     let best;
+     // Bonus is integer. Ten times the largest absolute edge power exceeds
+     // every possible five-edge power difference; the matching therefore
+     // keeps sum-bonus exact and uses actual power only among its ties.
+     const maxPower=Math.max(0,...(models??[]).map(m=>Math.max(...m.edges.map(e=>Math.abs(e.weight))))),scale=10*maxPower+1;
+     for(const model of models??[]){
+       const weight=e=>{const b=pairBonus(e);return (b.rewardBP+b.eventPointBP)*scale+e.weight;};
+       const largest=Math.max(...model.edges.map(e=>Math.abs(weight(e))));
+       // maximumPairing's own mandatory-vertex reward must also stay exact.
+       if(!Number.isSafeInteger((10*largest+1)*11))continue;
+       const matching=grid?grid(model.edges,[...new Set([model.leader,...input.constraints.requiredMemberIds])],input.constraints.requiredSupportIds)(weight)
+         :maximumPairing({edges:model.edges,required:input.constraints.lockedPairs.map(p=>`${p.memberCardId}|${p.supportCardId}`),
+         requiredMembers:[model.leader,...input.constraints.requiredMemberIds],requiredSupports:input.constraints.requiredSupportIds,weight});
+       if(matching&&(!best||matching.weight>best.matching.weight))best={model,matching};
+       onProgress?.({phase:'event-witness',stage:'尝试全局收益上界见证',completed:(models??[]).indexOf(model)+1,total:models.length});
+       await yieldControl();if(signal?.aborted)break;
      }
+     prepared={slots:best?draftFromPairing(input,best.model.leader,best.matching.edges).slots:null};
+     if(witnessKey&&!signal?.aborted)candidateCache.set(witnessKey,prepared);
    }
-   bonusCeiling=prepared?.bonusCeiling;
+   bonusCeiling=ceiling;
    if(prepared?.slots&&bonusCeiling&&!signal?.aborted){
      const team={...structuredClone(input.draft),slots:structuredClone(prepared.slots)},id=team.slots.map(s=>`${s.memberCardId}|${s.supportCardId}`).join(';');
      const key='full:'+id;let raw=scoreCache?.get(key);
      try{
        if(raw)witnessReport.scoreCacheHits++;
-       else {witnessReport.fullScoreCalculations++;raw=createCandidateEvaluator({rules,chart,objective:'expected_song_score',eventAdapters}).score(team);scoreCache?.set(key,raw);}
+       else {witnessReport.fullScoreCalculations++;raw=createCandidateEvaluator({rules,chart,objective:'expected_song_score',eventAdapters,sparseFactors:true}).score(team);scoreCache?.set(key,raw);}
        const row={...transformScore(raw,team),draft:team,id,origins:['global-ceiling-witness'],delta:null,comparison:null};
        const ceiling=upperCandidate({scoreUpper:Number.MAX_VALUE,tieScoreUpper:Number.MAX_VALUE,...bonusCeiling});
        witnessReport.success=compare(ceiling,row)>=0;
@@ -226,7 +229,7 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
    certifiedSearch:{searchStatus:signal?.aborted?'cancelled':'witness_only',bestProven:false,topNComplete:false,fullScoreCalculations:0,
      boundScoreCalculations:0,expanded:0,globalUpperCandidate,objective:'reward_tuple',scoreTieOptimality:'not_proven'}};
  result??=await optimizePractical({rules,draft:next,chart,scope,inventory,constraints,objective:'expected_song_score',performanceScenario:next.modifiers.performanceScenario,
-   eventAdapters,extraProfiles,transformScore,candidateCache,scoreCache,modelCache,pairCache:candidateCache,
+   eventAdapters,extraProfiles,eventYield:true,transformScore,candidateCache,scoreCache,modelCache,pairCache:candidateCache,
    pairCacheKey:candidateCache?'power:'+eventCandidateKey(rules,next,inventory,scope,eventAdapters,false,constraints):null,
    candidateCacheKey:candidateCache?eventCandidateKey(rules,next,inventory,scope,eventAdapters,true,constraints)+':reward-event='+eventId:null,
    compareCandidates:(a,b)=>compareEventPlans(a,b,goal),finalistLimit:12,retainedOrigins:['bonus-items','bonus-points','bonus-both','mixed-items','mixed-points'],onProgress,yieldControl,signal});
@@ -288,12 +291,12 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
  includeChallenge,continuationFor,pairBonus,cardBonus,bonusCeiling,result,transformScore,compare,scoreCache,modelCache,candidateCache,pairCacheKey,upperCandidate,partitionSearch,yieldControl,onProgress,signal}){
  const report={proven:false,leaders:0,expanded:0,cardPartitions:0,prunedPartitions:0,candidateBoundPruned:0,matchingCalls:0,boundScoreCalculations:0,witnessFullScoreCalculations:0,partitionFullScoreCalculations:0,witnessScoreCacheHits:0};
  const input=resolveSearchInput(rules,draft,{scope,inventory,constraints});
- const models=await compilePairingModels(rules,input,{eventAdapters,modelCache,pairCache:candidateCache,pairCacheKey,signal,yieldControl});
+ const models=await compilePairingModels(rules,input,{eventYield:true,eventAdapters,modelCache,pairCache:candidateCache,pairCacheKey,signal,yieldControl});
  if(!models||signal?.aborted)return report;
  const pairSkills=new Map(),resolver=createFormalSkillResolver(rules);
  for(const memberCardId of input.inventory.memberCardIds)for(const supportCardId of input.inventory.supportCardIds)
    pairSkills.set(`${memberCardId}|${supportCardId}`,resolver({slots:[{memberCardId,supportCardId}],modifiers:input.draft.modifiers})[0]);
- const song=createFormalSongCalculator(rules,chart,{eventAdapters});
+ const song=createFormalSongCalculator(rules,chart,{eventAdapters,sparseFactors:true});
  const bound=createOrdinaryScoreBound({song,pairSkills,legacyFactor:Infinity,input,metric:basis,bonusConstraintBound:true});
  const conditionalBounds=new Map();let conditionalMatchingCalls=0;
  const conditionalFor=(state,power)=>{
@@ -348,6 +351,7 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
  };
  const done=()=>{report.matchingCalls=bound.bonusConstraintStats.matchingCalls+conditionalMatchingCalls;report.boundScoreCalculations=bound.stats.fullScoreCalculations;return report;};
  const characterFor=new Map(rules.tables.MemberCard.map(r=>[`member-card-${r._id}`,r._characterID]));
+ const grid=createGridPairingFactory({compact:false}),compactGrid=createGridPairingFactory();
  const incumbentLeader=result.results[0].draft.slots[2].memberCardId;
  // A strong incumbent can close later roots without enumerating pairings.
  // Keep every leader; visit the already useful one before weaker roots.
@@ -364,7 +368,8 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
      &&(!requiredCharacters.has(e.character)||requiredCharacters.get(e.character)===e.member)
      &&(state.memberRequired.length<5||state.memberRequired.includes(e.member))
      &&(state.supportRequired.length<5||state.supportRequired.includes(e.support)))};
-   const power=maximumPairing({edges:nodeModel.edges,required:state.required,forbidden:state.forbidden,
+   const power=!state.required.length&&!state.forbidden.length?grid(nodeModel.edges,state.memberRequired,state.supportRequired)()
+     :maximumPairing({edges:nodeModel.edges,required:state.required,forbidden:state.forbidden,
      requiredMembers:state.memberRequired,requiredSupports:state.supportRequired});if(!power)continue;
    const attainable=Object.fromEntries([primary,secondary].map(kind=>[kind,attainableBonusSums(nodeModel.edges,state,kind,cardBonus)]));
    // Minimum score is bounded by any fixed-order conditional average. Reuse
@@ -397,9 +402,11 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
            const edges=constrainBonusCards(nodeModel.edges,state,forCard,min);
            // Filtering preserves edge order. With no removals, both the
            // maximum and its tie order are the already solved power matching.
-           const constrainedPower=edges.length===nodeModel.edges.length?power:maximumPairing({edges,required:state.required,forbidden:state.forbidden,
+           const complete=!state.required.length&&!state.forbidden.length;
+           const constrainedPower=edges.length===nodeModel.edges.length?power:complete?grid(edges,state.memberRequired,state.supportRequired)():maximumPairing({edges,required:state.required,forbidden:state.forbidden,
              requiredMembers:state.memberRequired,requiredSupports:state.supportRequired});
-           domain={constrained:{...nodeModel,edges},constrainedPower,available:edges.filter(e=>!banned.has(e.key)),matchingCache:{}};
+           domain={constrained:{...nodeModel,edges},constrainedPower,available:banned.size?edges.filter(e=>!banned.has(e.key)):edges,
+             matchingCache:complete&&conditional?{solve:compactGrid(edges,state.memberRequired,state.supportRequired)}:{}};
            if(bonusDomains.size>=8)bonusDomains.delete(bonusDomains.keys().next().value);
            bonusDomains.set(domainKey,domain);
          }
@@ -478,17 +485,39 @@ async function certifyRewardRoots({rules,draft,chart,scope,inventory,constraints
  * distinct supports. Pair/forbidden-edge restrictions are relaxed, so this
  * set may contain extra sums but never loses a legal sum. A state-size cap
  * disables this tightening rather than narrowing the candidate library. */
-export function attainableBonusSums(edges,state,kind,cardBonus){
- const members=new Map(),supports=new Map();
- for(const e of edges){
+// In a rectangular proof domain the two sides change independently.
+// Cache only the additive relaxation; matching still sees every legal edge.
+export function attainableBonusSums(edges,state,kind,cardBonus,cache){
+ const side=(name,groups)=>{
+  const key=cache&&kind+':'+name+':'+cache[name];
+  if(cache?.values.has(key))return cache.values.get(key);
+  const result=bonusSums(groups());
+  if(cache&&result&&result.size<=256){
+   if(cache.values.size>=128)cache.values.delete(cache.values.keys().next().value);
+   cache.values.set(key,result);
+  }
+  return result;
+ };
+ const a=side('member',()=>{
+  const members=new Map();
+  for(const e of edges){
    if(!members.has(e.character))members.set(e.character,new Map());
    const variants=members.get(e.character);
    if(!variants.has(e.member))variants.set(e.member,cardBonus('member',e.member)[kind]);
-   if(!supports.has(e.support))supports.set(e.support,cardBonus('support',e.support)[kind]);
- }
- const groups=[...members.values()].map(rows=>({required:[...rows.keys()].some(id=>state.memberRequired.includes(id)),values:[...new Set(rows.values())]}));
- const supportGroups=[...supports].map(([id,value])=>({required:state.supportRequired.includes(id),values:[value]}));
- const sums=rows=>{
+  }
+  return [...members.values()].map(rows=>({required:[...rows.keys()].some(id=>state.memberRequired.includes(id)),values:[...new Set(rows.values())]}));
+ });
+ const b=side('support',()=>{
+  const supports=new Set(edges.map(e=>e.support));
+  return [...supports].map(id=>({required:state.supportRequired.includes(id),values:[cardBonus('support',id)[kind]]}));
+ });
+ if(!a||!b)return null;
+ const combined=new Set();
+ for(const x of a)for(const y of b){combined.add(x+y);if(combined.size>20000)return null;}
+ return [...combined].sort((x,y)=>x-y);
+}
+
+function bonusSums(rows){
    const dp=Array.from({length:6},()=>new Set());dp[0].add(0);
    let required=0;
    for(const group of rows.filter(row=>row.required)){
@@ -512,20 +541,15 @@ export function attainableBonusSums(edges,state,kind,cardBonus){
      }
    }
    return dp[5];
- };
- const a=sums(groups),b=sums(supportGroups);if(!a||!b)return null;
- const combined=new Set();
- for(const x of a)for(const y of b){combined.add(x+y);if(combined.size>20000)return null;}
- return [...combined].sort((x,y)=>x-y);
 }
 
 /** Remove an edge from a conditional B>=T bound only when a team containing
  * that member or support cannot reach T even with independently best other
  * cards. This is a relaxation of that winning subspace, not a card prefilter
  * on the actual search. Mandatory cards and character capacities are kept. */
-export function constrainBonusCards(edges,state,valueFor,min){
+export function constrainBonusCards(edges,state,valueFor,min,cards=edges){
  const memberRows=new Map(),supportRows=new Map(),memberGroups=new Map();
- for(const edge of edges){
+ for(const edge of cards){
    if(!memberRows.has(edge.member)){
      const row={id:edge.member,group:edge.character,value:valueFor('member',edge.member)};memberRows.set(edge.member,row);
      memberGroups.set(row.group,Math.max(memberGroups.get(row.group)??-Infinity,row.value));
@@ -560,5 +584,6 @@ export function constrainBonusCards(edges,state,valueFor,min){
  const members=prepare(memberRows,memberGroups,state.memberRequired),supports=prepare(supportRows,supportGroups,state.supportRequired);
  const allowedMembers=new Set([...memberRows.keys()].filter(id=>members.withCard(id)+supports.maximum>=min));
  const allowedSupports=new Set([...supportRows.keys()].filter(id=>supports.withCard(id)+members.maximum>=min));
+ if(allowedMembers.size===memberRows.size&&allowedSupports.size===supportRows.size)return edges;
  return edges.filter(edge=>allowedMembers.has(edge.member)&&allowedSupports.has(edge.support));
 }

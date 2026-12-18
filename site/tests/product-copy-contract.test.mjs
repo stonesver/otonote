@@ -53,7 +53,7 @@ test("P0 pages use the site title without duplicate module headings and retain c
   }
   for (const component of ["TeamDraftWorkbench", "ScoringResearchWorkbench"]) {
     const source = await readSource(`../src/components/${component}.astro`);
-    assert.match(source, /<ScoringModelNotice\s*\/>/, `${component} lacks model assumptions`);
+    assert.doesNotMatch(source, /CalculatorStrategyGuide|配队攻略|计算规则与默认养成|<ScoringModelNotice\b/, `${component} still renders the strategy guide`);
   }
 });
 
@@ -103,7 +103,7 @@ test("home leads with visitor tasks instead of release-process labels", async ()
   const source = await readSource("../src/pages/index.astro");
 
   assert.doesNotMatch(source, /VISUAL EVIDENCE|STAGING|PACKAGE|CATALOG NOTE/);
-  for (const route of ["/catalog/", "/music/", "/tools/deck-builder/"]) {
+  for (const route of ["/catalog/", "/music/", "/tools/team/"]) {
     assert.ok(source.includes(`href: "${route}"`));
   }
   assert.match(source, /资料|卡牌/);
@@ -242,10 +242,8 @@ test("database entrances describe visitor-visible content", async () => {
 test("tools directory exposes score estimates and pairing without an obsolete pending entry", async () => {
   const page = await readSource("../src/pages/tools/index.astro");
   const toolPaths = [...page.matchAll(/\{path:'([^/][^']*)',mark:/g)].map((match) => match[1]);
-  const renderedToolIndexes = [...(page.match(/\{\[items\[\d+\][^\n]+\.map\(item/)?.[0] ?? "").matchAll(/items\[(\d+)\]/g)]
-    .map((match) => Number(match[1]));
-  assert.deepEqual(toolPaths.toSorted(), ["gacha-history", "live2d", "deck-builder", "arena", "song-ranking", "song-calculator", "ap-grade", "event-efficiency"].toSorted());
-  assert.deepEqual(renderedToolIndexes.toSorted((a, b) => a - b), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(toolPaths.toSorted(), ["gacha-history", "live2d", "song-ranking", "team"]);
+  assert.match(page, /\{items\.map\(item=>/);
   assert.match(page, /href=\{href\(`\/tools\/\$\{item.path\}\/`\)\}/);
   assert.deepEqual([...page.matchAll(/\{path:'(\/[^']*)',kind:/g)].map((match) => match[1]), ["/music/", "/stories/"]);
 

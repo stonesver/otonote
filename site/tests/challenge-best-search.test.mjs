@@ -194,8 +194,27 @@ test('card-domain challenge search matches a native oracle with optional members
  }
  assert.ok(count>=7200);
  for(const [objective,metric] of [['maximum_song_score','maximumScore'],['expected_song_score','expectedScore']]){
-  const result=await optimizeChallenge({...f,objective,maxEvaluations:0});
+  const progress=[];
+  const result=await optimizeChallenge({...f,objective,maxEvaluations:0,onProgress:p=>{
+    if(p.phase==='practical-result'||p.phase==='event-exact')progress.push(p.bestCandidate);
+  }});
   assert.equal(result.certifiedSearch.bestProven,true);assert.equal(result.results[0].value,maxima[metric]);
+  assert.ok(progress.length);
+  for(const [i,row] of progress.entries()){
+    assert.equal(row.orderCount,120);
+    assert.equal(row.value,row[metric]);
+    if(i)assert.ok(row.value>=progress[i-1].value);
+  }
+  for(const [i,row] of result.results.entries()){
+    if(i)assert.ok(row.value<=result.results[i-1].value);
+    assert.deepEqual(row.draft.modifiers.growth,f.inventory.growth);
+    const replay=song.calculate(row.draft);
+    assert.equal(row.value,replay[metric]);
+    assert.equal(row.expectedScore,replay.expectedScore);
+    assert.equal(row.maximumScore,replay.maximumScore);
+    assert.equal(row.minimumScore,replay.minimumScore);
+    assert.deepEqual(row.bestOrder,replay.bestOrder);
+  }
   const session=createChallengeSearchSession({...f,objective,maxEvaluations:1});
   let paused=await session.run();
   for(let i=0;i<2000&&!paused.certifiedSearch.bestProven;i++)paused=await session.run();
@@ -209,4 +228,44 @@ test('full catalog proof avoids spending its chunk budget on near-identical pair
  for(const member of f.rules.tables.MemberCard)member._liveSkillID=original.tables.MemberCard.find(r=>r._id===member._id)._liveSkillID;
  const result=await optimizeChallenge({...f,scope:'reference',inventory:undefined,maxEvaluations:1000});
  assert.equal(result.certifiedSearch.bestProven,true,JSON.stringify(result.certifiedSearch));
+});
+
+test('conditional leader uses the attainable member count before enumerating supports',async()=>{
+ const f=fixture(), {rules,chart,draft,inventory}=f, t=rules.tables;
+ inventory.memberCardIds.pop();
+ inventory.supportCardIds.push('support-card-6');
+ inventory.growth['support-card-6']={level:7,rank:2};
+ t.MemberCard.forEach(row=>row._cardType=row._id===1?2:1);
+ t.SkillTarget.push({_id:990,_skillTargetType:3,_cardType:2});
+ t.SkillCumulativeCondition.push({_id:991,_skillCumulativeConditionType:3000,_conditionValues:[1],_conditionTargetIDs:[990],_maxCumulativeCount:2});
+ t.MemberCard.find(row=>row._id===3)._leaderSkillID=991;
+ t.LeaderSkillEffect.push({_id:991,_leaderSkillID:991,_level:1,_skillEffectType:1501,_effectValue:5000,
+   _skillConditionGroup:0,_skillCumulativeConditionID:991,_skillTargetIDs:[]});
+ const event=createEventEfficiency({tables:t,sourceReleaseId:rules.sourceReleaseId,eventId:1});
+ const song=createFormalSongCalculator(rules,chart,{eventAdapters:[event.challengeAdapter(rules)]});
+ const modifiers={growth:inventory.growth,event:{id:1,sourceReleaseId:rules.sourceReleaseId}};
+ const maxima={maximumScore:0,expectedScore:0};
+ for(const supports of permutations(inventory.supportCardIds)){
+  const slots=draft.slots.map((slot,i)=>({...slot,supportCardId:supports[i]}));
+  const score=song.calculate({...draft,slots,modifiers});
+  for(const metric of Object.keys(maxima))maxima[metric]=Math.max(maxima[metric],score[metric]);
+ }
+ for(const [objective,metric] of [['maximum_song_score','maximumScore'],['expected_song_score','expectedScore']]){
+  const result=await optimizeChallenge({...f,objective,constraints:{leaderId:'member-card-3'},maxEvaluations:100});
+  assert.equal(result.certifiedSearch.bestProven,true,JSON.stringify(result.certifiedSearch));
+  assert.equal(result.results[0].value,maxima[metric]);
+ }
+});
+
+test('a conditional leader conflicting with a required character cannot invalidate other leaders',async()=>{
+ const f=fixture(2),t=f.rules.tables;
+ f.inventory.growth['member-card-6'].rank=1;
+ t.MemberCard.find(row=>row._id===6)._leaderSkillID=991;
+ t.SkillCumulativeCondition.push({_id:991,_skillCumulativeConditionType:3000,_conditionValues:[1],_conditionTargetIDs:[3],_maxCumulativeCount:2});
+ t.LeaderSkillEffect.push({_id:991,_leaderSkillID:991,_level:1,_skillEffectType:1501,_effectValue:2400,
+   _skillConditionGroup:0,_skillCumulativeConditionID:991,_skillTargetIDs:[]});
+ const constraints={requiredMemberIds:f.inventory.memberCardIds.slice(0,4)};
+ const result=await optimizeChallenge({...f,constraints,maxEvaluations:0});
+ assert.equal(result.certifiedSearch.bestProven,true);
+ assert.ok(result.results.every(row=>row.draft.slots.every(s=>s.memberCardId!=='member-card-6')));
 });

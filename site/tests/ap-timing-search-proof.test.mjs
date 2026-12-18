@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {timingFixture,fixedBoostTimingFixture} from './helpers/ap-timing-fixture.mjs';
 import {createApTimingCalculator,apTimingPerformance,apTimingClocks} from '../../packages/scoring/scoring-rules/ap-timing-plan.mjs';
+import {createApTimingReplay} from '../../packages/scoring/scoring-rules/ap-timing-replay.mjs';
 import {createPerformanceSongCalculator} from '../../packages/scoring/scoring-rules/formal-performance-replay.mjs';
 import {createFormalSongCalculator} from '../../packages/scoring/scoring-rules/formal-song-score.mjs';
 import {createFormalSkillResolver} from '../../packages/scoring/scoring-rules/formal-skills.mjs';
@@ -22,14 +23,40 @@ test('score-only AP replay equals the full frame-by-frame replay, including roll
     const empty={order:[0,1,2,3,4],adjustments:[]};
     const calculator=createPerformanceSongCalculator(rules,chart,{performance:apTimingPerformance(timeline,empty)});
     const prepared=calculator.prepare(draft);
+    const score=createApTimingReplay(rules,timeline,prepared);
     for(const frameRate of [60,120])for(const phaseMs of [0,1/6,frameRate===60?16.5:8.166666666666666]){
       for(const order of [[0,1,2,3,4],[4,3,2,1,0]])for(const offsets of [[0],[-40,20],[20,-20,0]]){
         const adjustments=timeline.events.filter(e=>e.type===1 && e.kind==='authored').map((e,i)=>({scoreIndex:e.scoreIndex,timingOffsetMs:offsets[i%offsets.length]}));
         const replay=calculator.withPerformance(apTimingPerformance(timeline,{order,adjustments},{frameRate,phaseMs}));
-        assert.equal(replay.calculateScore(draft,prepared),replay.calculate(draft).expectedScore,`${make.name} ${frameRate} ${phaseMs} ${order} ${offsets}`);
+        const expected=replay.calculate(draft).expectedScore;
+        const label=`${make.name} ${frameRate} ${phaseMs} ${order} ${offsets}`;
+        assert.equal(replay.calculateScore(draft,prepared),expected,label);
+        assert.equal(score({order,adjustments},{frameRate,phaseMs}),expected,label);
       }
     }
   }
+});
+
+test('generated AP scores match every clock and bias with dense, reversed and simultaneous inputs',()=>{
+  const {rules,chart,draft}=timingFixture();
+  chart.notes=[944,971,991,1001,1011,1011,1039,1050,1078,1090,1120,1159,1180,1210].map((tick,i)=>
+    ({id:String(i),type:'tap',tick,position:(i%4)*4,size:4}));
+  rules.tables.LiveComboScoreBonus=[{_comboBonusType:0,_requiredComboCount:3,_bonusFactor:.3}];
+  for(const row of rules.tables.LiveSkillEffect){row._effectValue=3001;row._activationTimeSecond=.109;}
+  const timeline=createFormalSongCalculator(rules,chart).timeline;
+  const plan={order:[0,1,2,3,4],adjustments:timeline.events.map(({scoreIndex})=>
+    ({scoreIndex,timingOffsetMs:scoreIndex%2===0?20:-40}))};
+  const engine=createPerformanceSongCalculator(rules,chart,{performance:apTimingPerformance(timeline,plan)});
+  const prepared=engine.prepare(draft),score=createApTimingReplay(rules,timeline,prepared);
+  for(const frameRate of [60,120])for(const phaseMs of apTimingClocks(frameRate))for(const biasMs of [-5,0,5]){
+    const condition={frameRate,phaseMs,biasMs};
+    const replay=engine.withPerformance(apTimingPerformance(timeline,plan,condition));
+    assert.equal(score(plan,condition),replay.calculate(draft).expectedScore,JSON.stringify(condition));
+  }
+  const outside={...plan,adjustments:[{scoreIndex:0,timingOffsetMs:200}]};
+  assert.equal(score(outside,{frameRate:60}),null);
+  prepared.skills[0].supportEffects.push({type:12006,targets:[5],value:3});
+  assert.equal(createApTimingReplay(rules,timeline,prepared),null);
 });
 
 test('complete order/policy score covers independent native replay of every declared uniform policy',()=>{
@@ -80,6 +107,13 @@ test('AP pairing bounds and the completed certificate cover an independent compl
     const candidate=structuredClone(draft);candidate.slots[0].supportCardId=`support-card-${a}`;candidate.slots[1].supportCardId=`support-card-${b}`;
     rows.push({draft:candidate,value:score.calculate(candidate).expectedScore,keys:new Set(candidate.slots.map(s=>`${s.memberCardId}|${s.supportCardId}`))});
   }
+  for(const {draft:candidate,value,keys} of rows){
+    const edges=model.edges.filter(e=>keys.has(e.key));
+    const state={leader:model.leader,required:[...keys],forbidden:[]};
+    const solved=maximumPairing({edges,required:state.required});
+    const upper=bound.withPolicyCutoff(state,{...model,edges},solved,()=>candidate,value);
+    assert.ok(upper>=value,`${upper} < ${value}`);
+  }
   const root={leader:model.leader,required:constraints.lockedPairs.map(s=>`${s.memberCardId}|${s.supportCardId}`),forbidden:[]};
   const solve=state=>maximumPairing({edges:model.edges,requiredMembers:[model.leader],required:state.required,forbidden:state.forbidden});
   const solution=solve(root);
@@ -95,6 +129,28 @@ test('AP pairing bounds and the completed certificate cover an independent compl
   assert.equal(result.certifiedSearch.scope,'team_for_chart_ap_policies');
   const unsupported=structuredClone(pairSkills);unsupported.values().next().value.liveEffects[0].release=[5];
   assert.equal(createApTimingScoreBound({rules,song,pairSkills:unsupported,input}),null);
+});
+
+test('a robust AP bound can reject a nominal high score without lowering the independent window bound',async()=>{
+  const {rules,chart,draft}=timingFixture();
+  // At 150 BPM these automatic hold ticks land exactly on 60 Hz frames at
+  // phase zero. A different alignment delays cumulative handle replacement.
+  chart.bpmEvents[0].bpm=150;
+  chart.notes=[{id:'hold',type:'long',nodes:[{tick:1200,position:0,size:4},{tick:2640,position:0,size:4}]}];
+  const constraints={leaderId:draft.slots[2].memberCardId,lockedPairs:draft.slots};
+  const input=resolveSearchInput(rules,draft,{scope:'selected',constraints});
+  const [model]=await compilePairingModels(rules,input),resolve=createFormalSkillResolver(rules,{dynamic:true});
+  const state={leader:model.leader,required:draft.slots.map(s=>`${s.memberCardId}|${s.supportCardId}`),forbidden:[]};
+  const solution=maximumPairing({edges:model.edges,required:state.required});
+  const pairSkills=new Map(solution.edges.map(e=>[e.key,resolve({slots:[{memberCardId:e.member,supportCardId:e.support}],modifiers:draft.modifiers})[0]]));
+  const song=createFormalSongCalculator(rules,chart);
+  const bound=createApTimingScoreBound({rules,song,pairSkills,input,legacyFactor:Infinity,jointPowerBound:true});
+  const team={...model,edges:solution.edges};
+  const plan=createApTimingCalculator(rules,chart).calculate(draft).apTimingPlan;
+  const nominal=plan.rates[0].referenceScore;
+  const upper=bound.withPolicyCutoff(state,team,solution,()=>draft,nominal);
+  assert.ok(plan.score<=upper && upper<nominal);
+  assert.ok(bound(state,team,solution,()=>draft)>=nominal);
 });
 
 test('AP upper bound covers exact independent key windows straddling skill activation',async()=>{

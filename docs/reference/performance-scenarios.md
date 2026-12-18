@@ -49,13 +49,18 @@
 | 判定窗口、损血与得分百分比 | `LiveJudgementTiming`、`LiveJudgementParameter`；合成谱面逐一测试 GREAT／GOOD／BAD／MISS | 未重建触屏命中、长条按压及自动子音符调度。时机情景属于规则表参考模型 |
 | 普通连击、生命、迟到输入 | 复用既有 `createComboReplay`、`createLifeReplay`；原生方法样本 `formal-performance-state-native.json`；新测试比较普通与激奏的迟到输入 | 不把普通 FC 标签推定为 JUST 水平 |
 | 普通技能生命周期 | 恢复、生命条件得分、转换激活／过期、判定解除和累计加分统一使用 `createOrdinarySkillLifecycle`；两种模式共同调用；原测试全部保留 | 同帧输入先执行，恢复先于生命条件得分检查，旧转换在过期帧的输入中仍参与 |
+| 普通支援技 LIFE 减少无效（3003） | 普通与激奏共用判定和生命命令。正向条件 1020 以 BAD 为上限，根据实际配对和留影阶数选择保护时长，整曲最多发动一次 | 只处理该判定触发形式。保护期间仍保留实际判定及断连，激奏 COMBO 保护另行计算 |
 | 激奏动态生命条件 | 运行时读共享生命；高低生命分支测试 | 未测实机所有混合技能排列 |
 | 激奏扩窗 4004 | 原有 float32 百分比窗口逻辑，原始操作情景测试激活前后变化 | 明确判定文件保留原判定，不凭空增加 JUST |
 | 激奏转换 12006／13005 | 使用 Master 的实际目标判定与次数；仅成功转换消耗；13005 的正式目标包含 PERFECT 到 MISS | 普通转换先于激奏转换的混合排序仍需实机对照；不从技能文案推导排序 |
 | COMBO 断连与保护 12004 | build 25 `GekisouController.RecalculateBonusDependentCounts` 0x55d66b8：0x55d6d20..0x55d6d54 使 3..6 增加任务连击并更新最大值；0x55d6e7c..0x55d6e88 使未保护的 1/2 重置当前值、保留最大值。0x55d6e08..0x55d6e60 消耗所有匹配保护项 | 保护只保留任务连击，失误不增加任务连击，也不修复普通连击和生命。COMBO 排名使用最大任务连击，当前任务连击另行输出 |
 | LUCK／JUST／任务加成／结算 | 保留现有原生时间、抽奖、排名奖励与延迟确认实现；非 AP 判定进入 LUCK 基础点数和 PERFECT 数统计 | 对手是输入情景，不提供无依据的个人胜率 |
 
-普通技能还支持按 PERFECT／JUST 每 N 次增加倍率（2001），分别读取累计次数上限和效果值上限；激活帧也读取当前帧判定，更新时撤销旧句柄再添加新句柄，结束后撤销当前值。理想 AP 与非 AP、普通与激奏共用生命周期，AP 不直接套用最大倍率。判定解除条件（1020）在执行状态检查，采用本帧最后一个匹配音符的谱面时间；激活帧及紧接的 ExecuteFrame 不检查解除。开局静态乐队条件、执行上限为一次的 BAD／MISS 到 GOOD 转换按成功转换消耗，次数耗尽后不随成员技能重新发动。尚未支持的执行重置条件仍明确拒绝。
+普通技能还支持按 PERFECT／JUST 每 N 次增加倍率（2001），分别读取累计次数上限和效果值上限；激活帧也读取当前帧判定，更新时撤销旧句柄再添加新句柄，结束后撤销当前值。理想 AP 与非 AP、普通与激奏共用生命周期，AP 不直接套用最大倍率。判定条件 1020 匹配目标及以下的有效判定（含目标）。成员额外加分的解除在执行状态检查，采用本帧最后一个匹配音符的谱面时间；激活帧及紧接的 ExecuteFrame 不检查解除。开局静态乐队条件、执行上限为一次的 BAD／MISS 到 GOOD 转换按成功转换消耗，次数耗尽后不随成员技能重新发动。尚未支持的执行重置条件仍明确拒绝。
+
+普通留影生命保护（3003）目前支持由 BAD 及以下有效判定触发、按所配成员乐队选择时长、全曲限一次的组合。Global 客户端的 `SkillConditionType.NoteJudgementLessEqualTarget` 对应 1020，`SkillEffectType.LifeGuard` 对应 3003。比较器按 MISS、BAD、GOOD、GREAT、PERFECT、JUST 顺序比较。普通和激奏回放均在转换、判定伤害结算后检查，按触发帧最后一个匹配音符的谱面时间开始保护。触发帧已扣的 LIFE 保留，保护期间后续伤害免除，原判定与断连保留，保护不计入恢复量。到期后不重复触发。此处依据客户端静态检查和合成回放，仍需核对实机迟到输入与混合技能顺序。
+
+留影「熙来攘往」的保护时长取决于乐队和阶数。MyGO!!!!! 配对的 1–5 阶时长依次为 5、6、7、8、10 秒，其他乐队为 2.5、3、3.5、4、5 秒。判定比较及保护命令顺序参考 Global 1.1.0 的 `SkillConditionCheckerFactory.CreateNoteJudgementChecker`、`LifeGuardApplier` 和 `LiveLifeController.AddCommand`。以上为本地回放规则，尚未与当前客户端逐音符对账。
 
 累计倍率的替换命令使用更新帧的音乐时间，音符仍按谱面时间查询倍率。即使有效判定全部为 PERFECT，帧时钟的对齐方式和输入发生在哪一帧也可能改变计入技能的次数，以及跨过门槛的音符是否吃到新倍率。默认 AP 的最高／最低分固定理想输入，只遍历技能顺序，不覆盖这些时机变化。`scoring-content-compatibility.test.mjs` 用合成谱面验证同队、同综合力、同最优顺序下，全 PERFECT 的时钟平移和提前输入可以产生不同分数；移除累计技能后同一组情景保持同分。构造情景可以检验机制，不能据此认定某次实测采用了同样的输入时机，整场对账仍需真实输入记录。
 
@@ -76,7 +81,7 @@ COMBO 排名发送链已核对：`MultiLiveStatePlayingStateNode.OnTryConnectGek
 | 代表技能（Lv.5） | 数据与当前执行口径 | 已复现的区分案例 | 证据结论 |
 | --- | --- | --- | --- |
 | 「GREAT IDEA!!!!!」，激奏留影技能 76 | 文案写下一次 PERFECT；效果行 755／760 的目标为 PERFECT 至 MISS。仅成功转换消耗额度 | MyGO 成员累计 30 次 PERFECT 后，五种目标分别都可转为 JUST；原本 JUST 不消耗待用次数 | 数据与实现一致，文案描述范围较窄；不以文案缩小执行选择器 |
-| 「雨过天晴，指动琴鸣」，激奏技能 13 | 文案写 COMBO 保持在 25 以上。效果行 65 使用条件 7005、触发类型 2、无显式解除；当前运行时达标后保留 +5 | 25 次 PERFECT 后 MISS 清零，下一次 PERFECT 获得 6 点任务 COMBO | 当前实现存在已确认偏差：同版原生持续型更新器在门槛不满足时撤销，重新满足时重新安装；详见下节原生验证 |
+| 「雨过天晴，指动琴鸣」，激奏技能 13 | 效果行 65 按当前任务 COMBO ≥25 维持 +5 | 未保护的 MISS 清零后，下一帧检查撤销加成，再次达标后重新安装 | 单门槛原生命令及计数回放见下节 |
 | 「想留下的诗歌，真诚地传达给你」，激奏技能 16 | 效果行 80／85 在 JUST 区段进入时按 LIFE 选额外 +1／+3；≥700 选高分支，之后不切换 | 进入时 699、首个 JUST 时 700 仍 +1；反向仍 +3。进入时 700、之后降到 600，首个 JUST 总计 4；若伤害发生在进入帧、技能阶段前，则选低分支，总计 2 | 数据与实现支持进入帧技能阶段读取 LIFE；“第 1 次 JUST 开始”可解释为首次收益，不必解释为发动事件 |
 
 执行位置分别为 [转换操作](../../packages/scoring/scoring-rules/gekisou-effect-operators.mjs)、[条件程序](../../packages/scoring/scoring-rules/skill-condition-program.mjs)、[生命周期](../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs)与[逐帧阶段](../../packages/scoring/scoring-rules/gekisou-frame-replay.mjs)。触发类型 2 当前仅对含 RUSH 的激活分支执行持续条件失效检查；对技能 13 的零持续时间 COMBO 门槛组合，这与下述原生证据不一致。同一遗漏涉及技能 12、18、19，范围见[全量影响核查](#持续条件遗漏全量影响核查)。
@@ -101,7 +106,7 @@ build 25 的静态映射与原生执行确认：技能 13 达标时获得 +5，�
 
 代表序列为 `24 → 25 → 30 → 0 → 0 → 24 → 25 → 30 → 24 → 25`：第一次达标添加 +5，保持满足不重复添加，0／24 撤销；再次 25 恢复 +5。结束后的下一更新即重新达标时，也能先清理后恢复。安装命令使用最后一次 COMBO 判定时间；撤销命令使用当前更新时刻。该验证不能把条件检查时刻等同于原始 MISS 输入时刻。
 
-同样的合成 COMBO 序列喂给当前运行时，15 次更新有 7 次加成状态不一致：原生已撤销，运行时仍保留 +5。现有执行器不在本次修订范围，已知不一致的支持限制见[消费方契约](skill-semantics.md#combo-差异对消费方的影响)。直接原生回放限定于已校验的单 COMBO 门槛、零持续时间、无额外资格／解除、无次数上限组合；同一执行路径的其他命中及组合依据见下节，带时长和有限预算的其他技能不能直接外推。
+[执行器回归](../../site/tests/gekisou-trial-combo.test.mjs)逐次比对同一合成序列的 15 次触发、撤销与重入。单门槛原生证据限定于零时长、无限次且无额外资格和解除的组合。
 
 在提供本地私有输入的环境复跑：
 
@@ -118,7 +123,7 @@ PYTHONPATH=analysis python3 analysis/crypto/verify_gekisou_combo_threshold_nativ
 
 组合依据：build 25 `SkillConditionCheckerFactory.CreateAndChecker`（`0x55f3de0`）逐条构造检查器，在 `0x55f4148..0x55f4154` 以组合类型 1 构造 `SkillConditionCheckers`。其 `Check`（`0x55f61b0`）在 `0x55f62ec..0x55f62f0` 对任一子条件为假的 AND 返回失败；`0x55f62c4..0x55f62d4` 聚合的是子检查器的命中数最大值，供 `SkillExecuteTriggerResult.HitCount` 使用，不是时间戳。结合持续型路由，不能将 LIFE 仅当首次资格、或将其中的 COMBO 条件视为一次性达标。双效果原生验证见下节。
 
-[只读全量核查脚本](../../scripts/audit_gekisou_sustained_conditions.mjs)枚举五表及全部类型 2，并直接调用未改动的正式编译器／执行器，覆盖 4 技能的 Lv.1–5；18／19 分别探测 LIFE 下跨、上跨和 COMBO 清零，共 40 组，40 组均有契约状态差异。技能 12 无成员引用，使用临时绑定加载真实效果行。脚本中的期望值是契约状态目标，不是独立原生输出，也未计算整曲分差。
+[全量核查脚本](../../scripts/audit_gekisou_sustained_conditions.mjs)覆盖 4 技能的 Lv.1–5，共 40 组契约序列，当前额外计数及触发时间均与预期一致。技能 12 使用临时成员绑定加载真实效果行。
 
 ```sh
 # 正式快照：全量枚举与当前执行器复现
@@ -127,7 +132,7 @@ node scripts/audit_gekisou_sustained_conditions.mjs
 node scripts/audit_gekisou_sustained_conditions.mjs /private/master
 ```
 
-输出的 `casesWithMismatch` 表示已知缺陷仍可复现，不是测试通过数。适配后应将下述原生命令预期接入正式运行时回归，并补重复来源和完整计数回算。原生代表案例与全量 40 组契约探针是不同证据，不合并成“全部客户端验证通过”。
+`casesWithMismatch` 统计与契约不一致的序列数。契约探针与原生回放范围分别统计。
 
 ### LIFE 与 COMBO 复合条件原生验证
 
@@ -155,7 +160,7 @@ PYTHONPATH=analysis python3 analysis/crypto/verify_gekisou_life_combo_native.py 
   --output /tmp/gekisou-life-combo-native.json
 ```
 
-当前 JavaScript 的 `compileSkillConditions.timestamp` 仍对含 7005 的 AND 使用最后判定时间；两张代表卡的首次发动探针均输出 980 ms，而同输入的原生结果为 1020 ms。该时点差异与持续条件残留分别进入[执行契约](skill-semantics.md#技能-1819复合条件与同帧换档)，即使没有断连／跨档也不能只凭状态值一致宣布分数不受影响。
+正式回放按根条件选择安装时刻。最后判定 980 ms、检查 1020 ms 时，18／19 在 1020 ms 安装。双效果两种顺序共 300 次更新与原生命令和活动加成一致。
 
 ## 已发布激奏效果清单
 

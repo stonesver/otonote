@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveEventArtwork } from '../src/lib/event-artwork.mjs';
-import { collectEventCards } from '../src/lib/event-card-model.mjs';
+import { collectCatalogEventCards } from '../src/lib/event-card-model.mjs';
 
 const release = 'global-release';
 const asset = (id, sourceReleaseId = release) => ({ sourceReleaseId, previewUrl: `/content/${sourceReleaseId}/${id}.webp` });
@@ -12,15 +12,16 @@ const fixture = () => {
     pickupCards: [], achievements: [], exchanges: [], ranking: { rewards: [] }, challengeSongs: [],
     effects: [75, 76, 77].flatMap(supportCardId => [1, 2].map(bonusType => ({ bonusType, constraints: { supportCardId } }))),
   };
-  const cards = collectEventCards(event, (resourceType, resourceId) => ({
-    resourceType, resourceId, rarity: resourceId === 77 ? 3 : 4,
-  }));
+  const cards = collectCatalogEventCards(event, {
+    supportCards: [75, 76, 77].map(masterId => ({masterId, rarity: masterId === 77 ? 3 : 4})),
+  });
   const supportArtworks = new Map([74, 75, 76, 77].map(id => [id, asset(`snapshot-${id}`)]));
   return { event, cards, supportArtworks };
 };
 
 test('missing event background uses a stable same-event SSR snapshot', () => {
   const { event, cards, supportArtworks } = fixture();
+  assert.equal(cards.find(card => card.resourceId === 75).sources.length, 0);
   cards.reverse();
   const before = structuredClone(cards);
   const artwork = resolveEventArtwork(event, { cards, supportArtworks });

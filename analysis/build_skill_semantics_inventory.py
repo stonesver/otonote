@@ -35,6 +35,7 @@ OPS = {
     2001: ('score.cumulative_rate', '累计得分加成', 'basis_point_per_step'),
     2004: ('score.target_judgement_rate', '指定判定得分加成', 'basis_point'),
     3001: ('life.recover', '恢复 LIFE', 'life_point'),
+    3003: ('life.guard', '生命保护', 'unused_raw_value'),
     3004: ('life.damage_reduction', '生命伤害减轻', 'basis_point'),
     4004: ('judgement.window_expand', 'JUST 判定窗口扩张', 'basis_point'),
     11001: ('luck.note_gauge_gain', '音符提供抽选槽量增加', 'basis_point'),
@@ -50,7 +51,7 @@ OPS = {
     15000: ('paired_member.duration_extend', '所配成员技能延长', 'millisecond'),
 }
 PREDICATES = {
-    1020: 'effective_judgement_matches', 1030: 'effective_judgement_interval',
+    1020: 'effective_judgement_at_most', 1030: 'effective_judgement_interval',
     2001: 'life_at_least', 3000: 'formation_has_matching_member',
     4010: 'paired_member_skill_activation', 4011: 'random_chance_percent',
     5000: 'paired_member_band_matches', 7000: 'lottery_result_equals',
@@ -60,8 +61,6 @@ PREDICATES = {
 REASONS = {
     'leader_cumulative_required': '本来源版本尚无累计条件 ID=0 的默认求值依据；保留原码，不从其他版本自动继承倍率 1',
     'leader_zero_cumulative_runtime_mismatch': 'global build 86 的累计条件 ID=0 返回恒等倍率 1；当前网站执行器却拒绝。需补该分支及搜索上界，不能修改原始 1503 或伪造人数计数器',
-    'combo_threshold_lifetime_runtime_mismatch': '修复持续条件失效撤销、清理重入及双档切换；接入原生命令回归',
-    'compound_trigger_timestamp_runtime_mismatch': '按根 AND 检查器取当前更新时间，不继承子 COMBO 判定时间',
     'missing_effects': '只有父定义／卡片引用，没有效果行，不能补成无效果',
     'new_combination_review': '组合未出现在基线快照；登记现有实现／测试证据或补组合回归后再开放自动接入，不等于必然缺实现',
     'ordinary_trigger_adapter': '普通执行器需支持该触发程序；现有路径只接受成员发动或受限开局条件',
@@ -230,15 +229,24 @@ class Inventory:
         elif family in ['LiveSkill', 'SupportSkill']:
             lifetime = 'instant' if op == 3001 else 'duration_modifier' if op == 15000 else 'timed'
             if family == 'SupportSkill':
-                if op not in [15000, 12006, 3001, 2001]:
+                guard = (op == 3003 and typ == 1 and len(trigger) == 1 and trigger_types == {1020}
+                         and trigger[0]['positive']
+                         and [s.get('allOf', {}).get('judgement') for s in trigger[0]['targets']['selectors']] == [2]
+                         and row['_effectExecuteLimitCount'] == 1 and duration > 0
+                         and not row['_effectLimitCount'] and not row['_effectExecuteLimitResetConditionGroup']
+                         and not row['_skillReleaseConditionGroup'] and not row['_skillTargetIDs']
+                         and not row['_effectValue'] and not row['_maxEffectValue'] and not cumulative)
+                if guard:
+                    timestamp = 'last_matching_judgement'
+                if not guard and op not in [15000, 12006, 3001, 2001]:
                     adapters.add('ordinary_operator_adapter')
                 startup = op == 12006 and row['_effectExecuteLimitCount'] == 1 and trigger_types == {5000} and row['_skillTriggerConditionGroup'] == row['_skillConditionGroup']
-                if trigger_types != {4010} and not startup:
+                if trigger_types != {4010} and not startup and not guard:
                     adapters.add('ordinary_trigger_adapter')
                 if startup:
                     lifetime = 'startup_limited_conversion'
                 gs = programs['eligibility']['anyOf']
-                if gs and not (len(gs) == 1 and len(gs[0]['allOf']) == 1 and gs[0]['allOf'][0].get('code') in [2001, 5000]):
+                if gs and not (len(gs) == 1 and len(gs[0]['allOf']) == 1 and gs[0]['allOf'][0].get('code') in ([5000] if guard else [2001, 5000])):
                     adapters.add('ordinary_condition_adapter')
         else:
             lifetime = 'instant' if op in [11002, 11003] else 'timed' if duration else 'until_section_end_or_release'
@@ -258,9 +266,11 @@ class Inventory:
                 timestamp = 'last_combo_judgement' if pure else 'current_skill_update_root_AND'
                 if len(programs['trigger']['anyOf']) > 1:
                     issues.add('combo_OR_lifecycle_and_root_time')
-                adapters.add('combo_threshold_lifetime_runtime_mismatch')
-                if not pure:
-                    adapters.add('compound_trigger_timestamp_runtime_mismatch')
+                if (typ != 2 or duration or trigger_types - {7005, 2001} or
+                        row['_effectExecuteLimitCount'] or row['_effectLimitCount'] or
+                        row['_skillConditionGroup'] or row['_skillReleaseConditionGroup'] or
+                        row['_effectExecuteLimitResetConditionGroup']):
+                    issues.add('new_combo_lifecycle_combination')
         setting = next((s for s in self.t['SkillEffectSetting'] if s['_skillEffectType'] == op), None)
         if not setting:
             issues.add(f'missing_effect_phase:{op}')
@@ -285,7 +295,7 @@ class Inventory:
                            else 'task_judgement_replay_from_command_time' if op in [12000, 13000, 13002, 12004]
                            else 'lottery_settlement' if op == 11005
                            else 'paired_member_skill_duration' if op == 15000
-                           else 'next_damage' if op == 3004
+                           else 'next_damage' if op in [3003, 3004]
                            else 'note_evaluation_while_active',
                            'conditionReadAt': 'skill_phase' if family.startswith('Gekisou') else 'formation' if family == 'LeaderSkill' else 'ordinary_skill_phase'},
                 'budgets': {'activationLimit': row.get('_effectExecuteLimitCount', 0),
@@ -395,6 +405,8 @@ def annotate(snapshot, baseline, combination_review=None):
                        'scope': 'same_path_parameter_inference' if skill['skillId'] == 12 else 'Lv5_direct_other_levels_same_path' if skill['skillId'] == 13 else 'all_5_levels_both_orders_within_300_update_fixture',
                        'fixture': 'gekisou-combo-threshold-native.json' if skill['skillId'] in [12, 13] else 'gekisou-life-combo-native.json',
                        'versionRelation': 'same_snapshot' if snapshot['sourceVersion'] == 'global-1.0.1-25-code-v6' else 'identical_data_not_new_client_verification'}]
+        if not native and skill['family'] == 'GekisouSkill' and skill['skillId'] in NATIVE_CLOSURES:
+            review.append('changed_combo_closure')
         skill['evidence'] = {'dataDeclared': True, 'implementationMapping': 'source_inspected_not_full_skill_execution',
                              'nativeFieldEvidence': native, 'wholeSkillClientVerification': 'not_claimed',
                              'generalBoundary': 'mixed_scheduler_and_cross_version_client_evidence_scoped_separately'}

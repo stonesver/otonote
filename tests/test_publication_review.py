@@ -411,6 +411,21 @@ class AllowlistCommonProjectionTests(AllowlistFixture):
         from tools.content_publication import write
         write(bundle / 'supplemental-data/zh-CN/immersive-scenes.json', {'scenes': []})
 
+    def test_recompile_only_rebuilds_an_already_published_batch(self):
+        with self.assertRaisesRegex(ValueError, 'fully published'):
+            self.decide('publish', 'recompile-approved')
+        self.decide('publish', 'remaining')
+        self.process()
+        before = review.read_allowlist(self.public, 'global')[0]['entities']
+        current = self.public.get('content/current.json')
+        with self.assertRaisesRegex(ValueError, 'fully published'):
+            self.decide('withdraw', 'recompile-approved')
+        queued = self.decide('publish', 'recompile-approved')
+        self.assertEqual(queued['operation']['keys'], [])
+        self.assertEqual(self.process()['status'], 'published')
+        self.assertNotEqual(self.public.get('content/current.json'), current)
+        self.assertEqual(review.read_allowlist(self.public, 'global')[0]['entities'], before)
+
     def test_common_only_candidate_requires_explicit_publish_with_empty_selection(self):
         self.assertIn('supplemental/immersive-scenes.json', self.row['summary']['changedProjections'])
         self.assertTrue(all(item['state'] == 'published' for item in self.row['summary']['items'].values()))

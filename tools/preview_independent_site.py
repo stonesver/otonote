@@ -1,5 +1,6 @@
 """Read-only loopback preview of independently built code and content stores."""
 import argparse
+import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -9,7 +10,7 @@ import os
 import re
 
 
-def handler(code, content, rendered=None, growth_upstream=None, notices=None):
+def handler(code, content, rendered=None, growth_upstream=None, notices=None, band_icons=None):
     upstream = urlsplit(growth_upstream) if growth_upstream else None
     if upstream and (upstream.scheme != 'http' or upstream.hostname != '127.0.0.1'
                      or not upstream.port or upstream.path or upstream.query
@@ -17,6 +18,16 @@ def handler(code, content, rendered=None, growth_upstream=None, notices=None):
         raise ValueError('growth_upstream_must_be_loopback_http')
     code, content = Path(code).resolve(), Path(content).resolve()
     identity = json.loads((code/'code-release.json').read_text())['codeId']
+    # Older content snapshots predate the independently published badges.
+    # Only expose the pinned files, never the rest of the local art directory.
+    badges = {}
+    if band_icons:
+        inventory = json.loads((Path(__file__).resolve().parents[1]/'site/src/lib/arena-band-icons.json').read_text())
+        for name, digest in inventory['files'].items():
+            icon = Path(band_icons).resolve()/Path(name).name
+            if hashlib.sha256(icon.read_bytes()).hexdigest() != digest:
+                raise ValueError(f'Unexpected band icon digest: {icon.name}')
+            badges[f"/content/static/{inventory['releaseId']}/{name}"] = str(icon)
     rendered = Path(rendered).absolute() if rendered else None
     notices = Path(notices).resolve() if notices else None
     class Preview(SimpleHTTPRequestHandler):
@@ -160,6 +171,8 @@ def handler(code, content, rendered=None, growth_upstream=None, notices=None):
 
         def translate_path(self, path):
             path = unquote(urlsplit(path).path)
+            if path in badges:
+                return badges[path]
             render_root = rendered.resolve() if rendered else None
             if path.startswith('/content/'):
                 root, name = content, path[len('/content/'):]
@@ -194,6 +207,7 @@ if __name__ == '__main__':
     parser.add_argument('--port',type=int,default=4321)
     parser.add_argument('--rendered',type=Path)
     parser.add_argument('--notices',type=Path,help='Optional exported public.json; never a drafts file')
+    parser.add_argument('--band-icons',type=Path,help='Directory containing the five reviewed circular band icons')
     parser.add_argument('--growth-upstream', help='Optional loopback gateway, e.g. http://127.0.0.1:18765')
     args=parser.parse_args()
-    ThreadingHTTPServer(('127.0.0.1',args.port),handler(args.code,args.content,args.rendered,args.growth_upstream,args.notices)).serve_forever()
+    ThreadingHTTPServer(('127.0.0.1',args.port),handler(args.code,args.content,args.rendered,args.growth_upstream,args.notices,args.band_icons)).serve_forever()

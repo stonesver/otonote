@@ -44,10 +44,12 @@ export function createArenaLuckSearch(input, {
 } = {}) {
   const { rules, context, songs, profile, performance: playing, cardScope = 'owned', comparisonTeam = null } = input;
   if (!['reference', 'legacy'].includes(comparisonMode)) throw Error('未知的 LUCK 比较方式');
+  const fixed = input.fixedCandidate;
+  if (fixed) neighbourLimit = 0;
   const reference = comparisonMode === 'reference';
   const summaries = songs.map(({ chart, ...song }) => ({ ...song, chartHash: stableSnapshotHash(chart) }));
   const inputHash = stableSnapshotHash({ rules: stableSnapshotHash(input.sourceRules), profile, cardScope, stage: context, songs: summaries, performance: playing,
-    ...(comparisonTeam ? { comparisonTeam: { name: comparisonTeam.name, slots: comparisonTeam.draft.slots } } : {}), searchVersion: reference ? 'luck-reference-3' : 'luck-4' });
+    ...(fixed ? {fixedTeam:true} : {}), ...(comparisonTeam ? { comparisonTeam: { name: comparisonTeam.name, slots: comparisonTeam.draft.slots } } : {}), searchVersion: reference ? 'luck-reference-4' : 'luck-4' });
   const archives = Array.from({ length: 4 }, () => new Map()), omitted = new Map(), expanded = new Set(), rankingCache = [null, null];
   const rankers = reference ? [null, null] : [0, 1].map(() => createLuckCandidateRanker(summaries));
   const blocks = Array.from({ length: 4 }, () => new Map()), byId = new Map();
@@ -66,7 +68,7 @@ export function createArenaLuckSearch(input, {
   const allIds = () => candidates.filter(c => !omitted.has(c.id)).map(c => c.id);
   function report() {
     const rows = ranked(0), checked = ranked(1), counts = [...archives[0].keys()].map(id => count(id, 0));
-    return { version: reference ? 6 : 4, sourceReleaseId: rules.sourceReleaseId, stage: context, songs: summaries, performance: playing, cardScope,
+    return { version: reference ? 6 : 4, sourceReleaseId: rules.sourceReleaseId, stage: context, songs: summaries, performance: playing, cardScope, fixedTeam:Boolean(fixed),
       poolMode: 'one_difficulty_per_song', weightMeaning: 'evaluation_importance', inputHash,
       method: reference ? 'reference_opponent_regret' : 'expected_rank_envelope', generated: source?.generated ?? 0, evaluated: archives[0].size,
       pendingCandidates: allIds().length - archives[0].size + (source?.pending ?? 0), omitted: [...omitted.values()], candidates: rows,
@@ -156,7 +158,7 @@ export function createArenaLuckSearch(input, {
   async function prepareReferences(bank) {
     if (referenceVersions[bank] >= target(referencePrecision)) return true;
     if (!referenceSource?.complete) {
-      referenceSource = cardScope === 'reference' && !profile && candidateLimit === 32 ? source : await createLuckCandidateSource(rules, null, context, songs, { limit: 32, cardScope: 'reference',
+      referenceSource = !fixed && cardScope === 'reference' && !profile && candidateLimit === 32 ? source : await createLuckCandidateSource(rules, null, context, songs, { limit: 32, cardScope: 'reference',
         onProgress: progress => onProgress?.({ ...progress, phase: 'luck-reference-generate' }), yieldControl, shouldStop: () => stopped });
       if (!referenceSource.complete) return false;
       referenceScenarios = createLuckReferenceTeams(rules, referenceSource.seeds);
@@ -186,7 +188,8 @@ export function createArenaLuckSearch(input, {
       running = true; stopped = false; const started = now(); runStarted = started;
       try {
         if (!source?.complete) {
-          source = await createLuckCandidateSource(rules, profile, context, songs, { limit: candidateLimit, cardScope, preserveSkillTradeoffs: reference, comparisonTeam, onProgress, yieldControl, shouldStop: () => stopped });
+          source = fixed ? {candidates:[fixed],comparisonId:fixed.id,generated:1,complete:true,pending:0}
+            : await createLuckCandidateSource(rules, profile, context, songs, { limit: candidateLimit, cardScope, preserveSkillTradeoffs: reference, comparisonTeam, onProgress, yieldControl, shouldStop: () => stopped });
           candidates = [...source.candidates]; candidates.forEach(row => byId.set(row.id, row));
           if (!source.complete) return report();
           if (!candidates.length) throw Error('当前卡库无法组成完整队伍');

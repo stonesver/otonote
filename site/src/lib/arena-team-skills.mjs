@@ -16,6 +16,15 @@ function effectCopy(effect, rules) {
   const gates = conditions(effect.conditions._skillConditionGroup).filter(c => c._conditionType !== 5000);
   const release = conditions(effect.conditions._skillReleaseConditionGroup);
   const resets = conditions(effect.conditions._effectExecuteLimitResetConditionGroup);
+  const combo = trigger.find(c => c._conditionType === 7005);
+  if (combo && effect.conditions._skillTriggerConditionGroup.length === 1 && combo._isPositive &&
+    trigger.every(c => [7005, 2001].includes(c._conditionType)) && d._skillEffectType === 12000 &&
+    d._skillTriggerType === 2 && !d._activationTimeSecond && !d._effectExecuteLimitCount &&
+    !gates.length && !release.length && !resets.length) {
+    const life = trigger.find(c => c._conditionType === 2001);
+    const tier = life ? ` 且 LIFE ${life._isPositive ? '≥' : '<'} ${life._conditionValues[0]}` : '';
+    return `当前 COMBO ≥ ${combo._conditionValues[0]}${tier} 时，每次额外 +${d._effectValue}`;
+  }
   // Keep the original text when the short template cannot express the whole contract.
   if (Object.values(effect.conditions).some(sets => sets.length > 1)
     || gates.some(c => c._conditionType !== 2001)
@@ -37,12 +46,22 @@ function effectCopy(effect, rules) {
   if ([13000, 12000].includes(type)) return `${prefix}：每次${type === 13000 ? ' JUST' : ' COMBO'} 额外 +${d._effectValue}`;
   if (type === 4004) return `${prefix}：判定窗 +${d._effectValue / 100}%`;
   if (type === 2000) return `${prefix}：得分 +${d._effectValue / 100}%`;
+  if ([12004, 12006].includes(type) && d._effectLimitCount && !d._effectExecuteLimitCount) {
+    const targets = targetNames(d._skillTargetIDs);
+    const action = type === 12004 ? `${targets} 不中断任务 COMBO` : `${targets} → ${judgementNames[d._effectValue]}`;
+    return `${prefix}：${action}（最多 ${d._effectLimitCount} 次）`;
+  }
   if (type === 13005 && interval) {
     const limit = d._effectExecuteLimitCount ? `；${resets.length ? '每段' : '整曲'}最多 ${d._effectExecuteLimitCount} 轮` : '';
     const window = duration === '全段' ? '' : `（${d._activationTimeSecond} 秒内）`;
     const eligibility = gate ? `${gate}：` : '';
     const amount = d._effectLimitCount ? `下 ${d._effectLimitCount} 次` : '后续';
     return `${eligibility}每 ${interval._conditionValues[0]} 次 ${targetNames(interval._conditionTargetIDs)}，${amount} ${targetNames(d._skillTargetIDs)} → JUST${window}${limit}`;
+  }
+  if (type === 2001 && effect.cumulative?._skillCumulativeConditionType === 7001) {
+    const c = effect.cumulative;
+    const cap = Math.min(d._maxEffectValue || Infinity, c._maxCumulativeCount * d._effectValue);
+    return `${prefix}：当前每 ${c._conditionValues[0]} COMBO 得分 +${d._effectValue / 100}%（最多 +${cap / 100}%）`;
   }
   if ([13002, 2001].includes(type) && effect.cumulative?._skillCumulativeConditionType === 1000) {
     const c = effect.cumulative;

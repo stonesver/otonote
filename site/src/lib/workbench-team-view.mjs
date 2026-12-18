@@ -3,6 +3,16 @@ import {teamCardFacets,teamCardFilterOptions} from './team-card-filters.mjs';
 import {attachCardSkillHover} from './calculator-card-ui.mjs';
 import {cardSkillRows} from './calculator-card-model.mjs';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;};
+export function resultSong(data,draft){
+  const track=data.tracks.find(item=>item.id===draft.selectedSongId);
+  if(!track)return null;
+  const row=el('div',null,'tc-song-recap');
+  if(track.jacketUrl){
+    const cover=el('img');cover.src=track.jacketUrl;cover.alt='';row.append(cover);
+  }
+  row.append(el('strong',track.title),el('small',draft.selectedDifficulty?.toUpperCase()));
+  return row;
+}
 export function pairingRelations(member,support) {
   if(!member||!support)return [];
   const a=teamCardFacets(member),b=teamCardFacets(support),out=[];
@@ -20,7 +30,13 @@ export function createWorkbenchTeamView(tool,draft,{showGrowthNote=true}={}) {
     const member=cards('member',slot.memberCardId),support=cards('support',slot.supportCardId);
     for(const [kind,card] of [['member',member],['support',support]]) {
       const face=el('div',null,`score-face score-face--${kind}`);
-      if(card){const state=resolveTeamCardGrowth({card,draft,rules,inventory:tool.inventory??tool.teamWorkspaceContext?.inventory});const view=createTeamCardView(card,{...state,kind,locale:data.locale,data,corners:true});face.append(view);if(rules)attachCardSkillHover(tool,card,view.querySelector('.tw-card-art'),{growth:state.growth,leader:index===2});}
+      if(card){const state=resolveTeamCardGrowth({card,draft,rules,inventory:tool.inventory??tool.teamWorkspaceContext?.inventory});const view=createTeamCardView(card,{...state,kind,locale:data.locale,data,corners:true});face.append(view);
+        if(kind==='member' && tool.closest?.('.tool-studio')) {
+          const name=el('small',card.displayName.split('｜')[0],'tc-member-name');
+          name.title=card.displayName;
+          face.append(name);
+        }
+        if(rules)attachCardSkillHover(tool,card,view.querySelector('.tw-card-art'),{growth:state.growth,leader:index===2});}
       else {const choose=el('button',kind==='member'?'选择成员':'选择留影','task-empty-card');choose.type='button';choose.dataset.openTeamWorkspace='teams';face.append(choose);}pair.append(face);
       if(kind==='member') {
         const links=el('div',null,'task-pair-links');
@@ -38,5 +54,20 @@ export function createWorkbenchTeamView(tool,draft,{showGrowthNote=true}={}) {
   }
   const leader=cards('member',draft.slots[2]?.memberCardId);
   if(leader&&rules){const state=resolveTeamCardGrowth({card:leader,draft,rules,inventory:tool.inventory??tool.teamWorkspaceContext?.inventory});const row=cardSkillRows(leader,rules,state.growth).find(r=>r.kind==='leader');if(row)root.append(el('p',`队长 · ${row.summary}`,'task-leader-skill'));}
+  if((tool.closest?.('.tool-design-system') || tool.localName==='team-center') && tool.localName!=='event-efficiency-tool' && document.querySelector('team-center-nav')){
+    root.dataset.compact='';
+    if(views.length){
+      const en=data.locale==='en';
+      const toggle=el('button',en?'Show growth':'展开养成与配对','tc-expand');
+      toggle.type='button';
+      toggle.setAttribute('aria-expanded','false');
+      toggle.addEventListener('click',()=>{
+        const open=root.toggleAttribute('data-expanded');
+        toggle.setAttribute('aria-expanded',String(open));
+        toggle.textContent=open?(en?'Collapse':'收起详情'):(en?'Show growth':'展开养成与配对');
+      });
+      root.append(toggle);
+    }
+  }
   return root;
 }

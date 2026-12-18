@@ -1,5 +1,19 @@
 import { normalizeGekisouOpponents } from './scoring-rules/gekisou-ranking.mjs';
 
+export function readGekisouControls(root) {
+  const number=key=>Number(root.querySelector(`[data-gekisou-${key}]`).value);
+  const list=key=>[...root.querySelectorAll(`[data-gekisou-${key}]`)].map(n=>Number(n.value));
+  return {timingOffsetMs:number('offset'),frameRate:number('fps'),opponents:readGekisouOpponentInputs(root),
+    ranks:list('rank'),confirmationDelayFrames:list('confirmation'),batches:number('batches'),seed:number('seed')};
+}
+
+export function writeGekisouControls(root,scenario) {
+  writeGekisouOpponentInputs(root,scenario.opponents);
+  for(const [field,selector] of [['timingOffsetMs','offset'],['batches','batches'],['seed','seed'],['frameRate','fps']]) root.querySelector(`[data-gekisou-${selector}]`).value=String(scenario[field]);
+  [...root.querySelectorAll('[data-gekisou-rank]')].forEach((node,i)=>node.value=String(scenario.ranks[i]));
+  [...root.querySelectorAll('[data-gekisou-confirmation]')].forEach((node,i)=>node.value=String(scenario.confirmationDelayFrames[i]));
+}
+
 export function readGekisouOpponentInputs(root) {
   return normalizeGekisouOpponents([...root.querySelectorAll('[data-gekisou-opponent]')]
     .filter(row => row.querySelector('[data-opponent-enabled]').checked)

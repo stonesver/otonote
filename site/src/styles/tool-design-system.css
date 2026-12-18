@@ -405,11 +405,11 @@ body:has(.event-action-dock .event-calculation:not([hidden])) .tw-launcher { bot
 .task-studio.task-studio.tool-design-system[data-tool-kind][data-tool-kind] .task-workbench .event-phase-tabs > button { border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; min-height:32px; padding:5px 2px; color:var(--tool-muted); font-size:12px; }
 .task-studio.task-studio.tool-design-system[data-tool-kind][data-tool-kind] .task-workbench .event-phase-tabs > button[aria-selected=true] { color:var(--tool-accent); border-bottom-color:var(--tool-accent); font-weight:700; }
 .task-studio.task-studio.tool-design-system[data-tool-kind][data-tool-kind] .task-workbench .task-event-plan-result > .event-stage-panel { min-width:0; margin:0; padding:0; border:0; }
-.task-studio.task-studio.tool-design-system[data-tool-kind][data-tool-kind] .task-workbench .event-stage-panel > .event-result-actions { margin:6px 0; }
+.task-studio.task-studio.tool-design-system[data-tool-kind][data-tool-kind] .task-workbench .event-stage-panel > .event-team-column > .event-result-actions { margin:6px 0; }
 @media(min-width:901px) {
 .task-studio.task-studio.tool-design-system[data-tool-kind][data-tool-kind] .task-workbench .event-stage-panel:not(.event-recommendations) { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:12px; }
-.task-studio.task-studio.tool-design-system[data-tool-kind][data-tool-kind] .task-workbench .event-stage-panel > .event-full-team { grid-column:1/-1; }
-.task-studio.task-studio.tool-design-system[data-tool-kind][data-tool-kind] .task-workbench .event-stage-panel > .event-result-actions { grid-column:2; grid-row:1; align-self:center; margin:0; }
+.task-studio.task-studio.tool-design-system[data-tool-kind][data-tool-kind] .task-workbench .event-stage-panel > .event-team-column > .event-full-team { grid-column:1/-1; }
+.task-studio.task-studio.tool-design-system[data-tool-kind][data-tool-kind] .task-workbench .event-stage-panel > .event-team-column > .event-result-actions { grid-column:2; grid-row:1; align-self:center; margin:0; }
 }
 @media(max-width:700px) {
 .task-studio.task-studio.tool-design-system[data-tool-kind][data-tool-kind] .task-workbench .event-alternatives .task-event-plan-sort { gap:4px 8px; }

@@ -157,19 +157,19 @@ function liveRelease(skill) {
   for(const level of skill.levels) for(const grade of [1,2,3,4,5,6]) {
     const {compiled,make}=ordinary(skill,level), lifecycle=make();
     const extra=compiled.liveEffects.find(e=>e.release), base=compiled.liveEffects.find(e=>!e.release);
-    assert.deepEqual(extra.release,[3]);assert.deepEqual(base.targets,[5,6]);
+    assert.deepEqual(extra.release,[1,2,3]);assert.deepEqual(base.targets,[5,6]);
     lifecycle.advance(60,[{judgement:3,timeMs:999}]);
     lifecycle.advance(61,[{judgement:3,timeMs:1010}]);
     assert.equal(lifecycle.skillTrace.filter(x=>x.action==='release').length,0);
     lifecycle.advance(63,[{judgement:grade,timeMs:1040},{judgement:grade,timeMs:1041}]);
     const released=lifecycle.skillTrace.filter(x=>x.action==='release');
-    assert.equal(released.length,grade===3?1:0);
-    if(grade===3) {assert.equal(released[0].effectId,extra.id);assert.equal(released[0].timeMs,1041);}
-    close(lifecycle.commands.reduce((v,c)=>v+(c.perfect??0),0),rate(base.rate*10000)+(grade===3?0:rate(extra.rate*10000)));
+    assert.equal(released.length,grade<=3?1:0);
+    if(grade<=3) {assert.equal(released[0].effectId,extra.id);assert.equal(released[0].timeMs,1041);}
+    close(lifecycle.commands.reduce((v,c)=>v+(c.perfect??0),0),rate(base.rate*10000)+(grade<=3?0:rate(extra.rate*10000)));
     lifecycle.advance(skillEndFrame(clock,1000,base.durationRawMs).frame);
     close(lifecycle.commands.reduce((v,c)=>v+(c.perfect??0),0),0);cases++;
   }
-  return {cases,checks:['all_levels_both_handles','only_GOOD_releases_extra','activation_and_next_frame_skip_release','last_matching_timestamp','expiry_no_double_removal']};
+  return {cases,checks:['all_levels_both_handles','GOOD_or_lower_releases_extra','activation_and_next_frame_skip_release','last_matching_timestamp','expiry_no_double_removal']};
 }
 function conversion(skill) {
   let cases=0;const startup=skill.skillId===75;

@@ -19,8 +19,6 @@
 .team-task-switch { display:flex; gap:22px; border-bottom:1px solid var(--calc-line); margin-bottom:22px; }
 .team-task-switch button { border:0; border-radius:0; background:transparent; padding:13px 0; font:600 14px var(--font-body); color:var(--calc-muted); border-bottom:3px solid transparent; }
 .team-task-switch button[aria-pressed=true] { color:var(--calc-accent); border-bottom-color:var(--calc-accent); }
-.team-help { font-size:12px; padding:16px 0; color:var(--calc-muted); }
-.team-help>.calculator-strategy { margin-top:16px; }
 [data-team-saved] .preset-portfolio { margin:0; border:0; padding:0; }
 .workbench-mode-choices button { min-height:105px; }
 @media(max-width:700px) {

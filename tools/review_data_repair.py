@@ -5,6 +5,7 @@ import os
 import re
 
 from tools.arena_content import validate_arena_publication
+from tools.scoring_content import TRIAL_FIELDS, project_trial_rows
 
 
 TARGETS = {'growth-rules', 'arena-rules'}
@@ -89,7 +90,7 @@ def repair_arena(current, candidate, manifest):
 TRIAL_REPAIR = re.compile(r'trial-rules-([1-9][0-9]*):([a-f0-9]{64})')
 
 
-def read_trial_songs(digest, manifest):
+def read_trial_supplement(digest, manifest):
     from tools.r2_content import S3Bucket
     bucket = S3Bucket.from_environment()
     bucket.bucket = os.environ['R2_PRIVATE_BUCKET']
@@ -100,10 +101,10 @@ def read_trial_songs(digest, manifest):
     if (supplement['region'] != manifest['region'] or
             supplement['masterVersion'] != manifest['releaseRecord']['masterVersion']):
         raise ValueError('reviewed trial songs belong to another Master')
-    return supplement['songs']
+    return supplement
 
 
-def repair_trial(current, candidate, catalog, public_events, event_id, songs):
+def repair_trial(current, candidate, catalog, public_events, event_id, songs, trial_tables=None):
     if any(current.get(key) != candidate.get(key) for key in ('schemaVersion', 'ruleSetVersion', 'native')):
         raise ValueError('trial repair requires the same scoring model')
     tables, incoming = current['tables'], candidate['tables']
@@ -132,6 +133,15 @@ def repair_trial(current, candidate, catalog, public_events, event_id, songs):
     for name in ('TryMusic', 'EventEffect'):
         tables[name] = [r for r in tables.get(name, []) if r['_eventId'] != event_id]
     merge('TryMusic', songs)
+    # Older approved snapshots only have songs. Only an explicit, digest-bound
+    # bundle can replace mission inputs, and only for the requested public event.
+    if trial_tables is not None:
+        for name in TRIAL_FIELDS:
+            rows = trial_tables.get(name)
+            if not isinstance(rows, list) or not rows or any(r['_eventId'] != event_id for r in rows):
+                raise ValueError('trial supplement must contain one complete event')
+            others = [r for r in tables.get(name, []) if r['_eventId'] != event_id]
+            tables[name] = others + project_trial_rows(name, rows)
     member_ids = {row['masterId'] for row in catalog['memberCards']}
     support_ids = {row['masterId'] for row in catalog['supportCards']}
     merge('EventEffect', (r for r in incoming['EventEffect'] if r['_eventId'] == event_id
@@ -159,8 +169,12 @@ def apply_repair(view, locale, target):
             event_id, digest = trial.groups()
             path = view.updated['locales'][locale]['files']['projection/game-modes.json']['path']
             events = json.loads((view.target / path).read_bytes())['events']['records']
-            songs = read_trial_songs(digest, view.manifest)
-            repaired = repair_trial(current, candidate, catalog, events, int(event_id), songs)
+            supplement = read_trial_supplement(digest, view.manifest)
+            if ('trialTables' in supplement and
+                    view.updated['releaseRecord']['masterVersion'] != supplement['masterVersion']):
+                raise ValueError('published trial and supplement belong to different Masters')
+            repaired = repair_trial(current, candidate, catalog, events, int(event_id),
+                                    supplement['songs'], supplement.get('trialTables'))
         else:
             repaired = repair_growth(current, candidate, catalog, view.approved)
     else:

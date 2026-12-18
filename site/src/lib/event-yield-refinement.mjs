@@ -9,7 +9,7 @@ const signature=draft=>draft.slots.map(s=>`${s.memberCardId}|${s.supportCardId}`
  * and the twelve leading neighbours are replayed over all 120 orders. This
  * preserves reward certificates; it does not prove globally optimal scores. */
 export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],results,transformScore,goal,
- scoreCache=new Map(),counters={},scoreUpperFor,signal,yieldControl=async()=>{},onProgress=()=>{}}){
+ scoreCache=new Map(),screenEvaluator,counters={},scoreUpperFor,cardBonus,signal,yieldControl=async()=>{},onProgress=()=>{}}){
  const compare=(a,b)=>compareEventPlans(a,b,goal),rows=[...results].sort(compare);
  if(!rows.length)return rows;
  const characters=new Map(rules.tables.MemberCard.map(r=>[`member-card-${r._id}`,r._characterID])),characterFor=id=>characters.get(id);
@@ -20,8 +20,18 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
  // Bonuses depend on the selected cards, not their pairing or leader. Check
  // every grade: neither rewards nor challenge continuation need be monotone.
  // These are reward bounds only; every retained recommendation is replayed.
+ const bonusKey=draft=>{
+  if(!cardBonus)return signature(draft);
+  let rewardBP=0,eventPointBP=0;
+  for(const slot of draft.slots){
+   const member=cardBonus('member',slot.memberCardId),support=cardBonus('support',slot.supportCardId);
+   rewardBP+=member.rewardBP+support.rewardBP;
+   eventPointBP+=member.eventPointBP+support.eventPointBP;
+  }
+  return rewardBP+':'+eventPointBP;
+ };
  const rewardCeiling=(draft,upper=Infinity)=>{
-  const key=draft.slots.map(s=>s.memberCardId).sort().join('|')+':'+draft.slots.map(s=>s.supportCardId).sort().join('|');
+  const key=bonusKey(draft);
   if(!rewardCeilings.has(key)){
    const bounds=gradeScores.map(value=>({threshold:value,row:transformScore({minimumScore:value,expectedScore:value,maximumScore:value},draft)}));
    rewardCeilings.set(key,bounds.sort((a,b)=>compareEventRewards(a.row,b.row,goal)));
@@ -29,11 +39,12 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
   return rewardCeilings.get(key).find(b=>b.threshold<=upper)?.row;
  };
  const evaluators=new Map();
+ if(screenEvaluator)evaluators.set('screen',screenEvaluator);
  const score=(draft,precision)=>{
   const key=precision+':'+signature(draft);
   if(scoreCache.has(key)){counters.scoreCacheHits=(counters.scoreCacheHits??0)+1;return scoreCache.get(key);}
   if(!evaluators.has(precision))evaluators.set(precision,createCandidateEvaluator({rules,chart,objective:'expected_song_score',
-   eventAdapters,performanceScenario:input.draft.modifiers?.performanceScenario,scorePrecision:precision}));
+   eventAdapters,sparseFactors:true,performanceScenario:input.draft.modifiers?.performanceScenario,scorePrecision:precision}));
   const raw=evaluators.get(precision).score(draft);scoreCache.set(key,raw);
   for(const field of ['scoreCalculations',precision==='full'?'fullScoreCalculations':'screenScoreCalculations'])counters[field]=(counters[field]??0)+1;
   return raw;

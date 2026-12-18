@@ -1,12 +1,11 @@
 ---
+import {teamToolJson} from '../runtime/tool-startup.mjs';
 import "../styles/calculator-workflow.css";
 import CalculatorSongPicker from "./CalculatorSongPicker.astro";
 import GekisouOpponentInputs from "./GekisouOpponentInputs.astro";
-import CalculatorStrategyGuide from "./CalculatorStrategyGuide.astro";
-import {memberCards,supportCards} from "../lib/inventory-catalog";
+import {fixedTeamCards} from '../lib/shared-team-loader.mjs';
 import {bandItemDatabase} from "../lib/band-items";
 import { catalog, getAsset } from "../lib/catalog";
-import { cardDetailProjections } from "../lib/game-card-data";
 import { scoringEvidence } from "../lib/scoring-capability";
 import { globalSystems } from "../lib/global-systems";
 import { activeReleaseContext } from "../lib/release-context";
@@ -17,14 +16,13 @@ import "../styles/task-prototype-theme.css";
 import formalRules from "../data/formal-scoring-rules.json";
 import { scoringRulesAvailable } from "../lib/scoring-release-gate.mjs";
 import ScoringUnavailable from "./ScoringUnavailable.astro";
-import ScoringModelNotice from './ScoringModelNotice.astro';
 
 const rulesAvailable = scoringRulesAvailable(formalRules, catalog.release.id);
 const runtimeUi = getRuntimeUiLabels(activeReleaseContext.locale);
 const vipRanks = globalSystems.sourceReleaseId === catalog.release.id
   ? globalSystems.vipRanks
   : [];
-const clientData = JSON.stringify({
+const clientData = rulesAvailable ? teamToolJson(Astro.locals, {
   ...sharedTeamPresentation(),
   locale:runtimeUi.locale,
   bands:catalog.bands.map(b=>({id:b.masterId,name:b.displayName})),
@@ -33,15 +31,7 @@ const clientData = JSON.stringify({
   sourceReleaseId: catalog.release.id,
   formalRules,
   vipRanks,
-  memberCards,
-  supportCards,
-  projections: [
-    ...cardDetailProjections.memberCards,
-    ...cardDetailProjections.supportCards
-  ].map((projection) => ({
-    cardId: projection.cardId,
-    skillSummaries: projection.skillSummaries
-  })),
+  ...await fixedTeamCards(Astro.locals,catalog,true),
   tracks: catalog.musicTracks,
   charts: catalog.musicCharts.map((chart) => ({
     id: chart.id,
@@ -54,7 +44,7 @@ const clientData = JSON.stringify({
   })),
   evidence: scoringEvidence,
   labels: runtimeUi.scoringResearch
-}).replaceAll("<", "\\u003c");
+}) : '';
 ---
 
 {rulesAvailable ? <scoring-research-workbench class="scoring-research-workbench">
@@ -128,7 +118,6 @@ const clientData = JSON.stringify({
   </div>
 
   </details>
-  <details class="tool-help"><summary>配队攻略与估算说明</summary><ScoringModelNotice /><CalculatorStrategyGuide ruleVersion={formalRules.ruleSetVersion} /></details>
   <details class="scoring-snapshot-details">
     <summary>查看输入、技能与逐音符计分 JSON（本次样本）</summary>
     <pre data-scoring-snapshot-json>{}</pre>

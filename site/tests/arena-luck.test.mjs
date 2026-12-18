@@ -30,6 +30,24 @@ function input() {
     performance: normalizePerformanceScenario({ profile: 'steady', samples: 3 }) };
 }
 
+test('fixed stage evaluation preserves all five pairs without exploring replacements',async()=>{
+  for(const mission of [1,2,3]){
+    const data=input();
+    data.stage.missions=[mission,mission,mission];
+    const slots=[2,4,1,3,5].map(i=>({memberCardId:'member-card-'+i,supportCardId:'support-card-'+(6-i)}));
+    const args={...data,performanceScenario:data.performance,fixedTeam:true};
+    await assert.rejects(searchArenaTeams(args),/选择/);
+    const comparisonTeam={id:'original',name:'原队',draft:{slots}};
+    const report=await searchArenaTeams({...args,comparisonTeam});
+    assert.equal(report.fixedTeam,true);
+    assert.equal(report.refinement,undefined);
+    assert.equal(report.candidates.length,1);
+    assert.deepEqual(report.candidates[0].draft.slots,slots);
+    comparisonTeam.draft.slots=slots.map(s=>({...s,memberCardId:'member-card-99'}));
+    await assert.rejects(searchArenaTeams({...args,comparisonTeam}),/自配队/);
+  }
+});
+
 test('opponent-threshold DP matches exhaustive dense ranking, ties and narrow integer gaps', () => {
   let state = 13579;
   const random = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; };
@@ -158,6 +176,43 @@ test('LUCK full-card reference works without a profile and preserves reference g
       assert.equal(draft.modifiers.planningResult.actualGrowth[slot.memberCardId], null);
     }
   }
+});
+
+test('LUCK replaces unsupported reference supports at the affected ranks without masking player omissions', async () => {
+  const { rules, chart } = fixture({ copies: 0 });
+  const t = rules.tables;
+  // Neither support works at all three ranks. A global blacklist would leave
+  // only four supports, even though every scenario has a complete team.
+  t.SupportCard.push({ ...t.SupportCard[0], _id: 6, _supportSkillId01: 2 });
+  t.SupportCard[0]._supportSkillId01 = 1;
+  t.SupportSkillEffect.find(e => e._supportSkillID === 2 && e._level === 3)._effectLimitCount = 1;
+  for (const effect of t.SupportSkillEffect.filter(e => e._supportSkillID === 1 && [1, 5].includes(e._level))) {
+    effect._skillTriggerConditionGroup = 424;
+    effect._skillEffectType = 3003;
+  }
+  const report = await searchArenaTeams({ rules, profile: null, cardScope: 'reference',
+    stage: { bandId: 1, musicType: 99, missions: [2, 2, 2], participantCount: 5 },
+    songs: [{ trackId: chart.trackId, difficulty: chart.difficulty, weight: 1, chart }] },
+    { luckOptions: { neighbourLimit: 0 } });
+  const usesFirst = team => team.draft.slots.some(slot => slot.supportCardId === 'support-card-1');
+  assert.equal(report.search.phase, 'complete');
+  assert.ok(report.referenceOpponents.validationReady);
+  assert.deepEqual(report.referenceOpponents.scenarios.map(s => s.teams.length), [4, 4, 4]);
+  for (const scenario of report.referenceOpponents.scenarios) {
+    for (const team of scenario.teams) assert.equal(usesFirst(team), scenario.level === 3);
+  }
+  assert.ok(report.omitted.some(row => row.reason.includes('_skillTriggerConditionGroup')));
+  assert.ok(report.candidates.length && !report.candidates.some(usesFirst));
+});
+
+test('LUCK identifies an empty reference scenario and propagates invalid skill data', async () => {
+  const data = input(), t = data.rules.tables;
+  t.SupportCard[0]._supportSkillId01 = 1;
+  const effect = t.SupportSkillEffect.find(e => e._supportSkillID === 1 && e._level === 3);
+  effect._effectLimitCount = 1; // Unsupported only in the dynamic resolver.
+  await assert.rejects(searchArenaTeams(data), /技能进阶.*没有可计算的完整参考对手/);
+  t.SupportCard[0]._supportSkillId01 = 999999;
+  await assert.rejects(searchArenaTeams(data), /Missing skill 999999/);
 });
 
 test('LUCK workers preserve serial samples, recommendation and independent validation', async () => {

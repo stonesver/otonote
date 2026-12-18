@@ -30,8 +30,12 @@ export function ordinaryIdealSkillCommands(skills, timeline, order, frameRate, m
 export function createOrdinaryIdealSkillCommands(timeline, frameRate, maximumLife) {
   const cache=new Map(),empty=()=>({liveEffects:[],supportEffects:[]});
   let commandCount=0;
+  const signatures=new WeakMap();
   return (skills,order)=>order.flatMap((slot,position)=>{
-    const skill=skills[slot],key=JSON.stringify([slot,position,skill.liveEffects,skill.supportEffects]);
+    const skill=skills[slot];
+    let signature=signatures.get(skill);
+    if(!signature)signatures.set(skill,signature=JSON.stringify([skill.liveEffects,skill.supportEffects]));
+    const key=slot+':'+position+':'+signature;
     let commands=cache.get(key);
     if(!commands){
       const isolated=Array.from({length:5},empty);isolated[slot]=skill;

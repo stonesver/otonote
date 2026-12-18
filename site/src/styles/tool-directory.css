@@ -95,7 +95,7 @@
   font-weight: 600;
   color: var(--tile-accent);
 }
-.tools-task--deck-builder {
+.tools-task--team {
   grid-column: span 2;
   display: grid;
   grid-template-columns: 1fr 220px;
@@ -107,10 +107,10 @@
   --tile-accent: var(--theme-accent);
   min-height: 256px;
 }
-.tools-task--deck-builder .tools-task-top { grid-column: 1 / -1; }
-.tools-task--deck-builder .tools-task-copy { grid-column: 1; }
-.tools-task--deck-builder h2 { font-size: clamp(20px, 2.2vw, 24px); color: var(--theme-accent); }
-.tools-task--deck-builder .tools-task-bottom {
+.tools-task--team .tools-task-top { grid-column: 1 / -1; }
+.tools-task--team .tools-task-copy { grid-column: 1; }
+.tools-task--team h2 { font-size: clamp(20px, 2.2vw, 24px); color: var(--theme-accent); }
+.tools-task--team .tools-task-bottom {
   grid-column: 1 / -1;
   display: grid;
   grid-template-columns: 1fr auto;
@@ -118,7 +118,7 @@
   gap: 12px;
   margin-top: 8px;
 }
-.tools-task--deck-builder .tools-task-open {
+.tools-task--team .tools-task-open {
   min-width: 112px;
   padding: 8px 16px;
   border: 1px solid var(--theme-action);
@@ -219,13 +219,13 @@
 }
 @media (max-width: 1150px) {
   .tools-task { padding: 18px; }
-  .tools-task--deck-builder { grid-template-columns: 1fr 180px; }
+  .tools-task--team { grid-template-columns: 1fr 180px; }
   .tools-lineup-cards { transform: scale(.88); transform-origin: center; }
 }
 @media (max-width: 780px) {
   .tools-desk { padding: 16px 16px 36px; }
   .tools-task-grid { grid-template-columns: 1fr 1fr; gap: 12px; }
-  .tools-task--deck-builder { grid-column: 1 / -1; grid-template-columns: 1fr 180px; }
+  .tools-task--team { grid-column: 1 / -1; grid-template-columns: 1fr 180px; }
   .tools-task--live2d {
     grid-column: 1 / -1;
     display: grid;
@@ -242,12 +242,12 @@
 @media (max-width: 480px) {
   .tools-task-grid { grid-template-columns: 1fr; }
   .tools-task { padding: 16px; }
-  .tools-task--deck-builder { grid-template-columns: 1fr; }
-  .tools-task--deck-builder .tools-task-top, .tools-task--deck-builder .tools-task-bottom { grid-column: 1; }
+  .tools-task--team { grid-template-columns: 1fr; }
+  .tools-task--team .tools-task-top, .tools-task--team .tools-task-bottom { grid-column: 1; }
   .tools-lineup { grid-column: 1; grid-row: auto; margin: 0 0 12px; }
   .tools-lineup-cards { transform: none; height: 96px; }
-  .tools-task--deck-builder .tools-task-bottom { grid-template-columns: 1fr; }
-  .tools-task--deck-builder .tools-task-open { justify-content: center; }
+  .tools-task--team .tools-task-bottom { grid-template-columns: 1fr; }
+  .tools-task--team .tools-task-open { justify-content: center; }
   .tools-task--live2d { grid-template-columns: 1fr; gap: 12px; }
   .tools-task--live2d .tools-task-bottom { grid-column: auto; }
 }

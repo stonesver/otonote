@@ -1,3 +1,5 @@
+import {assignmentSnapshot,readAssignment,showAssignments} from './team-assignment.mjs';
+import {createCalculationScopeControl} from './calculation-scope-ui.mjs';
 import {planningUiText,translatePlanningSubtree} from './team-planning-translations.mjs';
 import {skillActivation} from './skill-activation-view.mjs';
 import {createPersonalGrowthStore} from './personal-growth-store.mjs';
@@ -28,8 +30,60 @@ export function setupPresetPortfolio(workbench) {
   const translate = node => translatePlanningSubtree(node,workbench.data.locale);
   if (!q('[data-preset-run]')) return null;
   const rules = workbench.data.formalRules, store=createTeamWorkspaceStore({rules});
+  const mode=q('[data-preset-mode]');
+  const performance=q('[data-pairing-mode]');
+  mode.value=performance.value;
+  q('[data-preset-scenario]').hidden=q('[data-preset-window-label]').hidden=mode.value!=='gekisou';
+  performance.addEventListener('change',()=>{
+    mode.value=performance.value;
+    mode.dispatchEvent(new Event('change',{bubbles:true}));
+  });
   const storageStatus = q('[data-preset-storage-status]'), status = q('[data-preset-status]'), results = q('[data-preset-results]');
   let candidates = [], generated = [], worker, request = 0, report, abort;
+  const collection=q('[data-preset-collection]');
+  const useList=q('[data-preset-use-list]');
+  const difficultyFilter=q('[data-preset-list-difficulty]');
+  const listScope=createCalculationScopeControl({host:workbench,mount:collection,data:workbench.data,toolKey:'coverage',
+    getFilters:()=>({difficulty:difficultyFilter.value}),
+    getEnabled:()=>useList.checked,getMode:()=>mode.value,onChange:()=>invalidate()});
+  difficultyFilter.addEventListener('change',()=>{listScope.refresh();invalidate();});
+  const returnKey=store.key+':assignment';
+  const saveFile=snapshot=>download('otonote-team-assignment.json',snapshot);
+  const savedPanel=q('[data-preset-snapshot]');
+  function openAssignment(raw,returnChart){
+    const snapshot=readAssignment(raw,store,workbench.data.charts);
+    savedPanel.replaceChildren(el('p','已打开逐曲分配快照。分数按保存时的条件展示，单曲估分会使用当前资料重新计算。'));
+    showAssignments(workbench,savedPanel,snapshot,saveFile);
+    savedPanel.hidden=false;
+    if(returnChart!=null){
+      const row=savedPanel.querySelectorAll('details')[returnChart];
+      if(row){row.open=true;requestAnimationFrame(()=>row.scrollIntoView({block:'center'}));}
+    }else savedPanel.scrollIntoView({block:'start'});
+  }
+  q('[data-preset-open]').addEventListener('change',async event=>{
+    const input=event.target,file=input.files[0];if(!file)return;
+    try {openAssignment(JSON.parse(await file.text()));}
+    catch(error){status.textContent=error.message;}
+    finally {input.value='';}
+  });
+  const remember=event=>{
+    const link=event.target.closest('.tc-assignments a');
+    if(!link)return;
+    const list=link.closest('.tc-assignments'),row=[...list.querySelectorAll('details')].indexOf(link.closest('details'));
+    try {
+      const id=crypto.randomUUID();
+      sessionStorage.setItem(returnKey,JSON.stringify({id,snapshot:list.assignment}));
+      history.replaceState({...history.state,teamAssignment:{id,row}},'');
+    }catch{status.textContent='浏览器未能记住分配结果，可保存队伍组合后重新打开。';}
+  };
+  workbench.addEventListener('click',remember);
+  const previous=history.state?.teamAssignment;
+  if(previous&&new URLSearchParams(location.search).get('compare')==='1'){
+    try {
+      const entry=JSON.parse(sessionStorage.getItem(returnKey));
+      if(entry?.id===previous.id)openAssignment(entry.snapshot,previous.row);
+    }catch(error){status.textContent=error.message;}
+  }
   const busyButtons = ['generate', 'run', 'compare'];
   function finish() { worker?.terminate(); worker = null; busyButtons.forEach(s => q(`[data-preset-${s}]`).disabled = false); q('[data-preset-cancel]').disabled = true; }
   function invalidate() {
@@ -88,15 +142,20 @@ export function setupPresetPortfolio(workbench) {
   }
   syncSongSelection();
   function songList() {
+    if(useList.checked){
+      const songs=listScope.require().candidates;
+      if(songs.length>12)throw Error('当前组合最多比较 12 张谱面，请调整本次范围。');
+      return songs.map(({trackId,title,difficulty})=>({trackId,title,difficulty,weight:1}));
+    }
     const { selectedSongId, selectedDifficulty: difficulty } = workbench.draft;
     const track = workbench.data.tracks.find(t => t.id === selectedSongId);
-    if (!track) throw new Error('请先选择要比较的歌曲');
     if (!['easy', 'normal', 'hard', 'expert'].includes(difficulty)) throw new Error('请先选择演奏难度');
     if(q('[data-preset-use-pool]')?.checked){
       const ids=[...q('[data-preset-pool]').selectedOptions].map(option=>option.value);
       if(!ids.length||ids.length>12)throw Error('请选择 1–12 首曲池歌曲');
       return ids.map(id=>{const row=workbench.data.tracks.find(t=>t.id===id);return {trackId:id,title:row.title,difficulty,weight:1};});
     }
+    if (!track) throw new Error('请先选择要比较的歌曲');
     return [{ trackId: track.id, title: track.title, difficulty, weight: 1 }];
   }
   function renderReport(result, comparison) {
@@ -111,14 +170,20 @@ export function setupPresetPortfolio(workbench) {
       const p = result.portfolio;
       results.append(el('p', `${result.matrix.songs.length>1?'曲池预设':'本曲推荐'}：${p.selectedIds.map(name).join('、')}`));
       const headline=el('div');headline.className='recommendation-score';headline.append(el('strong',Math.round(p.expectedScore).toLocaleString()),el('span','预计平均分 · 当前条件'));results.append(headline);
-      const winnerIndex=result.matrix.candidates.findIndex(c=>c.id===p.selectedIds[0]);
+      const winnerIndex=result.matrix.candidates.findIndex(c=>c.id===p.rows[0].candidateId);
       const winner=result.matrix.candidates[winnerIndex];
-      if (result.matrix.songs.length > 1) results.append(el('h4', `首曲对比：${result.matrix.songs[0].title} · ${winner.name}`));
-      results.append(teamLineup(workbench,winner.draft));
-      if(result.mode==='gekisou')results.append(scoreComposition(result.matrix.scores[0][winnerIndex].sections,result.matrix.scores[0][winnerIndex].expectedScore));
-      results.append(scoreRanking(result.matrix.candidates.map((c,i)=>({name:c.name,score:result.matrix.scores[0][i].expectedScore}))));
-      results.append(el('p', '这些结果只比较当前保存的队伍。分差接近时，可以按自己的习惯选择。'));
-      if(result.matrix.songs.length>1)results.append(table(['歌曲','建议使用','条件平均分'],p.rows.map(row=>[row.title,name(row.candidateId),format(row.expectedScore)]),[0,1]));
+      const multiple=result.matrix.songs.length>1;
+      const focus=el(multiple?'details':'section');
+      focus.className='tc-winning-team';
+      if(multiple){
+        showAssignments(workbench,results,assignmentSnapshot(result,store),saveFile);
+        focus.append(el('summary',`首曲对比：${result.matrix.songs[0].title} · ${winner.name}`));
+      }
+      results.append(focus);
+      focus.append(teamLineup(workbench,winner.draft));
+      if(result.mode==='gekisou')focus.append(scoreComposition(result.matrix.scores[0][winnerIndex].sections,result.matrix.scores[0][winnerIndex].expectedScore));
+      focus.append(scoreRanking(result.matrix.candidates.map((c,i)=>({name:c.name,score:result.matrix.scores[0][i].expectedScore}))));
+      focus.append(el('p', '这些结果只比较当前保存的队伍。分差接近时，可以按自己的习惯选择。'));
       for(const candidate of result.matrix.candidates)if(candidate.planning?.trainedCardCount)results.append(el('p',`${candidate.name}：还需要培养 ${candidate.planning.trainedCardCount} 张卡，结果按目标养成计算。`));
     }
     const sectionDetails = el('details'); sectionDetails.append(el('summary', '查看本曲各队的三段分值与任务数'));
@@ -134,9 +199,11 @@ export function setupPresetPortfolio(workbench) {
       }))); sectionDetails.append(detail);
     }
     if (result.mode === 'gekisou') results.append(sectionDetails);
+    const replays=el('details');replays.append(el('summary','按歌曲与队伍查看技能回放'));
+    results.append(replays);
     for(const song of result.matrix.songs)for(const candidate of result.matrix.candidates){
       const entry=el('details');entry.append(el('summary',`${candidate.name} · ${song.title} · 技能详情`));
-      let rendered=false;entry.addEventListener('toggle',()=>{if(!entry.open||rendered)return;rendered=true;entry.append(skillActivation(workbench,{...candidate.draft,modifiers:{...candidate.draft.modifiers,performanceScenario:result.performanceScenario},selectedSongId:song.trackId,selectedDifficulty:song.difficulty},{mode:result.mode,scenario:result.scenario}));});results.append(entry);
+      let rendered=false;entry.addEventListener('toggle',()=>{if(!entry.open||rendered)return;rendered=true;entry.append(skillActivation(workbench,{...candidate.draft,modifiers:{...candidate.draft.modifiers,performanceScenario:result.performanceScenario},selectedSongId:song.trackId,selectedDifficulty:song.difficulty},{mode:result.mode,scenario:result.scenario}));});replays.append(entry);
     }
     const details = el('details'); details.append(el('summary', '比较条件与适用范围'));
     result.warnings.forEach(w => details.append(el('p', w)));
@@ -145,6 +212,8 @@ export function setupPresetPortfolio(workbench) {
     translate(results);results.scrollIntoView({block:'start',behavior:'auto'});
   }
   async function run(type) {
+    savedPanel.hidden=true;
+    if(history.state?.teamAssignment)history.replaceState({...history.state,teamAssignment:null},'');
     invalidate(); const token = request; abort = new AbortController();
     busyButtons.forEach(s => q(`[data-preset-${s}]`).disabled = true); q('[data-preset-cancel]').disabled = false;
     try {
@@ -200,6 +269,11 @@ export function setupPresetPortfolio(workbench) {
       worker.postMessage({ type: type === 'generate' ? 'generate' : 'evaluate', requestId: token, payload });
     } catch (e) { if (token === request) { finish(); status.textContent = ui(e.message); } }
   }
+  useList.addEventListener('change',()=>{
+    q('[data-preset-manual]').hidden=useList.checked;
+    q('[data-preset-chart-limit]').hidden=!useList.checked;
+    listScope.refresh();invalidate();
+  });
   for (const action of ['generate', 'run', 'compare']) q(`[data-preset-${action}]`).addEventListener('click', () => run(action === 'run' ? 'evaluate' : action));
   q('[data-preset-cancel]').addEventListener('click', () => { invalidate(); status.textContent = ui('已停止计算，候选预设仍保留。'); });
   q('[data-preset-report]').addEventListener('click', () => { if (report) download('otonote-preset-report.json', report); });
@@ -207,10 +281,11 @@ export function setupPresetPortfolio(workbench) {
     const control = q(`[data-preset-${field}]`);
     if(!control)continue;
     control.addEventListener(control.tagName === 'INPUT' && control.type !== 'checkbox' ? 'input' : 'change', () => {
+      if (field==='mode') listScope.refresh();
       invalidate(); q('[data-preset-scenario]').hidden = q('[data-preset-mode]').value !== 'gekisou';
       q('[data-preset-window-label]').hidden = q('[data-preset-mode]').value !== 'gekisou';
     });
   }
   workbench.addEventListener('preset-inventory-changed', () => { invalidate(); renderCandidates(); });
-  return { invalidate, disconnect: () => { window.removeEventListener('team-workspace:changed',storedChanged);window.removeEventListener('storage',storageChanged);request++; abort?.abort(); finish(); } };
+  return { invalidate, disconnect: () => { listScope.destroy();workbench.removeEventListener('click',remember);window.removeEventListener('team-workspace:changed',storedChanged);window.removeEventListener('storage',storageChanged);request++; abort?.abort(); finish(); } };
 }

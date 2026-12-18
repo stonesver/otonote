@@ -10,7 +10,7 @@ export function eventSongHeading(data,song,{label='',grade,basis,plays,scoreText
  if(label)meta.append(el('small',label,'task-result-eyebrow'));
  const difficulty=el('span',`${song.difficulty?.toUpperCase()??'—'}${song.level!=null?' · '+song.level:''}`,'event-difficulty');difficulty.dataset.difficulty=song.difficulty;meta.append(difficulty);
  if(grade)meta.append(el('span',`${grade} 档${basis?' · '+basis:''}`,'event-song-grade'));
- for(const band of track?.bandVisuals??[]){if(!band.icon)continue;const icon=el('img',null,'event-song-band');icon.src=band.icon;icon.alt=band.label;icon.title=band.label;meta.append(icon);}
+ for(const band of track?.bandVisuals??[]){if(!band.icon)continue;const icon=el('img',null,'event-song-band');icon.src=band.icon;icon.alt=band.label;icon.title=band.label;icon.addEventListener('error',()=>icon.remove(),{once:true});meta.append(icon);}
  if(scoreText)meta.append(el('span',scoreText,'event-song-fact'));
  const dur=seconds??song.seconds;
  if(dur!=null)meta.append(el('span',`${fmt(dur)} 秒`,'event-song-fact'));
@@ -35,7 +35,7 @@ export function eventPerformanceFacts(row){
  const basis=row.scoreBasis==='minimumScore'?'最低分':row.scoreBasis==='maximumScore'?'最高分':'平均分';
  return eventMetricList([[`${row.performanceScenario?'预计':'AP'} ${basis}`,fmt(row.estimatedScore)],['档位范围',range],['综合力',fmt(row.power)],['道具加成',`+${fmt(row.bonuses.rewardBP/100)}%`],['活动 pt 加成',`+${fmt(row.bonuses.eventPointBP/100)}%`]],'event-performance-facts');
 }
-function gradeFacts(row,rules){
+export function gradeFacts(row,rules){
  const target=row.reward.scoreRank,music=rules.tables.LiveMusic.find(m=>`music-${m._id}`===row.song.trackId);
  const threshold=rules.tables.LiveScoreRank.find(r=>r._group===music._liveScoreRankGroup&&r._liveScoreRank===target)._requiredScore;
  const minimum=Math.floor(row.minimumScore),margin=minimum-threshold;

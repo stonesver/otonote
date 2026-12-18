@@ -1,3 +1,4 @@
+import {trialFields} from './trial-progress.mjs';
 import {currentServerContext, assertAccountServer} from './game-servers.mjs';
 import {createInventoryManager} from './inventory-manager.mjs';
 import {convertGrowthSnapshot, growthModifiersForDraft} from './account-growth-import.mjs';
@@ -63,7 +64,7 @@ export function createPersonalGrowthStore({rules, vipRanks = [], context = curre
     if (!object(value) || value.format !== PERSONAL_GROWTH_FORMAT || value.schemaVersion !== 1 || !object(value.account)) throw Error('请选择版本 1 的个人养成备份');
     assertAccountServer(value.serverId, context);
     if (value.region !== context.region) throw Error('养成文件版本与当前区服不匹配');
-    return {...empty(), inventory:inventory(value.inventory), account:account(value.account)};
+    return {...empty(), inventory:inventory(value.inventory), account:account(value.account), ...trialFields(value)};
   }
   function legacy(kind) {
     const prefix = `ournotes:${kind}:${context.region}:${context.serverId}:`;
@@ -104,7 +105,7 @@ export function createPersonalGrowthStore({rules, vipRanks = [], context = curre
       assertAccountServer(converted.safeSnapshot.source.serverId, context);
       const previous={...(read()?.account??{})};
       if(Object.hasOwn(converted.modifiers,'bandItems'))delete previous.bandItemTotals;
-      return {...empty(), inventory:converted.inventory, account:{...previous,...account(converted.modifiers)}};
+      return {...empty(), inventory:converted.inventory, ...trialFields(converted.safeSnapshot), account:{...previous,...account(converted.modifiers)}};
     }
     assertAccountServer(value?.serverId, context);
     return {...empty(), inventory:inventory(value), account:read()?.account ?? {}};

@@ -54,12 +54,12 @@ export function prepareHtml(html, {app, codeRoot, contentRoot, base, pointer, bo
     }
   }
   const payloads = [];
-  const addPayload = bytes => {
+  const addPayload = (bytes, preload = true) => {
     const hash = createHash('sha256').update(bytes).digest('hex');
     if (!payloads.some(p => p.name === hash + '.json')) {
       payloads.push({name:hash + '.json', bytes});
       // Match checkedJson so its integrity-checked read consumes this preload.
-      append(head,fragment(`<link rel="preload" as="fetch" crossorigin="anonymous" href="${derivedRoot}payloads/${hash}.json" fetchpriority="high">`)[0]);
+      if (preload) append(head,fragment(`<link rel="preload" as="fetch" crossorigin="anonymous" href="${derivedRoot}payloads/${hash}.json" fetchpriority="high">`)[0]);
     }
     return { hash, url:derivedRoot + 'payloads/' + hash + '.json' };
   };
@@ -79,7 +79,18 @@ export function prepareHtml(html, {app, codeRoot, contentRoot, base, pointer, bo
         const rules = addPayload(Buffer.from(safeJson(value[field])));
         set(node, 'data-deferred-rules', rules.url);
         set(node, 'data-rules-sha256', rules.hash); set(node, 'data-rules-field', field);
-        delete value[field]; bytes = Buffer.from(safeJson(value));
+        delete value[field];
+        // Both fixed-team screens use the same card catalog. Keep only IDs
+        // on the critical path when the visitor has no draft to restore.
+        if (['team-center','scoring-research-workbench'].includes(tool.tagName) && value.memberCards) {
+          const {memberCards, supportCards} = value;
+          const cards = addPayload(Buffer.from(safeJson({memberCards, supportCards})), false);
+          set(node, 'data-deferred-cards', cards.url);
+          set(node, 'data-cards-sha256', cards.hash);
+          value.memberCards = memberCards.map(({id})=>({id}));
+          value.supportCards = supportCards.map(({id})=>({id}));
+        }
+        bytes = Buffer.from(safeJson(value));
       }
       const {hash, url} = addPayload(bytes);
       node.childNodes = [];

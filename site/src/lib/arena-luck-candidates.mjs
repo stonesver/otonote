@@ -1,3 +1,4 @@
+import { arenaSlotReplacements } from './arena-team-replacements.mjs';
 import { createFormationCalculator } from './scoring-rules/formation-power.mjs';
 import { resolveSearchInput } from './scoring-rules/formation-input.mjs';
 import { maximumPairing } from './scoring-rules/maximum-pairing.mjs';
@@ -53,17 +54,7 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
     modifiers: { ...structuredClone(profile?.account ?? {}), growth: structuredClone(profile?.inventory?.growth ?? {}) } });
   const input = resolveSearchInput(rules, base, { scope: cardScope, inventory: profile?.inventory, constraints: { bandId: context.bandId } });
   const power = createFormationCalculator(rules), t = rules.tables;
-  let comparison;
-  if (comparisonTeam) {
-    // Only the formation transfers. Every candidate shares this search's
-    // inventory growth, account bonuses, stage, song and performance inputs.
-    const draft = { ...input.draft, slots: structuredClone(comparisonTeam.draft.slots) };
-    const compatibility = checkTeamCompatibility(draft, { rules,
-      allowedMemberIds: input.inventory.memberCardIds, allowedSupportIds: input.inventory.supportCardIds });
-    if (!compatibility.compatible) throw Error(`自配队无法参与当前比较：${compatibility.issues[0].message}`);
-    comparison = { id: stableSnapshotHash(draft.slots), name: '自配队对照', family: '自配队对照', draft,
-      power: power.calculate(draft).total.total, comparison: { id: comparisonTeam.id, name: comparisonTeam.name } };
-  }
+  const comparison = comparisonTeam ? arenaSavedCandidate(rules, input, comparisonTeam) : null;
   const pairStrengths = new Map(), types = [...roles.keys()];
   const skillStrengths = candidate => {
     // Growth and missions are fixed for this source. Applicability depends on
@@ -163,17 +154,8 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
           // visited. Interrupted proposals must not enter `seen` or disappear
           // from the next attempt when the session resumes.
           if (shouldStop()) return null;
-          if (i !== 2) { const slots = structuredClone(candidate.draft.slots); [slots[i], slots[2]] = [slots[2], slots[i]]; propose(candidate, slots, '队长调整'); }
-          for (let j = i + 1; j < 5; j++) {
-            const slots = structuredClone(candidate.draft.slots);
-            [slots[i].supportCardId, slots[j].supportCardId] = [slots[j].supportCardId, slots[i].supportCardId]; propose(candidate, slots, '留影重配');
-          }
-          const character = power.card(candidate.draft.slots[i].memberCardId, 'member')._characterID;
-          for (const id of members.filter(id => power.card(id, 'member')._characterID === character)) {
-            const slots = structuredClone(candidate.draft.slots); slots[i].memberCardId = id; propose(candidate, slots, cardRoles.get(id).join('＋') || '普通成员替换');
-          }
-          for (const id of supports.filter(id => !candidate.draft.slots.some(s => s.supportCardId === id))) {
-            const slots = structuredClone(candidate.draft.slots); slots[i].supportCardId = id; propose(candidate, slots, cardRoles.get(id).join('＋') || '普通留影替换');
+          for (const { slots, name, id } of arenaSlotReplacements(candidate.draft.slots, i, input.inventory, power)) {
+            propose(candidate, slots, id ? cardRoles.get(id).join('＋') || `普通${name}` : name);
           }
           await yieldControl();
         }
@@ -191,4 +173,17 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
       return result;
     }
   };
+}
+
+/** Saved formations keep their original pairings and leader for both mission types. */
+export function arenaSavedCandidate(rules, input, comparisonTeam) {
+  const power = createFormationCalculator(rules);
+  // Only the formation transfers. Every candidate shares this search's
+  // inventory growth, account bonuses, stage, song and performance inputs.
+  const draft = { ...input.draft, slots: structuredClone(comparisonTeam.draft.slots) };
+  const compatibility = checkTeamCompatibility(draft, { rules,
+    allowedMemberIds: input.inventory.memberCardIds, allowedSupportIds: input.inventory.supportCardIds });
+  if (!compatibility.compatible) throw Error(`自配队无法参与当前比较：${compatibility.issues[0].message}`);
+  return { id: stableSnapshotHash(draft.slots), name: '自配队对照', family: '自配队对照', draft,
+    power: power.calculate(draft).total.total, comparison: { id: comparisonTeam.id, name: comparisonTeam.name } };
 }

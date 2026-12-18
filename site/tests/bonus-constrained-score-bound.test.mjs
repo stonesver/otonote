@@ -214,3 +214,37 @@ test('grouped bonus sums equal independent five-card subset enumeration',()=>{
   }
  }
 });
+
+test('proof probes preserve grade exclusion and the final branching witness with recycled scratch space',()=>{
+ let buffer;
+ for(const width of [9,5,7,6,8]){
+  const edges=Array.from({length:7},(_,m)=>Array.from({length:width},(_,s)=>({
+   key:m+'|'+s,member:m,support:s,character:m,weight:100+(m*31+s*17)%57,bonus:(m*7+s*11)%21
+  }))).flat();
+  const solution=maximumPairing({edges,requiredMembers:[0]});
+  const cache={lastWitnessOnly:true,buffer};
+  for(const threshold of [0,40,70,1000])for(const cutoff of [400,920,1300,5000]){
+   const options={baseCoefficient:1,gainFor:e=>e.support*.03,integerScore:false};
+   const reference=createBonusConstrainedScoreEnvelopeBound(options),fast=createBonusConstrainedScoreEnvelopeBound(options);
+   const args=[edges,[],0,solution,0,e=>e.bonus,threshold,{},cutoff];
+   const upper=fast(...args,cache),expected=reference(...args);
+   assert.equal(upper<cutoff,expected<cutoff);
+   if(upper>=cutoff)assert.deepEqual(fast.witnesses.at(-1),reference.witnesses.at(-1));
+   if(!threshold&&cutoff===400)assert.ok(fast.stats.matchingCalls<reference.stats.matchingCalls);
+  }
+  buffer=cache.data.buffer;
+ }
+});
+
+test('crossed member and support domains retain their separate bonus sums',()=>{
+ const values=new Map(Array.from({length:16},(_,i)=>[i,{rewardBP:i*i,eventPointBP:17-i}]));
+ const bonus=(_,id)=>values.get(id),cache=new Map();
+ for(const m of [0,1,2,0])for(const s of [9,10,11,9]){
+  const state={memberRequired:[m],supportRequired:[s]};
+  const edges=Array.from({length:8},(_,member)=>Array.from({length:8},(_,i)=>({member,character:member,support:i+8}))).flat();
+  for(const kind of ['rewardBP','eventPointBP']){
+   const full=attainableBonusSums(edges,state,kind,bonus);
+   assert.deepEqual(attainableBonusSums(edges,state,kind,bonus,{values:cache,member:m,support:s}),full);
+  }
+ }
+});

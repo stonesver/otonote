@@ -23,7 +23,8 @@ const projection = moduleUrl(`
 async function compile(source, child) {
   const {code} = await transform(source, {filename:'layout.astro',internalURL:'astro/compiler-runtime'});
   return moduleUrl(code.replace(/(["'])(astro\/compiler-runtime|\.\.?\/[^"']+)\1/g, (_,quote,specifier) =>
-    JSON.stringify(specifier.startsWith('astro/') ? runtime : specifier.endsWith('.astro') ? child : projection)));
+    JSON.stringify(specifier.endsWith('tool-startup.mjs') ? new URL('../src/runtime/tool-startup.mjs',import.meta.url).href :
+      specifier.startsWith('astro/') ? runtime : specifier.endsWith('.astro') ? child : projection)));
 }
 const attr = (node,name) => node.attrs?.find(a=>a.name===name)?.value;
 const hasClass = (node,name) => attr(node,'class')?.split(/\s+/).includes(name);

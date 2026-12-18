@@ -1,14 +1,16 @@
 ---
+import {teamToolJson} from '../../../runtime/tool-startup.mjs';
 import "../../../styles/recommendation-team.css";
 import "../../../styles/tool-studio.css";
 import BaseLayout from '../../../layouts/BaseLayout.astro';
+import TeamCenterNav from '../../../components/TeamCenterNav.astro';
 import CalculatorSongPicker from '../../../components/CalculatorSongPicker.astro';
 import {catalog,getAsset,getCharacter,getCardAttribute} from '../../../lib/catalog';
 import {filterVisual, bandCircleIcon} from '../../../lib/filter-visuals';
 import {gameModeDatabase} from '../../../lib/game-modes';
 import {resolveEventArtwork} from '../../../lib/event-artwork.mjs';
 import {eventBonusCharacters} from '../../../lib/event-bonus-characters.mjs';
-import {collectEventCards} from '../../../lib/event-card-model.mjs';
+import {collectCatalogEventCards} from '../../../lib/event-card-model.mjs';
 import {validatedEvents} from '../../../lib/event-content.mjs';
 import {globalSystems} from '../../../lib/global-systems';
 import {sharedTeamPresentation} from "../../../lib/shared-team-presentation.mjs";
@@ -24,14 +26,21 @@ import '../../../styles/tools.css';
 import '../../../styles/calculator-selection.css';
 import '../../../styles/event-efficiency.css';
 import "../../../styles/event-workbench.css";
+import "../../../styles/trial-tasks.css";
 const available=scoringRulesAvailable(formalRules,catalog.release.id);
 const tables=formalRules.tables as Record<string,Array<Record<string,any>>>;
 const href=(path:string)=>siteHref(path,activeReleaseContext);
 const cards=(rows: any[],kind:string)=>rows.map(c=>({...c,imageUrl:c.imageUrl??getAsset(c.thumbnailAssetId)?.previewUrl??null,relationLabel:(kind==='member'?[c.characterId]:c.featuredCharacterIds).map((id:string)=>getCharacter(id)?.displayName).filter(Boolean).join('、'),attributeLabel:getCardAttribute(c.attributeCode)?.names[catalog.release.locale]??'',attributeIcon:filterVisual('attribute',String(c.attributeCode)).icon??null}));
-const charts=catalog.musicCharts.map(({id,trackId,difficulty,level,duration,analysisDataUrl})=>({id,trackId,difficulty,level,duration,analysisDataUrl}));
+const charts=catalog.musicCharts.map(({id,trackId,difficulty,level,displayLevel,fullComboCount,duration,analysisDataUrl})=>({id,trackId,difficulty,level,displayLevel,fullComboCount,duration,analysisDataUrl}));
 const validatedModeEvents=gameModeDatabase.sourceReleaseId===formalRules.sourceReleaseId?validatedEvents(gameModeDatabase.events,activeReleaseContext):[];
 const events=available?(tables.Event??[]).filter(e=>e._eventType===1 || e._eventType===2 && validatedModeEvents.some(record=>record.id===e._id) && tables.TryMusic?.some(song=>song._eventId===e._id)):[];
-const eventRewardCards=Object.fromEntries(validatedModeEvents.filter(e=>e.sourceReleaseId===formalRules.sourceReleaseId).map(event=>[event.id,collectEventCards(event,()=>null).filter(card=>card.sources.some(s=>s.kind==='points'||s.kind==='exchange')).map(card=>({...card,sources:card.sources.filter(s=>s.kind==='points'||s.kind==='exchange')}))]));
+const eventCards=Object.fromEntries(validatedModeEvents
+ .filter(e=>e.sourceReleaseId===formalRules.sourceReleaseId)
+ .map(event=>[event.id,collectCatalogEventCards(event,catalog)]));
+const eventRewardCards=Object.fromEntries(Object.entries(eventCards).map(([id,cards])=>[id,cards.flatMap(card=>{
+ const sources=card.sources.filter(s=>s.kind==='points'||s.kind==='exchange');
+ return sources.length?[{...card,sources}]:[];
+})]));
 const assetByPath=new Map(catalog.assets.map(asset=>[asset.containerPath,asset]));
 const supportArtworks=new Map(catalog.supportCards.map(c=>[c.masterId,getAsset(c.primaryAssetId)]));
 const eventVisuals=Object.fromEntries(events.map(e=>{
@@ -42,14 +51,15 @@ const eventVisuals=Object.fromEntries(events.map(e=>{
  const bands=catalog.bands.filter(b=>bandIds.includes(b.masterId)).map(b=>({id:b.id,masterId:b.masterId,name:b.displayName,image:filterVisual('band',b.id).icon??getAsset(b.logoAssetId)?.previewUrl??null,circleImage:bandCircleIcon(b.masterId).icon??null,bonus:bonusBands.includes(b.masterId)}));
  const attributes=[...new Set(record.effects.map(eff=>eff.constraints.cardType).filter((id):id is number=>Boolean(id)))];
  const chars=eventBonusCharacters(record.effects,catalog).slice(0,6).map(c=>{const face=c.portraitAssetIds.map(getAsset).find(a=>a?.containerPath.endsWith('/character_face_icon.png'))??getAsset(c.profileAssetId);return {name:c.displayName,portrait:face?.thumbnailUrl||face?.previewUrl||null};});
- const art=resolveEventArtwork(record,{background:record.assets?.background?assetByPath.get(`Assets/AddressableResources/Image/Event/${record.assets.background}.png`):undefined,logo:record.assets?.logo?assetByPath.get(`Assets/AddressableResources/Image/Event/${record.assets.logo}.png`):undefined,cards:eventRewardCards[record.id]??[],supportArtworks});
+ const art=resolveEventArtwork(record,{background:record.assets?.background?assetByPath.get(`Assets/AddressableResources/Image/Event/${record.assets.background}.png`):undefined,logo:record.assets?.logo?assetByPath.get(`Assets/AddressableResources/Image/Event/${record.assets.logo}.png`):undefined,cards:eventCards[record.id]??[],supportArtworks});
  return [e._id,{cover:art.cover??null,logo:art.logo??null,bands,attributes,characters:chars}];
 }));
-const data=JSON.stringify({...sharedTeamPresentation(),eventRewardCards,eventVisuals,locale:catalog.release.locale,characters:catalog.characters.map(c=>({id:c.masterId,name:c.displayName})),bands:catalog.bands.map(b=>({id:b.masterId,name:b.displayName})),instruments:bandItemDatabase.items.map(i=>({id:i.masterId,name:i.name})),rules:formalRules,vipRanks:globalSystems.sourceReleaseId===catalog.release.id?globalSystems.vipRanks:[],memberCards:cards(memberCards,'member'),supportCards:cards(supportCards,'support'),tracks:catalog.musicTracks.map(track=>({...track,jacketUrl:getAsset(track.jacketAssetId)?.previewUrl,bandVisuals:track.bandIds.map(id=>({label:catalog.bands.find(b=>b.id===id)?.displayName,icon:filterVisual('band',id).icon}))})),charts}).replaceAll('<','\\u003c');
+const data=events.length ? teamToolJson(Astro.locals, {...sharedTeamPresentation(),eventRewardCards,eventVisuals,locale:catalog.release.locale,characters:catalog.characters.map(c=>({id:c.masterId,name:c.displayName})),bands:catalog.bands.map(b=>({id:b.masterId,name:b.displayName})),instruments:bandItemDatabase.items.map(i=>({id:i.masterId,name:i.name})),rules:formalRules,vipRanks:globalSystems.sourceReleaseId===catalog.release.id?globalSystems.vipRanks:[],memberCards:cards(memberCards,'member'),supportCards:cards(supportCards,'support'),tracks:catalog.musicTracks.map(track=>({...track,jacketUrl:getAsset(track.jacketAssetId)?.previewUrl,bandVisuals:track.bandIds.map(id=>({label:catalog.bands.find(b=>b.id===id)?.displayName,icon:filterVisual('band',id).icon}))})),charts}) : '';
 const rankLabels=['D','C','B','A','S','SS'];
 const attributeFilters = catalog.cardTaxonomy.attributes.filter(a => a.code >= 1 && a.code <= 5).map(a => ({...a, visual: filterVisual('attribute', String(a.code))}));
 ---
-<BaseLayout title="活动收益计算">
+<BaseLayout title={activeReleaseContext.locale==='en'?'Team Center':'配队中心'}>
+<div class="content-shell"><TeamCenterNav screen="event" /></div>
 <div class="tool-studio" data-tool-kind="event-efficiency">
 
  <section class="catalog-section"><div class="content-shell">
@@ -83,11 +93,16 @@ const attributeFilters = catalog.cardTaxonomy.attributes.filter(a => a.code >= 1
      </div>
      <div class="event-controls" data-yield-normal-settings><label>总耗火<input data-yield-budget data-quick="50,100,300" type="number" min="1" max="10000" value="100" /></label><label>已有挑战 pt<input data-yield-starting data-quick="0,400,800,1600" type="number" min="0" max="1000000" value="0" /></label></div>
      <details class="tool-help"><summary>后续挑战与搜索范围设置</summary><section class="event-recommendations" data-yield-challenge-settings>
+      <section data-yield-independent hidden>
+        <label>挑战队伍<select data-yield-team data-quick-native><option value="">选择已保存队伍</option></select></label>
+        <div data-yield-team-preview></div>
+        <p>只用该队十张卡重新比较配对和队长。普通阶段队伍不变，账号加成共用。</p>
+      </section>
+      <label class="tc-challenge-range"><input type="checkbox" class="ui-switch" role="switch" data-yield-custom-range checked /> 自选曲池</label>
       <h4>后续挑战 · 独立配队与判档</h4>
-      <p class="event-hint">普通与挑战分别配队、估算档位。</p>
       <div class="event-controls event-option-row"><div class="event-challenge-card-scope" data-yield-challenge-card-scope>
        <div class="event-challenge-scope-heading"><span>挑战卡片范围</span><label class="event-challenge-band-switch" title="后续挑战沿用普通阶段的成员和留影乐队筛选"><input type="checkbox" role="switch" class="ui-switch" data-yield-challenge-band-scope aria-describedby="event-challenge-band-note" /><span>沿用乐队筛选</span></label></div>
-       <label class="event-challenge-source"><select class="ui-select" data-quick-native data-yield-challenge-scope aria-label="挑战卡片范围"><option value="same">沿用卡库来源</option><option value="owned">我的卡库</option><option value="reference">全卡库参考</option><option value="selected">当前队伍</option></select></label>
+       <label class="event-challenge-source"><select class="ui-select" data-quick-native data-yield-challenge-scope aria-label="挑战卡片范围"><option value="same">沿用普通阶段来源</option><option value="saved">指定挑战队伍</option><option value="owned">我的卡库</option><option value="reference">全卡库参考</option><option value="selected">当前队伍</option></select></label>
        <p class="event-hint" id="event-challenge-band-note" data-yield-challenge-band-note>后续挑战默认不限乐队，不受普通阶段的成员和留影乐队筛选限制。</p>
       </div><label>挑战档位估算<select class="ui-select" data-quick-native data-yield-challenge-basis><option value="minimumScore">稳定最低分</option><option value="expectedScore">平均分</option><option value="maximumScore">最高分</option></select></label><label>挑战可打难度<select data-yield-challenge-difficulty multiple data-quick data-quick-all="all" data-quick-required><option data-difficulty="expert" value="expert" selected>EXPERT</option><option data-difficulty="hard" value="hard">HARD</option><option data-difficulty="normal" value="normal">NORMAL</option><option data-difficulty="easy" value="easy">EASY</option><option value="all">全部</option></select></label><label>挑战最高谱面等级<select class="ui-select" data-yield-challenge-level>{Array.from({length:33},(_,i)=>i+8).map(n=><option value={n} selected={n===40}>{n===40?'不限':n}</option>)}</select></label></div>
      </section>
@@ -99,7 +114,7 @@ const attributeFilters = catalog.cardTaxonomy.attributes.filter(a => a.code >= 1
     <p data-bonus class="event-feedback" role="status"></p><button type="button" data-open-team-workspace="inventory">导入或管理我的卡库</button>
    </section>
    <section class="event-panel" data-workbench-part="event-song">
-    <p class="event-links"><a href={href('/tools/ap-grade/')} data-ap-link>用当前队伍打开独立 AP 档位预测</a></p>
+    <p class="event-links"><a href={href('/tools/team/')} data-ap-link>用当前队伍预测 AP 档位</a></p>
     <select data-song hidden aria-label="已选歌曲"><option value="">未选择</option>{catalog.musicTracks.map(t=><option value={t.id}>{t.title}</option>)}</select>
     <div data-workbench-part="song"><span data-selected-song hidden></span><CalculatorSongPicker /></div>
     <section class="event-recommendations challenge-optimizer" data-challenge-optimizer hidden aria-labelledby="challenge-optimizer-title">

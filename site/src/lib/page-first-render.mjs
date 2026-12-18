@@ -35,6 +35,19 @@
     try {
       if (!await waitWithin(domReady, 400)) return;
       if (finished || generation !== revealGeneration) return;
+      if (document.querySelector('team-center-nav')) {
+        // A prerendered tool can finish parsing before its controls are usable.
+        if (document.querySelector('[data-tool-pending]')) {
+          const ready = new AbortController();
+          await waitWithin(new Promise(resolve => {
+            document.addEventListener('astro:page-load', () => {
+              if (!document.querySelector('[data-tool-pending]')) resolve();
+            }, {signal:ready.signal});
+          }), 300);
+          ready.abort();
+        }
+        return;
+      }
       const images = [...document.querySelectorAll('main img')].filter(image => {
         const rect = image.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0 && rect.top < window.innerHeight && rect.bottom > 0 &&

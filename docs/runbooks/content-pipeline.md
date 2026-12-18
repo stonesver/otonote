@@ -89,7 +89,9 @@ Global 共用一份审核白名单，JP 独立审核。候选登记时，两种�
 
 迁移前的 Global 规则故障可用 `retry-content-publication.yml` 定向修复。选择 `mode=publish`，填入当前审核批次和修订号，`target=growth-rules` 补齐已审核且已在当前目录公开的卡牌计算规则及相关技能，`target=arena-rules` 更新已核验的同范围赛季和三服 Master 绑定。养成修复要求等级、突破等共享表一致，舞台修复要求赛季 ID、乐队、段位和完整覆盖一致。两者沿用公开目录和媒体，只生成对应资料的派生快照，审核决定与「整版其他变更」继续按原工作流处理。一个修复完成后读取新的审核修订号再提交下一项；中断后用 `process` 继续已保存的操作。
 
-已公开试炼活动的旧审核候选可能缺少试炼曲表。核对同区服、同 Master 的 `MasterTryMusic` 后，把 `region`、`masterVersion` 和该期原始行 `songs` 组成 JSON，按 SHA-256 存入私有 `state/objects/`。同一发布入口接受 `target=trial-rules-<活动 ID>:<SHA-256>`，按已公开活动、歌曲、谱面与卡牌补齐冲分输入、试炼曲评分门槛及本期活动 pt 和徽章奖励组。
+启用白名单后，若当前批次和通用资料均已发布，且封存包已含所需原料，可在编译器更新合入默认分支后运行 `retry-content-publication.yml`。选择对应区服、当前审核批次和修订号，使用 `mode=publish` 和 `target=recompile-approved`。该操作沿用现有白名单重编派生数据，不选择新条目。试炼任务需核对更新后两种语言的任务数、试炼曲范围和奖励门槛。
+
+未迁移到白名单的旧审核候选可能缺少试炼曲表。核对同区服、同 Master 的 `MasterTryMusic` 后，把 `region`、`masterVersion` 和该期原始行 `songs` 组成 JSON，按 SHA-256 存入私有 `state/objects/`。同一发布入口接受 `target=trial-rules-<活动 ID>:<SHA-256>`，按已公开活动、歌曲、谱面与卡牌补齐冲分输入、试炼曲评分门槛及本期活动 pt 和徽章奖励组。
 
 同一版本需要补试炼任务时，在该对象增加 `trialTables`，按 `TryMission`、`TryLevelReward`、`TryMusicTotalScoreReward` 三个键分别存放本期已核对的 Master 行。公开版本和候选必须对应补充对象的 Master。修复仅替换所选活动的三表记录，按计分投影保留任务条件和奖励门槛。只含歌曲的旧对象保留既有任务数据。发布前用候选快照核对任务数、试炼曲范围、等级奖励和总分奖励。账号进度由养成读取服务提供，静态内容更新不会更新该服务。
 

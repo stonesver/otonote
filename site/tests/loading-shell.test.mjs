@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { loadingKind } from '../src/runtime/loading-route.mjs';
 import { loadingArtFiles, loadingPresentation } from '../src/runtime/loading-presentation.mjs';
-import { loadPageInputs, loadStylesheet } from '../src/runtime/page-readiness.mjs';
+import { loadPageInputs, loadStylesheet, prepareTeamAssets } from '../src/runtime/page-readiness.mjs';
 
 test('the cold entry contains usable navigation, styles, skeletons and retry before modules execute', async () => {
   const bundled = await build({entryPoints:[new URL('../src/runtime/loading-shell.mjs',import.meta.url).pathname],bundle:true,write:false,format:'esm',platform:'node'});
@@ -95,6 +95,30 @@ test('the stylesheet gate resolves only after load and rejects failures or stall
   await assert.rejects(failed,/Stylesheet unavailable/);
   assert.equal(link.removed,true);
   await assert.rejects(loadStylesheet('/stalled.css',document,1),/timed out/);
+});
+
+test('a click promotes an in-flight tab stylesheet without activating it or loading it twice', async t => {
+  const links=new Set();
+  globalThis.document={
+    createElement:()=>({remove(){links.delete(this);}}),
+    head:{append:link=>links.add(link)},
+    querySelectorAll:selector=>[...links].filter(link=>selector===`link[rel=${link.rel}]`)
+  };
+  t.after(()=>{delete globalThis.document;});
+  const prepare=background=>prepareTeamAssets({css:'free.css'},'https://example.test/',[],background);
+  const warm=prepare(true);
+  assert.equal(links.size,1);
+  const click=prepare(false);
+  const [sheet,hint]=links;
+  assert.equal(sheet.media,'not all');
+  assert.deepEqual([hint.rel,hint.as,hint.href,hint.fetchPriority],['preload','style',sheet.href,'high']);
+  sheet.sheet={};
+  sheet.onload();
+  assert.equal(await warm,sheet);
+  assert.equal(await click,sheet);
+  assert.equal(links.size,1);
+  assert.equal(sheet.media,'not all');
+  assert.equal(prepare(false),warm);
 });
 
 test('loading animation respects reduced motion and explicit motion off', async () => {

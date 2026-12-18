@@ -636,13 +636,13 @@ async function checkTrial(browser,base) {
   console.log('PASS mobile trial guide, progress, legacy backup, navigation, cancellation, batch reuse and undo');
 }
 
-async function freePanelUrl(page) {
-  return page.evaluate(()=>{
+async function panelUrl(page,section) {
+  return page.evaluate(section=>{
     if (!document.documentElement.hasAttribute('data-prerendered')) return null;
     const {root,panels}=globalThis[Symbol.for('ournotes.prerender.v1')].team;
-    const free=document.querySelector('[data-section=free]').pathname;
-    return new URL(root+panels[free].hash+'.json',location.href).href;
-  });
+    const path=section ? document.querySelector('[data-section='+section+']').pathname : location.pathname;
+    return new URL(root+panels[path].hash+'.json',location.href).href;
+  },section);
 }
 
 async function checkTabWarmup(browser,base) {
@@ -658,7 +658,8 @@ async function checkTabWarmup(browser,base) {
   await page.route('**/trial-tasks-ui-*.js',async route=>{await ready;await route.continue();});
   await page.goto(url.href,{waitUntil:'domcontentloaded'});
   await page.locator('.tc-trial-entry[aria-busy]').waitFor();
-  const panel=await freePanelUrl(page);
+  const panel=await panelUrl(page,'free');
+  const initial=await panelUrl(page);
   const free=panel ?? '**/tools_deck-builder_index-*.js';
   await page.waitForTimeout(650);
   assert.ok(!requested.some(path=>/tools_(arena|deck-builder)_index-|prerender\/resource\.js/.test(path)));
@@ -683,6 +684,10 @@ async function checkTabWarmup(browser,base) {
     assert.ok(await page.locator('arena-team-workbench').evaluate((host,initial)=>
       host.data.supportCards===initial.supportCards && host.rules===initial.rules && !!host.stageData,entry));
     assert.ok(!requested.some(path=>/prerender\/resource\.js|tools_.*_index-.*\.js$|\/_groups\/(member-cards|support-cards|skills)\.json|\/arena\.json/.test(path)));
+    await page.locator('[data-section=event]').click();
+    await page.locator('.tt-title').waitFor();
+    assert.equal(await page.locator('[data-tool-gate],[data-tool-pending]').count(),0);
+    assert.ok(!requested.includes(initial),'reuse the entry panel on return');
   } else {
     assert.equal(requested.filter(path=>/tools_deck-builder_index-.*\.js$/.test(path)).length,1);
     assert.equal(requested.filter(path=>path.endsWith('/_groups/member-cards.json')).length,1);
@@ -751,13 +756,18 @@ async function checkNavigation(browser,base,width) {
   // Keep the first free-play template pending while switching again.
   let resume;
   const paused=new Promise(resolve=>{resume=resolve;});
-  const template=await freePanelUrl(page) ?? '**/tools_deck-builder_index-*.js';
+  const template=await panelUrl(page,'free') ?? '**/tools_deck-builder_index-*.js';
   await page.route(template,async route=>{await paused;await route.continue();},{times:1});
+  const freeStyle='**/tools_deck-builder_index-*.css';
+  await page.route(freeStyle,async route=>{await paused;await route.continue();},{times:1});
   const freeTab=primary.locator('[data-section=free]');
   const requested=page.waitForRequest(template);
-  const style=page.waitForRequest('**/tools_deck-builder_index-*.css');
+  const style=page.waitForRequest(freeStyle);
   await freeTab.click();
   await Promise.all([requested,style]);
+  const hint=page.locator('link[rel=preload][as=style][fetchpriority=high][href*="tools_deck-builder_index-"]');
+  assert.equal(await hint.count(),1);
+  assert.equal(await page.locator('link[rel=stylesheet][href*="tools_deck-builder_index-"]').getAttribute('media'),'not all');
   assert.equal(await freeTab.getAttribute('aria-busy'),'true');
   assert.deepEqual(await primary.boundingBox(),navBounds);
   assert.equal(await page.locator('[data-navigation-wait]').count(),0);
@@ -768,6 +778,7 @@ async function checkNavigation(browser,base,width) {
   const arrived=page.waitForResponse(template);
   resume();
   await arrived;
+  await hint.waitFor({state:'detached'});
   await section('event');
   assert.equal(await primary.locator('[aria-busy]').count(),0);
   assert.deepEqual(await chart(),ordinary);

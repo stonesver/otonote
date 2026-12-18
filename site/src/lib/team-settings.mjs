@@ -232,7 +232,7 @@ export function mountRange(host,scope,note){
       jackets.replaceChildren();
       for(const id of tracks){
         const src=host.data.tracks.find(track=>track.id===id)?.jacketUrl;
-        if(src){const img=node('img');img.alt='';img.src=src;jackets.append(img);}
+        if(src){const img=node('img');img.alt='';img.loading='lazy';img.src=src;jackets.append(img);}
       }
     }
     title.textContent=pool?.title??(en?'Adjust song pool':'请调整范围');

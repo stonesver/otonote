@@ -1,4 +1,4 @@
-import {parseRevoked} from './revoked.mjs';
+import {parseRevoked, reviewControl} from './revoked.mjs';
 
 /** Serve only public content keys from a private R2 bucket on /content/*. */
 const release = /^\/content\/releases\/([a-f0-9]{24})\/([A-Za-z0-9_./()\-]+)$/;
@@ -33,7 +33,6 @@ const MAX_LOOKUPS = 4096;
 const IMMUTABLE_AGE_SECONDS = 14 * 86400;
 const ACCESS_CACHE_TTL_MS = 60_000;
 const POLICY_CACHE_TTL_MS = 5_000;
-const MAX_TIMED_CONTROLS = 256;
 const SHARED_LAYOUT_V2 = 'shared-media-v2';
 const SHARED_LAYOUTS = ['shared-media-v1', SHARED_LAYOUT_V2];
 const utf8 = new TextEncoder();
@@ -44,7 +43,7 @@ async function hash(bytes) {
 }
 
 function cacheFor(bucket) {
-  if (!bucketCaches.has(bucket)) bucketCaches.set(bucket, {entries: new Map(), bytes: 0, lookups: new Map(), lookupBytes: 0, timed: new Map()});
+  if (!bucketCaches.has(bucket)) bucketCaches.set(bucket, {entries: new Map(), bytes: 0, lookups: new Map(), lookupBytes: 0});
   return bucketCaches.get(bucket);
 }
 
@@ -110,26 +109,11 @@ async function control(bucket, key) {
   return bytes;
 }
 
-async function cachedControl(bucket, key, ttlMs, {parse, cacheMissing = false}) {
-  const cache = cacheFor(bucket).timed;
-  const hit = cache.get(key);
-  if (hit) {
-    cache.delete(key);
-    if (Date.now() < hit.expiresAt) {
-      cache.set(key, hit);
-      return hit.value;
-    }
-  }
-
-  const expiresAt = Date.now() + ttlMs;
-  const bytes = await control(bucket, key);
-  if (bytes === null && !cacheMissing) return null;
-  const value = bytes === null ? null : parse(JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes)));
-  // Parse and validate before caching. Unavailable controls must be retried.
-  cache.delete(key);
-  if (cache.size >= MAX_TIMED_CONTROLS) cache.delete(cache.keys().next().value);
-  cache.set(key, {value, expiresAt});
-  return value;
+function cachedControl(bucket, key, ttlMs, {parse, cacheMissing, ctx}) {
+  return reviewControl(bucket, key, ttlMs, async () => {
+    const bytes = await control(bucket, key);
+    return bytes === null ? null : parse(JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes)));
+  }, ctx, cacheMissing);
 }
 
 function record(value) {
@@ -253,6 +237,7 @@ export default {
       }
       if (match && env.PUBLICATION_REVIEW !== 'disabled') {
         const access = await cachedControl(env.CONTENT, `content/access/${match[1]}.json`, ACCESS_CACHE_TTL_MS, {
+          ctx,
           parse(value) {
             if (!record(value) || value.schemaVersion !== 1 || value.releaseId !== match[1]
                 || !['global', 'jp'].includes(value.region)
@@ -265,10 +250,10 @@ export default {
         if (access === null) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
         const [revoked, visibility] = await Promise.all([
           cachedControl(env.CONTENT, `content/reviews/${access.region}/revoked.json`, POLICY_CACHE_TTL_MS, {
-            cacheMissing: true, parse: value => parseRevoked(value, access.region),
+            ctx, cacheMissing: true, parse: value => parseRevoked(value, access.region),
           }),
           cachedControl(env.CONTENT, `content/reviews/${access.region}/visibility.json`, POLICY_CACHE_TTL_MS, {
-            cacheMissing: true,
+            ctx, cacheMissing: true,
             parse(value) {
               if (typeof value?.epoch !== 'string' || !/^[a-f0-9]{24}$/.test(value.epoch))
                 throw Error('Invalid visibility epoch');

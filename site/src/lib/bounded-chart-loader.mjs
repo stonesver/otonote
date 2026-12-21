@@ -46,14 +46,16 @@ export function createBoundedChartLoader({candidates,fetch:fetchChart=globalThis
   const outcome=new Promise(r=>{resolve=r;});
   const entry={url,state:'queued',demanded:false,outcome,resolve};entries.set(url,entry);return entry;
  }
- async function loadChart(candidate){
+ async function loadChart(candidate,{prefetch=true}={}){
   if(closed||signal?.aborted)throw signal?.reason??cancelled();
   const entry=ensure(candidate);
   if(!entry.demanded){
    entry.demanded=true;
-   const index=positions.get(entry.url),window=index===undefined?[]:metadata.slice(index+1,index+1+lookahead);
-   const wanted=new Set(window.map(c=>c.analysisDataUrl));
-   for(const prior of entries.values())if(!prior.demanded&&!wanted.has(prior.url))discard(prior);
+   const index=positions.get(entry.url),window=!prefetch||index===undefined?[]:metadata.slice(index+1,index+1+lookahead);
+   if(prefetch){
+    const wanted=new Set(window.map(c=>c.analysisDataUrl));
+    for(const prior of entries.values())if(!prior.demanded&&!wanted.has(prior.url))discard(prior);
+   }
    // Demand goes before queued speculative requests. Active consumers are
    // never aborted even when another caller jumps to a distant window.
    if(entry.state==='queued'){const queued=queue.indexOf(entry);if(queued>=0)queue.splice(queued,1);queue.unshift(entry);}

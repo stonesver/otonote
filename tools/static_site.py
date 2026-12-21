@@ -188,6 +188,13 @@ def package(root, assets, origin, worker, worker_revision, *, epochs=None, pairs
         (root / "revoked.mjs").write_bytes(subprocess.check_output(
             ["git", "show", f"{worker_revision}:deploy/revoked.mjs"]
         ))
+    # A negative rule also captures asset misses. Leave older builds outside
+    # this package on the Worker route so they can still reach the origin.
+    direct_assets = [
+        f"!/app/releases/{release.name}/*"
+        for release in sorted((assets / "app/releases").glob("*"))
+        if release.is_dir()
+    ]
     config = {
         "name": worker,
         "main": "worker.mjs",
@@ -203,7 +210,7 @@ def package(root, assets, origin, worker, worker_revision, *, epochs=None, pairs
             "binding": "ASSETS",
             "html_handling": "force-trailing-slash",
             "not_found_handling": "none",
-            "run_worker_first": True,
+            "run_worker_first": ["/*", *direct_assets],
         },
     }
     (root / "wrangler.json").write_text(json.dumps(config, indent=2))

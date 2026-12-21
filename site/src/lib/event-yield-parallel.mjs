@@ -19,14 +19,17 @@ function chartPartitions(rules,candidates,count){
  return partitions;
 }
 
-export function createEventYieldParallel({rules,eventId,input,onMessage,createWorker=()=>new Worker(new URL('./event-yield-task-worker.mjs',import.meta.url),{type:'module'}),size=eventYieldParallelism(input),memory=globalThis.navigator?.deviceMemory}){
+export function createEventYieldParallel({rules,eventId,input,onMessage,loadChart,createWorker=()=>new Worker(new URL('./event-yield-task-worker.mjs',import.meta.url),{type:'module'}),size=eventYieldParallelism(input),memory=globalThis.navigator?.deviceMemory}){
  if(size<2)return {close(){}};
  // Keep the same chart partitions and seed order when fewer jobs run at once.
  // Each active task owns a full scoring heap, including native replay buffers.
  const workerLimit=Math.min(2,size);
+ // Shards walk different orders. Share the coordinator's URL cache without
+ // moving its serial lookahead window back and forth between concurrent jobs.
+ const onRequest=analysisDataUrl=>loadChart({analysisDataUrl},{prefetch:false});
  let active;
  async function phase(tasks,progress,completed=()=>{},limit=workerLimit){
-  const pool=createCalculationWorkerPool({size:Math.min(limit,tasks.length),createWorker,reuseWorkers:false});active=pool;
+  const pool=createCalculationWorkerPool({size:Math.min(limit,tasks.length),createWorker,reuseWorkers:false,onRequest});active=pool;
   try{return await Promise.all(tasks.map((task,index)=>pool.run({rules,eventId,...task},p=>progress(index,p)).then(result=>{completed(index,result);return result;})));}
   finally{pool.close();if(active===pool)active=null;}
  }

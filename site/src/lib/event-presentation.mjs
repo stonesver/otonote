@@ -15,6 +15,30 @@ export function eventPresentationState({running=false,hasResults=false,feedbackS
  return feedbackState==='complete'?'empty':'setup';
 }
 
+// Calculation progress changes several times a second. Keep the attribute image
+// mounted so a browser need not revalidate it on every progress notification.
+export function updateEventSummary(container,icon,labels) {
+ const doc=container.ownerDocument;
+ while(container.childElementCount>labels.length)container.lastElementChild.remove();
+ for(const [i,label] of labels.entries()){
+  let segment=container.children[i];
+  if(!segment){
+   segment=doc.createElement('span');
+   segment.append(doc.createTextNode(''));
+   container.append(segment);
+  }
+  if(i===0){
+   const image=segment.firstElementChild;
+   if(!icon)image?.remove();
+   else if(image?.getAttribute('src')!==icon){
+    const next=doc.createElement('img');next.loading='lazy';next.alt='';next.src=icon;
+    if(image)image.replaceWith(next);else segment.prepend(next);
+   }
+  }
+  if(segment.lastChild.data!==label)segment.lastChild.data=label;
+ }
+}
+
 /** Unified collapsible two-column paper setup card + frosted floating dock; controllers own values. */
 export function setupEventPresentation(host,{main,aside,conditionBody,context,adjust,primary,manual,challengeConditions,rushSongs,reference,tags,empty,instant,continuation,updateRushSelection}) {
  const q=s=>host.querySelector(s), el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;};
@@ -424,21 +448,19 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  function updateSummaryStrip(isRush,ordinary){
   const eid=Number(q('[data-event]').value);
   const visual=host.data.eventVisuals?.[eid];
-  const eventSeg=el('span'),attrVisual=visual?.attributes?.[0]!=null?host.data.filterVisualOptions?.attribute?.find(a=>Number(a.value)===Number(visual.attributes[0])):null;
-  if(attrVisual?.icon){const img=el('img');img.loading='lazy';img.src=attrVisual.icon;img.alt='';eventSeg.append(img);}
-  eventSeg.append(document.createTextNode(selectedOptionText(q('[data-event]'))));
-  const segs=[eventSeg];
+  const attrVisual=visual?.attributes?.[0]!=null?host.data.filterVisualOptions?.attribute?.find(a=>Number(a.value)===Number(visual.attributes[0])):null;
+  const segs=[selectedOptionText(eventSelect)];
   if(isRush){
-   segs.push(el('span',selectedOptionText(q('[data-challenge-opt-scope]'))),el('span',selectedOptionText(q('[data-challenge-opt-objective]'))));
+   segs.push(selectedOptionText(q('[data-challenge-opt-scope]')),selectedOptionText(q('[data-challenge-opt-objective]')));
   }else{
    segs.push(
-    el('span',`${selectedOptionText(q('[data-pool]'))} · ${ordinary?`${q('[data-yield-budget]').value} 火`:`${q('[data-cost]').value} 挑战 pt`}`),
-    el('span',selectedOptionText(q('[data-yield-goal]'))),
-    el('span',q('[data-yield-songs]').value==='selected'?(q('[data-selected-song]')?.textContent||'指定谱面'):`自动选曲 · ${selectedOptionText(q('[data-yield-difficulty]'))}`)
+    `${selectedOptionText(q('[data-pool]'))} · ${ordinary?`${q('[data-yield-budget]').value} 火`:`${q('[data-cost]').value} 挑战 pt`}`,
+    selectedOptionText(q('[data-yield-goal]')),
+    q('[data-yield-songs]').value==='selected'?(q('[data-selected-song]')?.textContent||'指定谱面'):`自动选曲 · ${selectedOptionText(q('[data-yield-difficulty]'))}`
    );
   }
-  if(host.calculationScope?.enabled&&host.calculationScope?.summary)segs.push(el('span',host.calculationScope.summary));
-  summarySegments.replaceChildren(...segs);
+  if(host.calculationScope?.enabled&&host.calculationScope?.summary)segs.push(host.calculationScope.summary);
+  updateEventSummary(summarySegments,attrVisual?.icon,segs);
  }
 
  function refresh(){
@@ -474,7 +496,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   modify.setAttribute('aria-expanded',String(!collapsed));
 
   updateBonusRibbon();
-  updateSummaryStrip(isRush,ordinary);
+  if(!summary.hidden)updateSummaryStrip(isRush,ordinary);
 
   team.hidden=isQuick||isRush;quick.hidden=!isQuick;rush.hidden=!isRush;
   q('[data-event-task="team"]').setAttribute('aria-pressed',String(!isRush&&!trialActive));

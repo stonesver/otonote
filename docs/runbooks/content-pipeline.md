@@ -109,7 +109,9 @@ python3 -m tools.trial_supplement --master "$MASTER_DIR" --master-version "$MAST
 命令仅在本地写入以摘要命名的私有对象，输出发布目标和各表行数。核对后沿用上面的私有对象上传和定向修复流程。
 
 内容网关在每个 Worker 实例内短期复用控制记录。有效的快照许可缓存 60 秒，缺失的许可会在下次请求时重读。
-分服撤回记录及其缺失状态缓存 5 秒。读取或校验失败返回 503，下次请求重试。
+分服撤回记录、可见性记录及其缺失状态缓存 5 秒。内容网关和静态站各自在同一实例、同一桶绑定内
+合并同一权限记录的并发读取。有效期从发起读取时计算，后来的请求不续期。读取或校验失败返回 503，
+下次请求重试。过期的读取即使更晚完成，也不会覆盖新记录。
 撤回后的请求在缓存到期后按新记录检查，旧谱面链接映射到干净快照时使用对应的正文缓存键。
 
 已审核快照默认使用 `private, no-cache, must-revalidate`。带有首次公开时间的共享媒体满 14 天后使用
@@ -169,7 +171,10 @@ python -m tools.seed_media_first_seen --region jp --dry-run
 
 静态站 Worker 按区服校验预渲染。页面和 `/rendered/releases/<pair>/…` 对照部署时的 `RENDER_RELEASES` 与该服黑名单；过渡期间也核对 `RENDER_EPOCHS` 与 `visibility.json`。任一条件命中，仅受影响区服的页面退回入口壳，预渲染数据返回 404。两个控制文件按 R2 绑定和区服缓存五秒，缺失黑名单按空集合处理，读取或解析失败返回不可缓存的 503。内容网关在读取正文缓存前检查共享媒体哈希、非共享路径和快照 ID。`/content/static/` 使用独立的静态资源许可。
 
-未撤回的资源命中保留部署时 `_headers` 声明的缓存策略：`/rendered/releases/*` 继续使用 `public, max-age=31536000, immutable`，`/global/*` 与 `/jp/*` 页面使用 `private, max-age=30, must-revalidate`。只有因撤回退回入口页或返回拒绝时才下发 `Cache-Control: no-store`。
+静态站使用 Worker 优先路由，仅对部署包内的 `/app/releases/<codeId>/*` 代码目录使用静态资产直出。
+当前与保留版本的脚本、样式沿用一年不可变缓存。未随包部署的旧版本仍进入 Worker，按原规则回源。
+页面和预渲染数据继续先检查撤回状态。未撤回的资源命中保留部署时 `_headers` 声明的缓存策略，
+`/rendered/releases/*` 继续使用 `public, max-age=31536000, immutable`，`/global/*` 与 `/jp/*` 页面使用 `private, max-age=30, must-revalidate`。因撤回退回入口页或返回拒绝时下发 `Cache-Control: no-store`。
 
 仅 UI／管理服务回退时保留 R2 审核策略和网关门禁；不能通过回退旧发布器或关闭网关门禁恢复发布。已获准快照可按原流程回滚，未授权快照不能用回滚绕过审核。
 

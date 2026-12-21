@@ -19,6 +19,16 @@ test('a jump aborts speculative I/O without aborting an active consumer',async()
  try{assert.deepEqual(await Promise.all([loader.loadChart(candidates[0]),loader.loadChart(candidates[40])]),[{id:'chart-0'},{id:'chart-40'}]);assert.ok(stats.aborted>0);assert.ok(stats.peak<=4);}
  finally{await loader.close();}assert.equal(stats.active,0);
 });
+test('independent parallel demands leave the pending challenge window intact',async()=>{
+ const {stats,fetchImpl}=delayedFetch({delay:2,jsonDelay:1});
+ const loader=createBoundedChartLoader({candidates,fetch:fetchImpl,lookahead:2});
+ try{
+  await loader.loadChart(candidates[0]);
+  await Promise.all([40,41,40,1,2].map(i=>loader.loadChart(candidates[i],{prefetch:false})));
+  assert.deepEqual(stats.started.sort((a,b)=>a-b),[0,1,2,40,41]);
+  assert.equal(stats.aborted,0);
+ }finally{await loader.close();}
+});
 test('URL aliases share the same parsed content and a single HTTP request',async()=>{
  const alias={...candidates[1],analysisDataUrl:candidates[0].analysisDataUrl};let calls=0;
  const loader=createBoundedChartLoader({candidates:[candidates[0],alias],fetch:async()=>{calls++;return {ok:true,json:async()=>({contents:'same immutable chart'})};}});

@@ -1,6 +1,6 @@
 /** Bounded CPU workers. Any worker failure rejects the whole phase so its
  * caller can replay the original complete serial search. Never drop a job. */
-export function createCalculationWorkerPool({size,createWorker,reuseWorkers=true}){
+export function createCalculationWorkerPool({size,createWorker,reuseWorkers=true,onRequest=null}){
  if(!Number.isInteger(size)||size<1)throw Error('Invalid calculation worker count');
  const slots=[],queue=[];let closed=false,nextId=0;
  const close=(error=new Error('Calculation workers closed'))=>{
@@ -18,6 +18,13 @@ export function createCalculationWorkerPool({size,createWorker,reuseWorkers=true
      worker.addEventListener('message',({data})=>{
       const job=slot.job;if(!job||data.id!==job.id)return;
       if(data.type==='progress'){job.progress?.(data.progress);return;}
+      if(data.type==='request'&&onRequest){
+       const {id,key}=data;
+       Promise.resolve().then(()=>onRequest(key)).then(value=>{
+        if(slot.job===job)worker.postMessage({id,type:'response',key,value});
+       }).catch(close);
+       return;
+      }
       if(data.type!=='result'){close(new Error(data.message??'Invalid calculation worker response'));return;}
       slot.job=null;
       if(!reuseWorkers){slot.worker.terminate();slots.splice(slots.indexOf(slot),1);}

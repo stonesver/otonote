@@ -1,3 +1,35 @@
+const controls = new WeakMap();
+const MAX_CONTROLS = 256;
+
+// Only share the parsed result. The initiating request owns the R2 stream
+// and keeps the read alive if its client disconnects while peers are waiting.
+export function reviewControl(bucket, key, ttlMs, read, ctx, cacheMissing = false) {
+  let cache = controls.get(bucket);
+  if (!cache) controls.set(bucket, cache = new Map());
+  const now = Date.now();
+  const hit = cache.get(key);
+  if (hit) {
+    cache.delete(key);
+    if (now < hit.expiresAt) {
+      cache.set(key, hit);
+      return hit.value;
+    }
+  }
+  const entry = {expiresAt: now + ttlMs, value: read()};
+  if (cache.size >= MAX_CONTROLS) cache.delete(cache.keys().next().value);
+  cache.set(key, entry);
+  // A late read must never evict or overwrite a newer generation.
+  const discard = () => {
+    if (cache.get(key) === entry) cache.delete(key);
+  };
+  const settled = entry.value.then(value => {
+    if (value === null && !cacheMissing) discard();
+    else entry.value = value;
+  }, discard);
+  ctx?.waitUntil(settled);
+  return entry.value;
+}
+
 // Both Workers validate the entire region policy before caching an authorization decision.
 export function parseRevoked(value, region) {
   const list = (entries, accepts) => Array.isArray(entries)

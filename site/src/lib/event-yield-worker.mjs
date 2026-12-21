@@ -26,7 +26,7 @@ self.addEventListener('message',async({data})=>{
          self.postMessage(eventYieldWorkerProgress(message,now-startedAt));
        }else self.postMessage(message);
      };
-   parallel=createEventYieldParallel({rules,eventId,input,onMessage});
+   parallel=createEventYieldParallel({rules,eventId,input,onMessage,loadChart});
    const result=await runEventYieldBatch({rules,eventId,candidates,challengeCandidates,input,candidateCache,loadChart,proveGroup:proveEventYieldGroups,
      getScoreCache:async(c,mode,stage,chart)=>{
        const cache=new Map(await store.get(await scoreKey(c,mode,stage,chart))??[]);

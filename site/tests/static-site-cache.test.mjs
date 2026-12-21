@@ -57,6 +57,20 @@ test('an expired entry is read again and a withdrawn edition still wins', async 
   } finally { Date.now = realNow; }
 });
 
+test('concurrent pages and payloads share one policy read and retry a failed read', async () => {
+  const reads = [];
+  const env = environment({}, {}, reads);
+  const get = env.CONTENT.get;
+  env.CONTENT.get = async key => {reads.push(key); throw Error('unavailable');};
+  const burst = () => Promise.all(Array.from({length:12}, (_, i) => read(env,
+    i % 2 ? '/global/en/music/' : '/rendered/releases/global-pair/payloads/x.json')));
+  assert.ok((await burst()).every(r => r.status === 503 && r.headers.get('Cache-Control') === 'no-store'));
+  assert.equal(reads.length, 2);
+  env.CONTENT.get = get;
+  assert.ok((await burst()).every(r => r.status === 200));
+  assert.equal(reads.length, 4);
+});
+
 test('non-stale asset hits keep the deployed cache headers', async () => {
   const env = environment({global: epoch('a'), jp: epoch('b')}, {global: epoch('a'), jp: epoch('b')}, []);
   const page = await read(env, '/global/en/music/');

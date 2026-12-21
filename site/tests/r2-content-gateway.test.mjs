@@ -407,6 +407,54 @@ test('positive lookup cache evicts old keys instead of growing without bound', a
   assert.ok(controls() > before, 'old lookup and its shard must be evicted within the bounds');
 });
 
+test('a burst shares permission reads across URLs and rechecks withdrawal at five seconds', async t => {
+  const advance = clock(t), f = sharedFixture();
+  f.env.PUBLICATION_REVIEW = 'required';
+  const access = `content/access/${id}.json`, prefix = 'content/reviews/global/';
+  f.objects.set(access, encode({schemaVersion:1, releaseId:id, region:'global', manifestSha256:f.descriptor.manifestSha256}));
+  const batch = () => Promise.all(Array.from({length:24}, (_, i) => {
+    const path = `en/music-charts/music-chart-${i}.json`;
+    f.objects.set(`content/releases/${id}/${path}`, encode({i}));
+    return gateway.fetch(new Request(f.url.replace(f.path, path)), f.env);
+  }));
+  const reads = () => [access, prefix+'revoked.json', prefix+'visibility.json'].map(key =>
+    f.calls.filter(([name]) => name === key).length);
+  assert.ok((await batch()).every(response => response.status === 200));
+  assert.deepEqual(reads(), [1,1,1]);
+  advance(5000);
+  f.objects.set(prefix+'revoked.json', encode({schemaVersion:1, region:'global', updatedAt:1,
+    releases:[id], paths:[], blobs:[]}));
+  assert.ok((await batch()).every(response => response.status === 404));
+  assert.deepEqual(reads(), [1,2,2]);
+});
+
+test('a late failed policy read cannot evict a newer withdrawal', async t => {
+  const advance = clock(t), f = sharedFixture();
+  f.env.PUBLICATION_REVIEW = 'required';
+  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'global',
+    manifestSha256:f.descriptor.manifestSha256}));
+  const key = 'content/reviews/global/visibility.json';
+  const read = () => gateway.fetch(new Request(f.url.replace(f.path, 'manifest.json')), f.env);
+  const started = Promise.withResolvers(), slow = Promise.withResolvers();
+  const get = f.env.CONTENT.get;
+  f.env.CONTENT.get = name => {
+    if (name !== key) return get(name);
+    started.resolve();
+    return slow.promise;
+  };
+  const first = read();
+  await started.promise;
+  advance(5000);
+  f.env.CONTENT.get = get;
+  f.objects.set(key, encode({epoch:'c'.repeat(24)}));
+  assert.equal((await read()).status, 404);
+  slow.reject(Error('late failure'));
+  assert.equal((await first).status, 503);
+  f.objects.delete(key);
+  assert.equal((await read()).status, 404);
+  assert.equal(f.calls.filter(([name]) => name === key).length, 1);
+});
+
 test('withdrawal closes warm JSON and media after the five-second visibility cache expires', async t => {
   const advance = clock(t);
   const f = sharedFixture();

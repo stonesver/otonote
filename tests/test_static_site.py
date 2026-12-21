@@ -72,13 +72,18 @@ class SitePackageTests(unittest.TestCase):
                 releases[region] = release
             assets = root / "assets"
             static_site.public_artifacts(assets, code, releases)
+            retained = assets / "app/releases" / ("b" * 24)
+            retained.mkdir()
+            (retained / "old.js").write_text("previous")
             ids = {"global": "a"*24, "jp": "b"*24}
             static_site.package(
                 root, assets, "https://example.invalid", "example-worker", "HEAD", render_releases=ids
             )
             cfg = json.loads((root / "wrangler.json").read_text())
             self.assertEqual(cfg["vars"]["RENDER_RELEASES"], ids)
-            self.assertTrue(cfg["assets"]["run_worker_first"])
+            self.assertEqual(cfg["assets"]["run_worker_first"], [
+                "/*", f"!/app/releases/{code.name}/*", f"!/app/releases/{retained.name}/*",
+            ])
             self.assertFalse({"routes", "route"} & cfg.keys())
             headers_text = (assets / "_headers").read_text()
             self.assertNotIn("noindex", headers_text)

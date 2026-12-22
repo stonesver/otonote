@@ -9,6 +9,7 @@ import { compileGekisouEffects } from '../../../packages/scoring/scoring-rules/g
 import { checkTeamCompatibility } from './team-workspace-compatibility.mjs';
 
 const roles = new Map([[11001, '涨槽'], [11002, 'RUSH 点数'], [11003, '槽量补充'], [11005, '抽奖保底'], [2000, 'RUSH 得分'], [3004, '生命保护']]);
+export const luckPointEffects = new Set([11001, 11002, 11003, 11005]);
 
 /** Additional exploration witnesses, never a substitute for replay ranking.
  * Keep power/active-skill tradeoffs instead of letting power alone discard a
@@ -68,7 +69,7 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
     }
     return types.map((_, i) => keys.reduce((sum, key) => sum + pairStrengths.get(key)[i], 0));
   };
-  const cardRoles = new Map();
+  const cardRoles = new Map(), pointSupports = new Set();
   for (const kind of ['member', 'support']) for (const id of input.inventory[`${kind}CardIds`]) {
     const card = power.card(id, kind), member = kind === 'member';
     const parent = member ? t.GekisouSkill : t.GekisouSupportSkill;
@@ -79,15 +80,21 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
       : rank[card._gekisouSupportSkillId01 === skillId ? '_gekisouSupportSkill01Level' : '_gekisouSupportSkill02Level'];
     const table = member ? t.GekisouSkillEffect : t.GekisouSupportSkillEffect;
     const field = member ? '_gekisouSkillID' : '_gekisouSupportSkillID';
-    cardRoles.set(id, [...new Set(table.filter(e => skillIds.includes(e[field]) && e._level === actualLevel(e[field]))
-      .map(e => roles.get(e._skillEffectType) ?? '其他 LUCK'))]);
+    const effects = table.filter(e => skillIds.includes(e[field]) && e._level === actualLevel(e[field]));
+    if (!member && effects.some(e => luckPointEffects.has(e._skillEffectType))) pointSupports.add(id);
+    cardRoles.set(id, [...new Set(effects.map(e => roles.get(e._skillEffectType) ?? '其他 LUCK'))]);
   }
   const members = input.inventory.memberCardIds, supports = input.inventory.supportCardIds;
   const luckMembers = members.filter(id => cardRoles.get(id).length);
   const luckSupports = supports.filter(id => cardRoles.get(id).length);
-  const tasks = [{ family: '综合力与队长', members: [], supports: [] },
+  // Stack point sources even if they share a mechanism. When fewer than
+  // five are available, fill the remaining slots from the full inventory.
+  const tasks = [{ family: '综合力与队长', members: [], supports: [] }];
+  if (pointSupports.size) tasks.push({ family: 'LUCK 抢段', members: [],
+    supports: pointSupports.size < 5 ? [...pointSupports] : [], supportPool: pointSupports.size >= 5 ? pointSupports : null });
+  tasks.push(
     ...members.map(id => ({ family: cardRoles.get(id).join('＋') || '普通成员技能', members: [id], supports: [] })),
-    ...supports.map(id => ({ family: cardRoles.get(id).join('＋') || '普通留影技能', members: [], supports: [id] }))];
+    ...supports.map(id => ({ family: cardRoles.get(id).join('＋') || '普通留影技能', members: [], supports: [id] })));
   // Two-source constraints retain synergies that single-card seeds lose.
   for (const member of luckMembers) for (const support of luckSupports) tasks.push({
     family: '成员与留影组合', members: [member], supports: [support]
@@ -111,7 +118,8 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
       if (shouldStop()) break outer;
       let best;
       for (const model of models) {
-        const match = maximumPairing({ edges: focus ? model.edges.filter(e => focused.has(e.member)) : model.edges,
+        const edges = focus ? model.edges.filter(e => focused.has(e.member)) : model.edges;
+        const match = maximumPairing({ edges: task.supportPool ? edges.filter(e => task.supportPool.has(e.support)) : edges,
           requiredMembers: [...new Set([model.leader, ...task.members])], requiredSupports: task.supports });
         if (!match) continue;
         const draft = draftFromPairing(current, model.leader, match.edges), value = power.calculate(draft).total.total;

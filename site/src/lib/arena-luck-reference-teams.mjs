@@ -2,6 +2,7 @@ import { createFormationCalculator } from '../../../packages/scoring/scoring-rul
 import { createFormalSkillResolver } from '../../../packages/scoring/scoring-rules/formal-skills.mjs';
 import { compileGekisouEffects } from '../../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs';
 import { UnsupportedSkillMechanismError } from '../../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
+import { luckPointEffects } from './arena-luck-candidates.mjs';
 
 export const luckReferenceLevels = Object.freeze([
   { id: 'developing', label: '技能初阶', level: 1 },
@@ -35,13 +36,14 @@ export function createLuckReferenceTeams(rules, candidates) {
         const effects = compileGekisouEffects(rules, draft, true, [2, 2, 2]).filter(effect => effect.active);
         const total = type => effects.filter(effect => effect.definition._skillEffectType === type).reduce((sum, effect) => sum + effect.definition._effectValue, 0);
         const value = power.calculate(draft).total.total;
-        choices.push({ id: candidate.id, draft, power: value, values: [value, total(11001), total(11002), total(2000)] });
+        const pointCards = new Set(effects.filter(e => luckPointEffects.has(e.definition._skillEffectType)).map(e => e.sourceCardId));
+        choices.push({ id: candidate.id, draft, power: value, values: [pointCards.size, total(11001), total(11002), total(2000)] });
       } catch (error) {
         if (!(error instanceof UnsupportedSkillMechanismError)) throw error;
       }
     }
     if (!choices.length) throw Error(`LUCK ${scenario.label}（${scenario.level} 阶）没有可计算的完整参考对手，当前候选均包含暂不支持的技能。`);
-    const teams = ['综合力', '涨槽', 'RUSH 点数', 'RUSH 得分'].map((role, index) => {
+    const teams = ['LUCK 抢段', '涨槽', 'RUSH 点数', 'RUSH 得分'].map((role, index) => {
       const best = [...choices].sort((a, b) => b.values[index] - a.values[index] || b.power - a.power || a.id.localeCompare(b.id))[0];
       return { id: `reference-${scenario.id}-${index}`, name: `${scenario.label} · ${role}`,
         draft: structuredClone(best.draft), power: best.power };

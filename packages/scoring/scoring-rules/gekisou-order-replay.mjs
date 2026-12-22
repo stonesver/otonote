@@ -120,3 +120,39 @@ function groupScoreNotes(replay, commands, cacheSingles = false) {
   }
   return [...frames];
 }
+
+// Fixed LUCK scores have no mutable combo queries. Between two boundaries
+// there is no factor to undo or historical total to observe. Group only
+// interior arrivals. Preserve the original 40 ms buckets for all rewinds.
+export function prepareLuckScoreGroups(input, prepared, delays) {
+  const { clock, sections } = prepared;
+  const cuts = sections.flatMap((s, i) => [scoreFrame(s.startMs), scoreFrame(s.endMs),
+    scoreFrame(clock.at(s.releaseFrame).timeMs), scoreFrame(clock.at(s.releaseFrame + 1 + delays[i]).timeMs)]);
+  const types = new Map();
+  const notes = input.events.map(note => {
+    const key = [note.weight, note.judgement, note.comboFactor].join('/');
+    if (!types.has(key)) types.set(key, { note, rate: NaN, luck: 0, score: 0 });
+    return { note, type: types.get(key), bucket: scoreFrame(note.timeMs), arrival: scoreFrame(note.inputTimeMs) };
+  });
+  return commands => {
+    for (const type of types.values()) type.rate = NaN;
+    const boundaries = cuts.slice();
+    for (const c of commands) boundaries.push(scoreFrame(c.timeMs), scoreFrame(clock.at(c.arrivalFrame).timeMs));
+    boundaries.sort((a, b) => a - b);
+    const frames = [];
+    let next = 0, group;
+    for (const { note, type, bucket, arrival } of notes) {
+      while (boundaries[next] < arrival) next++;
+      // A note crossing a boundary can invalidate a factor on arrival.
+      const inside = arrival !== boundaries[next] && bucket > (boundaries[next - 1] ?? -1) && bucket < (boundaries[next] ?? Infinity);
+      if (inside && group?.gap === next) {
+        group.luckNotes.push(type);
+        continue;
+      }
+      group = inside ? { timeMs: note.timeMs, gap: next, luckNotes: [type] } : null;
+      if (frames.at(-1)?.[0] !== note.inputFrame) frames.push([note.inputFrame, []]);
+      frames.at(-1)[1].push(group ?? note);
+    }
+    return { frames, musicLengthMs: input.scoreNotes.musicLengthMs };
+  };
+}

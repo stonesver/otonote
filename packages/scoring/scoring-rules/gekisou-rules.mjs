@@ -41,8 +41,8 @@ export function createGekisouComboFactor(rules) {
 export function gekisouComboFactor(rules, count) {
   return createGekisouComboFactor(rules)(count);
 }
-export function resolveGekisouSkills(rules,draft,{ missions = null } = {}) {
-  const calculator=createFormationCalculator(rules),t=rules.tables;
+export function resolveGekisouSkills(rules,draft,{ missions = null, calculator = createFormationCalculator(rules) } = {}) {
+  const t=rules.tables;
   function skill(kind,id,level,slotIndex,sourceCardId) {
     if(!id)return [];
     const name=kind==='member'?'GekisouSkill':'GekisouSupportSkill';

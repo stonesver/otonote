@@ -34,20 +34,36 @@ export function prepareGekisouEventFrames(rules, timeline, ranges, scenario, per
   return [...wake].sort((a, b) => a - b);
 }
 
-/** Proven fixed PERFECT arrivals for ranking-only replay. Skills must
- * preserve these judgements and the truth of every life-dependent condition. */
-export function prepareGekisouPerfectInput(ranges, scenario, performanceInput) {
-  const clock = createFrameClock({ frameRate: scenario.frameRate });
-  const events = performanceInput.judgements.map((event, judgementSequence) => ({ ...event,
-    sectionIndex: ranges.findIndex(r => event.timeMs >= r.startMs && event.timeMs <= r.endMs) + 1,
-    judgement: 5, originalJudgement: 5, windowJudgement: 5,
+/** Fixed arrivals for ranking. All allowed conversions preserve ordinary
+ * combo and the truth of every LIFE-dependent condition. */
+export function prepareGekisouFixedInput(prepared, grades, comboRows) {
+  const { clock, sections, lastFrame } = prepared;
+  const events = prepared.events.map((event, judgementSequence) => ({ ...event,
+    judgement: grades[judgementSequence], originalJudgement: grades[judgementSequence], windowJudgement: grades[judgementSequence],
     inputTimeMs: clock.at(event.inputFrame).timeMs, judgementSequence }));
-  const frames = new Map();
+  const frames = new Map(), combo = createComboReplay(comboRows), ordered = [];
   for (const note of events) {
     if (!frames.has(note.inputFrame)) frames.set(note.inputFrame, []);
     frames.get(note.inputFrame).push(note);
+    // A late input changes strict combo queries only for later chart times.
+    // Keep both answers when a score bucket can be replayed across that input.
+    combo.add(note.timeMs, note.judgement);
+    note.comboFactor = combo.at(note.timeMs).comboFactor;
+    let i = ordered.length;
+    while (i && ordered[i - 1].timeMs > note.timeMs) {
+      const earlier = ordered[--i], factor = combo.at(earlier.timeMs).comboFactor;
+      if (factor !== (earlier.comboChanges?.at(-1).factor ?? earlier.comboFactor))
+        (earlier.comboChanges ??= []).push({ frame: note.inputFrame, factor });
+    }
+    ordered.splice(i, 0, note);
   }
-  return { events, frames, scoreNotes: { frames: [...frames], musicLengthMs: Math.max(0, ...events.map(e => e.timeMs)) } };
+  // Ordinary commands are replayed separately. Only section arrivals
+  // and boundaries can wake the lottery from idle.
+  const schedule = sections.every(s => s.missionType === 2) ? [
+    ...events.filter(n => n.sectionIndex).map(n => n.inputFrame),
+    ...sections.flatMap(s => [clock.indexAt(s.startMs), s.endFrame, s.releaseFrame, s.releaseFrame + 1]), lastFrame
+  ].sort((a, b) => a - b) : null;
+  return { events, frames, schedule, scoreNotes: { frames: [...frames], musicLengthMs: Math.max(0, ...events.map(e => e.timeMs)) } };
 }
 
 /** Native RecalculateBonusDependentCounts judgement block, build 25,
@@ -196,9 +212,9 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
       history: s.comboHistory, length: s.comboHistory.length });
   }
   function consume(s, timeMs, origin, nextLots) {
+    if (!s.luck.state.pendingLots) return false;
     const before = s.luck.scoreFactorPercent();
     const result = s.luck.consume();
-    if (result == null) return false;
     const after = s.luck.scoreFactorPercent();
     if (after !== before) command(s, null, timeMs, after - before, 'luck', 'after');
     s.rushFactor = after - 100;
@@ -210,8 +226,9 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
   // FeverEventUpdater advances at most one state per frame. BeforeUpdate
   // enables grade 6 globally at Start and disables it at End, before inputs.
   const lastFrame = Math.max(prepared.lastFrame, ordinary?.lastFrame ?? 0);
-  const scheduled = sparse ? [...(eventFrames ?? prepareGekisouEventFrames(rules, timeline, ranges, scenario, performanceInput)), lastFrame] : [];
-  if (sparse) {
+  const scheduled = fixedInput?.schedule ?? [];
+  if (sparse && !fixedInput?.schedule) {
+    scheduled.push(...(eventFrames ?? prepareGekisouEventFrames(rules, timeline, ranges, scenario, performanceInput)), lastFrame);
     for (const [i, startMs] of (timeline.skillTimes ?? []).entries()) {
       const skill = ordinarySkills?.[skillOrder[i]];
       if (!skill) continue;
@@ -221,8 +238,10 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
         else scheduled.push(skillEndFrame(clock, startMs, effect.durationRawMs).frame);
       }
     }
+    scheduled.sort((a, b) => a - b);
   }
-  scheduled.sort((a, b) => a - b); let cursor = 0;
+  const skipIdleEffects = fixedInput?.schedule && allEffects.every(e => !e.hasIntervals);
+  let cursor = 0;
   for (let frame = 0; frame <= Math.max(lastFrame, ordinary?.lastFrame ?? 0); frame++) {
     if (!sparse && !performanceInput && !ordinary && !prepared.activeFrames.has(frame)) continue;
     const frameNotes = frames.get(frame) ?? emptyNotes;
@@ -232,7 +251,7 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
     if (!fixedInput) for (let i = 0; i < frameNotes.length; i++) frameNotes[i].judgementSequence = judgementSequence + i;
     // Judgements see the PREVIOUS skill phase's converters and window handles.
     const justEnabled = justWindows.some(w => frame >= w.start && frame < w.end);
-    const judgementEffects = frameNotes.length ? allEffects.filter(e => e.executing) : emptyNotes;
+    const judgementEffects = !fixedInput && frameNotes.length ? allEffects.filter(e => e.executing) : emptyNotes;
     if (!fixedInput) for (const note of frameNotes) {
       note.inputTimeMs = timeMs;
       const offset = note.timingOffsetMs ?? scenario.timingOffsetMs;
@@ -279,7 +298,8 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
       if (trace && (frameNotes.length || ordinary?.skillTrace.at(-1)?.frame === frame)) stateTrace.push({ frame, timeMs, life: life.at(timeMs), combo: combo.state.combo, maxCombo: combo.state.maxCombo });
     }
     for (const s of states) {
-      const notes = frameNotes.length ? frameNotes.filter(n => n.sectionIndex === s.index) : emptyNotes;
+      const notes = frameNotes.length === 1 ? (frameNotes[0].sectionIndex === s.index ? frameNotes : emptyNotes)
+        : frameNotes.length ? frameNotes.filter(n => n.sectionIndex === s.index) : emptyNotes;
       if (s.closed || (!s.entered && timeMs < s.startMs)) {
         // Early AP input retains authored section membership. Start effects
         // are not yet installed; recount after entry can still backdate them.
@@ -296,20 +316,29 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
       // Skill phase: previous-frame counters/lots, current judgement results.
       const ctx = contexts[s.index - 1];
       ctx.notes = notes; ctx.entering = entering; ctx.closing = closing; ctx.frame = frame; ctx.timeMs = timeMs;
-      if (s.effects.length) advanceGekisouEffects(s.effects, ctx, maximumLife);
+      // LUCK notes affect gauge, not skill predicates. Without intervals
+      // or LIFE changes, only a lottery, expiry or transition can change
+      // the skill state. Still process every note and pending draw below.
+      if (s.effects.length && (!skipIdleEffects || entering || closing || s.previousLots.length || frame >= s.nextEffectFrame)) {
+        advanceGekisouEffects(s.effects, ctx, maximumLife);
+        if (skipIdleEffects) {
+          s.nextEffectFrame = entering || s.countsDirty ? frame + 1 : Infinity;
+          for (const e of s.effects) if (e.executing) s.nextEffectFrame = Math.min(s.nextEffectFrame, e.endFrame);
+        }
+      }
       if (closing) {
         continue;
       }
       // Gekisou.Update: append judgements, recalculate count history, lottery.
       if (notes.length) { s.history.push(...notes); s.perfectCount += notes.filter(n => n.judgement >= 5).length; }
-      // LUCK AP judgements are always PERFECT, so neither COMBO nor JUST
-      // histories change there. Its ranking points live in the luck machine.
+      // LUCK ranking points live in the lottery machine.
       if (notes.length || s.countsDirty) { if (s.missionType !== 2) recount(s); s.countsDirty = false; }
       const nextLots = notes.length || s.luck.state.pendingLots ? [] : emptyNotes;
       if (s.missionType === 2) {
         for (const note of notes) {
-          const gauge = sum32(s.effects.filter(e => e.operator.gaugeFactor && e.windows.some(w =>
-            note.timeMs >= w.startMs && note.timeMs < w.endMs)).map(e => e.operator.gaugeFactor(e)));
+          let gauge = 0;
+          for (const e of s.effects) if (e.operator.gaugeFactor && e.windows.some(w =>
+            note.timeMs >= w.startMs && note.timeMs < w.endMs)) gauge = f32(gauge + e.operator.gaugeFactor(e));
           s.luck.addNote(note.type, note.judgement, gauge);
           consume(s, note.timeMs, 'note', nextLots);
         }
@@ -324,7 +353,8 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
       let next = Math.min(scheduled[cursor] ?? Infinity, ordinary?.nextGuardEndFrame ?? Infinity, Math.max(lastFrame, ordinary?.lastFrame ?? 0));
       for (const s of states) if (s.entered && !s.closed) {
         if (s.previousLots.length || s.luck.state.pendingLots && timeMs < s.endMs) { next = frame + 1; break; }
-        for (const e of s.effects) if (e.executing) next = Math.min(next, e.endFrame);
+        if (skipIdleEffects) next = Math.min(next, s.nextEffectFrame ?? Infinity);
+        else for (const e of s.effects) if (e.executing) next = Math.min(next, e.endFrame);
       }
       if (next > frame + 1) {
         // Empty life queries have no commands between these event boundaries.

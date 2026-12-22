@@ -5,10 +5,9 @@ import { compileSkillConditions } from './skill-condition-program.mjs';
 import { gekisouEffectOperators, compileGekisouCumulative } from './gekisou-effect-operators.mjs';
 import { UnsupportedSkillMechanismError } from './skill-mechanism-error.mjs';
 
-export function compileGekisouEffects(rules, draft, dynamic = false, missions = null) {
-  const power = createFormationCalculator(rules);
+export function compileGekisouEffects(rules, draft, dynamic = false, missions = null, power = createFormationCalculator(rules)) {
   const maximumLife = Number(rules.tables.LiveSettings.find(r => r._key === 'life_base')._value);
-  return resolveGekisouSkills(rules, draft, { missions }).flatMap(skill => {
+  return resolveGekisouSkills(rules, draft, { missions, calculator: power }).flatMap(skill => {
     const member = power.card(draft.slots[skill.slotIndex].memberCardId, 'member');
     const band = rules.tables.Character.find(c => c._id === member._characterID)._bandID;
     return skill.effects.map(effect => {

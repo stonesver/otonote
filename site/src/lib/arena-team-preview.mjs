@@ -1,6 +1,7 @@
 import { rankGekisouSection } from './scoring-rules/gekisou-ranking.mjs';
 
 export function arenaCandidateScore(candidate, preview) {
+  if (preview.mode === 'combo') return candidate.comboScore;
   if (preview.mode === 'unknown') return null;
   if (preview.mode === 'opponents') return arenaSongPreview(candidate.songs[preview.songIndex], {
     opponents: preview.opponents.get(preview.songIndex)

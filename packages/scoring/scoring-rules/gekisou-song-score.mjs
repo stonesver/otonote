@@ -221,7 +221,10 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
         cached.orders = prepareComboOrders(replay, table, rules.tables.LiveComboScoreBonus);
       }
       const plan = cached?.orders ?? shared;
-      const states = replay.states.map(s => ({ ...s, noteScore: 0, finalNoteScore: 0 }));
+      const states = comboOnly && plan ? replay.states.map(({ index, missionType, startMs, endMs, releaseFrame, rank,
+        comboHistory, maxCombo, perfectCount, just, luck }) =>
+        ({ index, missionType, startMs, endMs, releaseFrame, rank, comboHistory, maxCombo, perfectCount, just, luck }))
+        : replay.states.map(s => ({ ...s, noteScore: 0, finalNoteScore: 0 }));
       // Settlement rewinds to the start bucket, then scores through the end
       // with the completed history. In the start bucket itself the previous
       // bucket contains no section notes. Earlier provisional counts therefore
@@ -274,6 +277,11 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
           if (!event.scores.has(rate)) event.scores.set(rate, { score: event.groupNotes.reduce((sum, n) => sum + scoreSingleNote(n, factor).score, 0) });
           return event.scores.get(rate);
         } });
+      if (settledCombo) {
+        const noteScore = scoreReplay.score - states.reduce((sum, s) => sum + s.rankingBonus, 0);
+        return { noteScore, sections: states.map(s => ({ index: s.index, missionType: s.missionType, noteScore: s.noteScore,
+          just: s.just, combo: s.maxCombo, luckPoints: s.luck.state.bonusPoints, perfectCount: s.perfectCount })) };
+      }
       let referenceSections = !performanceInput && referenceCache.get(commandKey);
       if (!rankingOnly && singleReplay?.includeReference !== false && !referenceSections) {
         const referenceStates = states.map(s => ({ ...s }));

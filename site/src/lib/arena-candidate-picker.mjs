@@ -102,7 +102,7 @@ export function createArenaCandidatePicker({ report, cards, onSelect }) {
       if (row === best) title.append(el('em', unknown() ? luck ? '第一均分最高' : '上限最高' : '最高分'));
       if (row.candidate.id !== main.id && closeIds.has(row.candidate.id)) title.append(el('em', '推荐接近'));
       if (row.candidate.id === selectedId) title.append(el('em', '正在查看', 'arena-candidate-selected'));
-      const value = el('span', '', 'arena-candidate-value'); scoreContent(value, row); value.append(el('small', `最大损失 ${points(row.candidate.worstLoss)}`, 'arena-candidate-loss'));
+      const value = el('span', '', 'arena-candidate-value'); scoreContent(value, row); value.append(el('small', `${report.comboReference ? '参考均分差' : '最大损失'} ${points(row.candidate.worstLoss)}`, 'arena-candidate-loss'));
       button.append(el('span', String(start + offset + 1).padStart(2, '0'), 'arena-candidate-position'), title, roster(row.candidate, button), value);
       button.addEventListener('click', () => choose(row)); item.append(button); list.append(item);
     }
@@ -126,10 +126,10 @@ export function createArenaCandidatePicker({ report, cards, onSelect }) {
     if (contextKey !== scoreContext) page = 0;
     scoreContext = contextKey;
     rows = valid ? arenaCandidateOrder(report.candidates, preview, sort) : report.candidates.map((candidate, index) => ({ candidate, index, score: null }));
-    const basisText = !valid ? '请修正对手计数后比较分数' : unknown() ? luck ? '三段末位／第一均分' : '对手未知 · 下限至上限' : preview.mode === 'opponents'
+    const basisText = !valid ? '请修正对手计数后比较分数' : unknown() ? luck ? '三段末位／第一均分' : '对手未知 · 下限至上限' : preview.mode === 'combo' ? '计数队参考对局 · 曲池均分' : preview.mode === 'opponents'
       ? `${report.songs[preview.songIndex].title} · 对手试算`
       : `三段均第 ${preview.mode === 'first' ? 1 : report.stage.participantCount} 名${report.songs.length > 1 ? ' · 曲池加权' : ''}`;
-    basis.textContent = `${basisText} · ${sort === 'score' ? unknown() ? luck ? '按第一平均分降序' : '按得分上限降序' : '按整场分数降序' : '按最大损失从小到大'}${unknown() ? luck ? ' · 单局可以超出两端均分' : ' · 范围对应三段末位至三段第一' : ' · 分差相对推荐队伍'} · 换卡高亮，相对当前队伍`;
+    basis.textContent = `${basisText} · ${sort === 'score' ? unknown() ? luck ? '按第一平均分降序' : '按得分上限降序' : '按整场分数降序' : report.comboReference ? '按参考对局均分降序' : '按最大损失从小到大'}${unknown() ? luck ? ' · 单局可以超出两端均分' : ' · 范围对应三段末位至三段第一' : ' · 分差相对推荐队伍'} · 换卡高亮，相对当前队伍`;
     const recommendation = rows.find(row => row.candidate.id === main.id), best = highest();
     const alternative = best && best !== recommendation ? best : rows.find(row => row.candidate.id !== main.id);
     featured.replaceChildren();

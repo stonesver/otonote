@@ -57,10 +57,32 @@ function prepareOrdinaryCombo(events, comboRows) {
 }
 
 export function prepareComboOrders(replay, commands, comboRows) {
-  const scoreNotes = prepareOrdinaryCombo(replay.events, comboRows)
-    ? { fixedCombo: true, frames: groupScoreNotes(replay, commands.flat(2)),
-        musicLengthMs: Math.max(...replay.events.map(n => n.timeMs)) }
-    : null;
+  let scoreNotes;
+  if (prepareOrdinaryCombo(replay.events, comboRows)) {
+    const factors = commands.flat(2);
+    const frames = groupScoreNotes(replay, factors, true);
+    const musicLengthMs = Math.max(...replay.events.map(n => n.timeMs));
+    // Only note, factor and fixed-award buckets can carry score or rollback
+    // state. Map every other query to the preceding occupied bucket.
+    const all = factors.concat(replay.commands);
+    const last = scoreFrame(Math.max(musicLengthMs, ...all.map(c => c.timeMs))) + 49;
+    const buckets = new Int32Array(last + 1);
+    for (const [, notes] of frames) for (const n of notes) buckets[scoreFrame(n.timeMs)] = 1;
+    for (const c of all) {
+      const frame = scoreFrame(c.timeMs);
+      buckets[frame] = 1;
+      // A shorter order may clamp a late fixed award here.
+      buckets[frame + 49] = 1;
+    }
+    for (const s of replay.states) buckets[Math.min(last, scoreFrame(s.endMs))] = 1;
+    buckets[scoreFrame(musicLengthMs) + 49] = 1;
+    let index = -1;
+    for (let i = 0; i <= last; i++) {
+      index += buckets[i];
+      buckets[i] = index;
+    }
+    scoreNotes = { fixedCombo: true, frames, musicLengthMs, compact: { index: buckets, buckets: [] }, arrivals: new Map() };
+  }
   return { replay, scoreNotes, commandsFor: order => order.flatMap((slot, i) => commands[i][slot]) };
 }
 
@@ -68,7 +90,7 @@ export function prepareComboOrders(replay, commands, comboRows) {
 // boundary. Both authored and arrival buckets must lie in that same gap:
 // removing a late input across a factor would skip its float32 undo/reapply.
 // Boundary notes always go through the original individual bucket replay.
-function groupScoreNotes(replay, commands) {
+function groupScoreNotes(replay, commands, cacheSingles = false) {
   const boundaries = new Set();
   for (const c of [...commands, ...replay.commands]) {
     boundaries.add(scoreFrame(c.timeMs));
@@ -92,7 +114,9 @@ function groupScoreNotes(replay, commands) {
     }
     group = inside ? { timeMs: note.timeMs, judgement: note.judgement, gap: next, groupNotes: [note], scores: new Map() } : null;
     if (!frames.has(note.inputFrame)) frames.set(note.inputFrame, []);
-    frames.get(note.inputFrame).push(group ?? note);
+    frames.get(note.inputFrame).push(group ?? (cacheSingles
+      ? { timeMs: note.timeMs, judgement: note.judgement, groupNotes: [note], scores: new Map() }
+      : note));
   }
   return [...frames];
 }

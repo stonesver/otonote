@@ -1,4 +1,4 @@
-import { createGekisouSongCalculator } from '../../../packages/scoring/scoring-rules/gekisou-song-score.mjs';
+import { createGekisouSongCalculator, createGekisouTeamResolver } from '../../../packages/scoring/scoring-rules/gekisou-song-score.mjs';
 import { createPerformanceScenario } from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
 import { createScoringRandom } from '../../../packages/scoring/scoring-rules/gekisou-luck.mjs';
 import { skillOrdersFor } from '../../../packages/scoring/scoring-rules/skill-order-sampling.mjs';
@@ -32,11 +32,11 @@ export function unpackLuckSamples(rules, packed, participants) {
 }
 
 export function createLuckEvaluator({ rules, context, songs, performance }) {
-  const calculators = new Map();
+  const calculators = new Map(), resolveTeam = createGekisouTeamResolver(rules);
   const forSong = index => {
     const song = songs[index];
     if (!calculators.has(index)) calculators.set(index, Array.from({ length: performance.samples }, (_, sample) =>
-    createGekisouSongCalculator(rules, song.chart, {
+    createGekisouSongCalculator(rules, song.chart, { resolveTeam,
       performance: createPerformanceScenario(rules, song.chart, performance, sample), performanceOrder: 'sampled',
       scenario: { ranks: Array(3).fill(context.participantCount), frameRate: performance.frameRate }
     })));

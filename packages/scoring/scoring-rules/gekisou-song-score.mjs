@@ -1,4 +1,4 @@
-import { prepareGekisouOrders } from './gekisou-order-replay.mjs';
+import { prepareGekisouOrders, prepareLuckScoreGroups } from './gekisou-order-replay.mjs';
 import { createFrameClock, skillEndFrame } from './formal-frame-clock.mjs';
 import { liveSkillCommands, replayScoreTimeline, compareScoreFactors } from './formal-score-replay.mjs';
 import { summarizeScoreDistribution, SCORE_DISTRIBUTION_VERSION } from './score-distribution.mjs';
@@ -109,10 +109,33 @@ export function normalizeGekisouScenario(input = {}) {
     timingModel: clock.frames ? 'explicit_clock_native_phase_order' : 'ideal_clock_native_phase_order', rankingModel: opponents.length ? 'opponent_section_results' : 'fixed_section_ranks' };
 }
 
+// A pool uses one rules snapshot. Only the most recent formation's skills
+// are retained across songs. Song attributes and tags still affect power.
+export function createGekisouTeamResolver(rules, eventAdapters = []) {
+  const powerCalculator = createFormationCalculator(rules, { eventAdapters });
+  const perfectSkills = createFormalSkillResolver(rules), justSkills = createFormalSkillResolver(rules, { judgement: 6 });
+  const dynamicSkills = createFormalSkillResolver(rules, { dynamic: true });
+  let lastKey, lastSkills;
+  return (draft, missions, { dynamic, mutedCardId, reuse }) => {
+    const formation = powerCalculator.calculate(draft);
+    const growth = draft.modifiers?.growth;
+    const key = reuse && JSON.stringify([missions, draft.slots.map(({ memberCardId, supportCardId }) =>
+      [memberCardId, supportCardId, growth?.[memberCardId], growth?.[supportCardId]])]);
+    if (key && key === lastKey) return { formation, ...lastSkills };
+    const perfect = perfectSkills(draft, mutedCardId), just = justSkills(draft, mutedCardId);
+    const compiled = compileGekisouEffects(rules, draft, dynamic, missions, powerCalculator);
+    const effects = mutedCardId ? compiled.filter(effect => effect.sourceCardId !== mutedCardId) : compiled;
+    const ordinarySkills = dynamic || requiresOrdinarySkillReplay(perfect) ? dynamicSkills(draft, mutedCardId) : null;
+    const skills = { perfect, just, effects, ordinarySkills };
+    if (key) { lastKey = key; lastSkills = skills; }
+    return { formation, ...skills };
+  };
+}
+
 /** Conditional AP score calculator. Replays skill/Gekisou phases on an explicit
  * ideal clock, then resolves timestamped score commands. Device input order,
  * random stream and opponent outcomes remain separate scenario assumptions. */
-export function createGekisouSongCalculator(rules, chart, { scenario: inputScenario, eventAdapters = [], referenceProfile = null, scorePrecision = 'full', performance = null, performanceScenario = null, performanceOrder = 'fixed' } = {}) {
+export function createGekisouSongCalculator(rules, chart, { scenario: inputScenario, eventAdapters = [], referenceProfile = null, scorePrecision = 'full', performance = null, performanceScenario = null, performanceOrder = 'fixed', resolveTeam = createGekisouTeamResolver(rules, eventAdapters) } = {}) {
   let orders = skillOrdersFor(scorePrecision);
   // A neutral chart benchmark: identical live skills, no card-specific power
   // or Gekisou effects. Normal team calculations do not enter this branch.
@@ -147,7 +170,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
   if (!rawRanges || rawRanges.length !== 3 || missions.some(m => ![1, 2, 3].includes(m))) throw new Error('谱面缺少三个有效激奏段');
   const ranges = rawRanges.map((r, i) => ({ index: i + 1, missionType: missions[i], ...r }));
   if (ranges.some((r, i) => !Number.isSafeInteger(r.startMs) || !Number.isSafeInteger(r.endMs) || r.startMs < 0 || r.endMs <= r.startMs || (i && r.startMs < ranges[i - 1].endMs))) throw new Error('Invalid Gekisou ranges');
-  let eventFrames = null, fixedInput = null;
+  let eventFrames = null, fixedInput = null, groupLuck;
   // Only damage-free, invariant grades can be shared. LUCK also accepts
   // GREAT/GOOD here, retaining the input frame and lottery row of each note.
   const resolveJudgement = performanceInput && createTimingJudgementResolver(rules);
@@ -158,9 +181,6 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
     rules.tables.LiveJudgementParameter.find(row => row._noteSimulateJudgement === grade)?._damage === 0;
   const stableGrades = grades && (allPerfect || !comboOnly) && [...gradeSet].every(damageFree);
   const setting = key => Number(rules.tables.LiveSettings.find(r => r._key === key)?._value);
-  const powerCalculator = createFormationCalculator(rules, { eventAdapters });
-  const perfectSkills = createFormalSkillResolver(rules), justSkills = createFormalSkillResolver(rules, { judgement: 6 });
-  const dynamicSkills = createFormalSkillResolver(rules, { dynamic: true });
   const judgementPercent = new Map(rules.tables.LiveJudgementParameter.map(r => [r._noteSimulateJudgement, r._scorePercent]));
   const warnings = [...timeline.warnings,
     '激奏按判定、技能、激奏更新的顺序逐帧重放；输入帧与同刻判定顺序为显式理想条件，分数与推荐是条件模拟。',
@@ -182,12 +202,10 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
     if (referenceProfile && draft.modifiers?.event?.id != null) throw new Error('Reference profile cannot use an event');
     const referenceSkills = referenceProfile && Array.from({ length: 5 }, () => ({ liveEffects: [{ type: 2000,
       active: referenceProfile.skillSeconds > 0, rate: referenceProfile.skillPercent / 100, durationMs: referenceProfile.skillSeconds * 1000 }] }));
-    const formation = referenceProfile ? { total: { total: referenceProfile.power } } : powerCalculator.calculate(draft);
-    const mutedCardId = singleReplay?.mutedCardId;
-    const perfect = referenceSkills || perfectSkills(draft, mutedCardId), just = referenceSkills || justSkills(draft, mutedCardId);
-    const compiled = referenceProfile ? [] : compileGekisouEffects(rules, draft, Boolean(performanceInput), missions, powerCalculator);
-    const effects = mutedCardId ? compiled.filter(effect => effect.sourceCardId !== mutedCardId) : compiled;
-    const ordinarySkills = performanceInput || requiresOrdinarySkillReplay(perfect) ? dynamicSkills(draft, mutedCardId) : null;
+    const { formation, perfect, just, effects, ordinarySkills } = referenceProfile
+      ? { formation: { total: { total: referenceProfile.power } }, perfect: referenceSkills, just: referenceSkills, effects: [], ordinarySkills: null }
+      : resolveTeam(draft, missions, { dynamic: Boolean(performanceInput), mutedCardId: singleReplay?.mutedCardId,
+        reuse: rankingOnly && Boolean(performanceInput) });
     const randomSampling = missions.includes(2) || effects.some(e => e.active && e.random);
     // Ordinary skill order changes score commands, not the Gekisou frame
     // machine. Reuse deterministic history across all 120 order sweeps.
@@ -219,7 +237,11 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
         skill.liveEffects.every(e => !e.cumulative && (!e.release || allPerfect && !e.release.includes(5)) && e.durationRawMs > 0));
     const luckSkills = fixed && !allPerfect && ordinarySkills.map(({ liveEffects, supportEffects }) =>
       ({ liveEffects, supportEffects: supportEffects.filter(changesGrade) }));
-    if (fixed) fixedInput ??= prepareGekisouFixedInput(preparedReplay, grades, rules.tables.LiveComboScoreBonus);
+    if (fixed && !fixedInput) {
+      fixedInput = prepareGekisouFixedInput(preparedReplay, grades, rules.tables.LiveComboScoreBonus);
+      if (!comboOnly && !fixedInput.events.some(note => note.comboChanges))
+        groupLuck = prepareLuckScoreGroups(fixedInput, preparedReplay, scenario.confirmationDelayFrames);
+    }
     if (rankingOnly && canSkipIdleFrames && (!fixed || comboOnly)) eventFrames ??= prepareGekisouEventFrames(rules, timeline, ranges, scenario, performanceInput);
     // Healing and timed conversions can alter the history. Keep the exact
     // activation positions of those slots in the key. With three such slots
@@ -299,9 +321,21 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
         return { score, scoreUpFactor, comboFactor, luckPercent, combo };
       }
       const scoreReplay = replayScoreTimeline({ events: replay.events, commands, frameActions, frameRate: scenario.frameRate, clock: replay.clock, retainNotes: trace,
-        preparedNotes: inputs?.scoreNotes ?? shared?.scoreNotes,
+        preparedNotes: inputs && inputs === fixedInput && groupLuck ? groupLuck(commands) : inputs?.scoreNotes ?? shared?.scoreNotes,
         beforeInputs: (notes, frame) => { inputFrame = frame; if (ordinaryCombo) for (const note of notes) ordinaryCombo.add(note.timeMs, note.judgement); },
         scoreNote(event, factor) {
+          if (event.luckNotes) {
+            let score = 0;
+            for (const type of event.luckNotes) {
+              const rate = noteRate(factor, type.note.judgement);
+              if (type.rate !== rate || type.luck !== factor.luck) {
+                type.rate = rate; type.luck = factor.luck;
+                type.score = scoreSingleNote(type.note, factor).score;
+              }
+              score += type.score;
+            }
+            return { score };
+          }
           if (!event.groupNotes) return scoreSingleNote(event, factor);
           const rate = noteRate(factor, event.judgement);
           if (!event.scores.has(rate)) event.scores.set(rate, { score: event.groupNotes.reduce((sum, n) => sum + scoreSingleNote(n, factor).score, 0) });

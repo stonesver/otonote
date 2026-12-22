@@ -6,9 +6,33 @@ import { calculateSongPool } from '../src/lib/song-pool.mjs';
 import { resolveEventContext } from '../src/lib/scoring-rules/event-rules.mjs';
 import { createTeamDraft } from '../src/lib/team-draft.mjs';
 import { createFormationCalculator } from '../src/lib/scoring-rules/formation-power.mjs';
+import { createPerformanceScenario } from '../../packages/scoring/scoring-rules/performance-scenarios.mjs';
+import { createGekisouSongCalculator, gekisouOrderSeed } from '../src/lib/scoring-rules/gekisou-song-score.mjs';
 const rules=JSON.parse(readFileSync(new URL('../src/data/formal-scoring-rules.json',import.meta.url)));
 const chart=JSON.parse(readFileSync(new URL('../public/data/music-charts/music-chart-10000103.json',import.meta.url)));
 const draft=()=>createTeamDraft({slots:[1,2,3,4,5].map(i=>({memberCardId:`member-card-${i}`,supportCardId:`support-card-${i}`})),selectedSongId:chart.trackId,selectedDifficulty:chart.difficulty});
+test('LUCK keeps the original 40 ms rollback buckets even when all section scores agree', () => {
+  const r = structuredClone(rules);
+  const song = r.tables.LiveMusic.find(row => row._id === 100001);
+  Object.assign(song, { _musicType: 99, _gekisouMission1: 2, _gekisouMission2: 2, _gekisouMission3: 2 });
+  const team = draft();
+  team.slots = [[28, 30], [51, 59], [5, 52], [52, 57], [54, 51]].map(([m, s]) =>
+    ({ memberCardId: `member-card-${m}`, supportCardId: `support-card-${s}` }));
+  team.modifiers.growth = {};
+  for (const slot of team.slots) {
+    team.modifiers.growth[slot.memberCardId] = { rank: 5, awake: 5, skillLevel: 5, gekisouSkillLevel: 5 };
+    team.modifiers.growth[slot.supportCardId] = { rank: 5 };
+  }
+  const performance = createPerformanceScenario(r, chart, { profile: 'steady', samples: 3, timingSpreadMs: 65, seed: 20261004 }, 1);
+  performance.skillOrder = [1, 0, 2, 3, 4];
+  const seed = 1912469265;
+  const calculator = createGekisouSongCalculator(r, chart, { performance, scenario: { ranks: [5, 5, 5],
+    seed: (seed - gekisouOrderSeed(0, 0)) >>> 0 } });
+  const full = calculator.calculate(team, { includeRankingSamples: true });
+  const ranking = calculator.calculateRankingSamples(team, { samplePlan: [{ order: performance.skillOrder, seed }] });
+  assert.deepEqual(ranking.rankingSamples, full.rankingSamples);
+});
+
 test('Gekisou mission pattern and ranking rewards are separate from base note score',()=>{
   assert.equal(gekisouMissionPattern([1,1,1]),1);assert.equal(gekisouMissionPattern([3,1,2]),2);assert.equal(gekisouMissionPattern([2,2,3]),3);assert.equal(gekisouMissionPattern([0,1,2]),0);
   for(const [missions,percent] of [[[1,1,1],250],[[1,2,3],370],[[1,1,3],333]]) {

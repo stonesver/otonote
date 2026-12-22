@@ -149,6 +149,27 @@ test('LUCK candidate generation and evaluation preserve actual growth, source in
   await assert.rejects(searchArenaTeams({ ...data, stage: { ...data.stage, missions: [2, 3, 2] } }), /混段/);
 });
 
+test('LUCK pool reuses skills across songs while respecting song power and changes to the same cards', async () => {
+  const data = input(), { rules, songs } = data;
+  const music = rules.tables.LiveMusic.find(row => row._id === 100001);
+  music._musicType = 99;
+  rules.tables.LiveMusic.push({ ...music, _id: 2, _musicType: 1, _bestMusicTagIDs: [] });
+  songs.push({ ...songs[0], trackId: 'music-2', chart: { ...songs[0].chart, trackId: 'music-2' } });
+  for (const row of rules.tables.LiveSkillEffect) row._effectValue = 1000 * row._level;
+  const { candidates } = await createLuckCandidateSource(rules, data.profile, data.context, songs, { limit: 1 });
+  const evaluate = createLuckEvaluator(data);
+  const task = { candidate: candidates[0], start: 0, end: 6, phase: 0 };
+  const first = await evaluate(task);
+  assert.notEqual(first.rows[0].power, first.rows[1].power);
+  const changed = structuredClone(task);
+  const draft = changed.candidate.draft;
+  for (const slot of draft.slots) draft.modifiers.growth[slot.memberCardId].skillLevel = 5;
+  const second = await evaluate(changed);
+  assert.notDeepEqual(second.rows[0].packed, first.rows[0].packed);
+  assert.deepEqual(second, await createLuckEvaluator(data)(changed));
+  assert.deepEqual(await evaluate(task), first);
+});
+
 test('the legacy LUCK objective remains available for algorithm comparisons', async () => {
   const data = input();
   const report = await searchArenaTeams({ ...data, performanceScenario: data.performance },

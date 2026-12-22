@@ -129,6 +129,30 @@ test('LUCK mixed grades preserve delayed combo, timed conversion, lottery and ra
   }
 });
 
+test('LUCK scoring gaps preserve RUSH changes, early factors, delayed awards and rounding across orders', () => {
+  const { rules, chart, draft } = fixture();
+  const t = rules.tables;
+  chart.notes = Array.from({ length: 200 }, (_, i) => ({ ...chart.notes[0], id: 'tap-' + i, tick: 960 + i * 51 }));
+  for (const [index, id] of [36, 71, 96].entries()) t.SupportCard[index]._gekisouSupportSkillId01 = id;
+  t.MemberCard[1]._gekisouSkillID = 14;
+  t.MemberCard[2]._liveSkillID = 4;
+  for (const row of t.LiveSkillEffect) row._effectValue = 10000 + row._id * 17;
+  t.LiveSettings.find(row => row._key === 'gekisou_luck_gauge_max')._value = '24';
+  const seed = 923, samplePlan = skillOrdersFor('screen').map((order, i) => ({ order, seed: gekisouOrderSeed(i, seed) }));
+  for (const frameRate of [30, 60, 120]) {
+    const performance = createPerformanceTemplate(rules, chart, { frameRate });
+    for (const [i, note] of performance.judgements.entries()) {
+      note.inputFrame = Math.ceil((note.timeMs + [-22, 20, -8, 15][i % 4]) * frameRate / 1000);
+      if (i % 7 === 0) note.judgement = 4;
+    }
+    const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled',
+      scorePrecision: 'screen', scenario: { seed, confirmationDelayFrames: [120, 4, 0] } });
+    const full = calculator.calculate(draft, { includeRankingSamples: true, includeTrace: true });
+    assert.ok(full.bestSample.luckEvents.some(event => event.result === 3));
+    assert.deepEqual(calculator.calculateRankingSamples(draft, { samplePlan }).rankingSamples, full.rankingSamples);
+  }
+});
+
 test('fixed-input ranking preserves recovery, harmless conversion and reachable life-threshold branches', () => {
   for (const threshold of [0, 700, 1500]) for (const damaged of [false, true]) {
     const { rules, chart, draft } = fixture({ duration: 0 });

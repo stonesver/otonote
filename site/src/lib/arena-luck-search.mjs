@@ -14,6 +14,21 @@ function contenders(ranked, limit, protectedIds = []) {
   return [...ids];
 }
 
+// The full planning record stays in the archive. Workers only read growth
+// for the ten cards on stage, plus the shared account modifiers.
+function scoringCandidate(candidate) {
+  const { draft } = candidate;
+  const { planningScenario, planningResult, growth, ...modifiers } = draft.modifiers ?? {};
+  if (growth) {
+    modifiers.growth = {};
+    for (const { memberCardId, supportCardId } of draft.slots) {
+      modifiers.growth[memberCardId] = growth[memberCardId];
+      modifiers.growth[supportCardId] = growth[supportCardId];
+    }
+  }
+  return { ...candidate, draft: { ...draft, modifiers } };
+}
+
 // Agreement across independent lottery samples is an empirical stopping rule,
 // not a confidence interval or a certificate of global optimality.
 function stability(discovery, validation, songs, playerCount, tolerance) {
@@ -94,23 +109,28 @@ export function createArenaLuckSearch(input, {
     // Refill idle workers immediately, but commit in dispatch order so archive
     // order, sample order and tie-breaking do not depend on song duration.
     // At most two worker-widths of results can wait behind a slow song.
+    // Previously screened teams already at this threshold cannot re-enter
+    // the queue. Avoid scanning the whole archive for every song completion.
+    const queued = ids.filter(id => count(id, which) < needed);
+    const done = (ids.length - queued.length) * needed * songs.length;
     const pending = [], assigned = new Map();
     let active = 0, completedJobs = 0, lastProgress = -Infinity;
     while (!stopped || pending.length) {
-      const waiting = ids.filter(id => !omitted.has(id) && count(id, which) < needed)
+      const waiting = queued.filter(id => !omitted.has(id) && count(id, which) < needed)
         .sort((a, b) => count(a, which) - count(b, which) || a.localeCompare(b));
       for (const id of waiting) {
         if (stopped || active >= width || pending.length >= width * 2) break;
         let block = blocks[which].get(id);
         if (!block) {
-          block = { start: count(id, which), end: Math.min(needed, count(id, which) + target(6)), rows: Array(songs.length).fill(null) };
+          block = { candidate: scoringCandidate(byId.get(id)), start: count(id, which),
+            end: Math.min(needed, count(id, which) + target(6)), rows: Array(songs.length).fill(null) };
           blocks[which].set(id, block);
         }
         if (!assigned.has(id)) assigned.set(id, new Set());
         const reserved = assigned.get(id);
         for (let songIndex = 0; songIndex < songs.length && active < width && pending.length < width * 2; songIndex++) {
           if (block.rows[songIndex] || reserved.has(songIndex)) continue;
-          const task = { candidate: byId.get(id), phase: which >= 2 ? 2 + (which - 2) * referenceIds.length + referenceIds.indexOf(id) : which, start: block.start, end: block.end, songIndex };
+          const task = { candidate: block.candidate, phase: which >= 2 ? 2 + (which - 2) * referenceIds.length + referenceIds.indexOf(id) : which, start: block.start, end: block.end, songIndex };
           const job = { task, done: false, result: null, promise: null };
           reserved.add(songIndex); active++; pending.push(job);
           job.promise = evaluator.run(task).then(result => { job.result = result; job.done = true; active--; });
@@ -141,7 +161,7 @@ export function createArenaLuckSearch(input, {
       }
       if (completedJobs >= width || now() - lastProgress >= 48 || !pending.length) {
         completedJobs = 0; lastProgress = now();
-        onProgress?.({ phase: label, completed: ids.reduce((n, id) => n + (omitted.has(id) ? needed * songs.length :
+        onProgress?.({ phase: label, completed: done + queued.reduce((n, id) => n + (omitted.has(id) ? needed * songs.length :
           Math.min(needed, count(id, which)) * songs.length + (blocks[which].get(id)?.rows.filter(Boolean).length ?? 0) *
             (blocks[which].get(id) ? blocks[which].get(id).end - blocks[which].get(id).start : 0)), 0),
           total: ids.length * needed * songs.length, candidates: archives[0].size, workers: width, expansions, pending: source.pending });

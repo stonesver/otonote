@@ -516,6 +516,8 @@ html[data-tool-theme][data-tool-theme] body .arena-studio .tool-options button[d
 .arena-shortcut-score>strong { font-size:14px; font-weight:700; letter-spacing:-.02em; line-height:1.2; white-space:nowrap; color:var(--arena-ink); }
 [aria-pressed=true] .arena-shortcut-score>strong { color:var(--arena-accent); }
 .arena-shortcut-score>.arena-shortcut-delta { color:var(--arena-accent); font-weight:600; }
+.arena-candidate-picker .arena-candidate-shortcut[data-reference] { grid-template-columns:minmax(0,1fr); grid-template-areas:'title' 'score' 'team'; }
+.arena-candidate-shortcut[data-reference] .arena-shortcut-score { flex-flow:row wrap; align-items:baseline; justify-content:space-between; gap:4px; }
 .arena-candidate-shortcut .arena-candidate-roster { width:100%; max-width:none; }
 .arena-candidate-team { grid-area:team; min-width:0; display:grid; gap:3px; }
 .arena-candidate-roster { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:3px; width:196px; max-width:100%; padding-top:14px; }

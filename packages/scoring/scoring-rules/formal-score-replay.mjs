@@ -2,6 +2,7 @@ import { createFrameClock, skillEndFrame } from './formal-frame-clock.mjs';
 const f32 = Math.fround;
 const floatFields = ['combo', 'general', 'just', 'perfect', 'great', 'good'];
 const intFields = ['power', 'luck'];
+const factorFields = [...floatFields, ...intFields];
 const emptyDelta = () => ({ power: 0, combo: 0, general: 0, just: 0, perfect: 0, great: 0, good: 0, luck: 0 });
 export const scoreFrame = timeMs => Math.max(0, Math.ceil(f32(f32(timeMs) / 40)));
 const byTime = (a, b) => a.timeMs - b.timeMs;
@@ -34,7 +35,7 @@ export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true
   }
   function addFactor(command) {
     if (!Number.isSafeInteger(command.ownerId)) throw new Error('Invalid factor owner');
-    for (const key of [...floatFields, ...intFields]) if (command[key] !== undefined && !Number.isFinite(command[key])) throw new Error('Invalid factor delta');
+    for (const key of factorFields) if (command[key] !== undefined && !Number.isFinite(command[key])) throw new Error('Invalid factor delta');
     register(command, 'factors');
   }
   function addNote(note) {

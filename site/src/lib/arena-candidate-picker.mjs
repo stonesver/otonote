@@ -1,3 +1,4 @@
+import { luckFirstLeader } from '../../../packages/scoring/scoring-rules/arena-luck-reference.mjs';
 import { arenaCandidateChanges, arenaCandidateOrder } from './arena-team-preview.mjs';
 import { arenaSkillRoles } from './arena-skill-policy.mjs';
 
@@ -9,6 +10,7 @@ export function createArenaCandidatePicker({ report, cards, onSelect }) {
   const luck = ['expected_rank_envelope', 'reference_opponent_regret'].includes(report.method);
   const closeIds = new Set(report.search?.completion?.status === 'close' ? report.search.completion.candidateIds : []);
   const main = report.candidates[0], element = el('section', '', 'arena-candidate-picker');
+  const contest = main.referenceScenarios && luckFirstLeader(report.candidates);
   element.setAttribute('aria-label', '候选队伍切换');
   const header = el('header');
   const browse = el('button', luck ? `查看 ${report.candidates.length} 支方案 ›` : `全部 ${report.candidates.length} 队 ›`, 'arena-candidate-browse'); browse.type = 'button'; browse.setAttribute('aria-haspopup', 'dialog');
@@ -137,13 +139,19 @@ export function createArenaCandidatePicker({ report, cards, onSelect }) {
     const shortlist = [{ row: recommendation, label: '综合推荐' }];
     const self = rows.find(row => row.candidate.id === report.comparisonTeam?.id);
     if (self && self !== recommendation) shortlist.push({ row: self, label: '自配队对照' });
+    const first = rows.find(row => row.candidate === contest);
+    if (first) {
+      const existing = shortlist.find(({ row }) => row === first);
+      if (existing) existing.label += ' · 抢段最多';
+      else shortlist.push({ row: first, label: '抢段推荐' });
+    }
     if (preferred) shortlist.push({ row: preferred, label: `${arenaSkillRoles[report.skillPreferences.preference]}偏好方案`, preferred: true });
     else if (alternative && !shortlist.some(({ row }) => row === alternative)) shortlist.push({ row: alternative, label: alternative === best ? unknown() ? luck ? '第一均分最高队' : '上限最高队' : '当前最高分' : name(alternative) });
     const validationWinner = report.validation?.status === 'changed' ? rows.find(row => row.candidate.id === report.validation.winnerId) : null;
     if (validationWinner && !shortlist.some(({ row }) => row === validationWinner)) shortlist.push({ row: validationWinner, label: '独立复核首选' });
     for (const scenario of main.referenceScenarios ?? []) {
       const leader = rows.find(row => row.candidate.id === scenario.leaderId);
-      if (leader && !shortlist.some(({ row }) => row === leader)) shortlist.push({ row: leader, label: `${scenario.label}对手 · 高分队` });
+      if (leader && !shortlist.some(({ row }) => row === leader)) shortlist.push({ row: leader, label: `${scenario.label}对手 · 分差最优` });
     }
     const closeAlternative = rows.find(row => row.candidate.id !== main.id && closeIds.has(row.candidate.id));
     if (closeAlternative && !shortlist.some(({ row }) => row === closeAlternative)) shortlist.push({ row: closeAlternative, label: '接近方案' });
@@ -158,9 +166,16 @@ export function createArenaCandidatePicker({ report, cards, onSelect }) {
       title.append(el('b', label));
       if (row.candidate.id === selectedId) title.append(el('small', '当前查看', 'arena-shortcut-current'));
       const score = el('span', '', 'arena-shortcut-score');
-      const amount = el('strong', unknown() ? `${points(row.candidate.sameRankScore).replace(' 万', '')}–${points(row.candidate.firstRankScore)}` : points(row.score));
-      amount.title = luck ? (unknown() ? '三段末位／第一均分' : '整场平均分') : (unknown() ? '整场得分范围' : '整场得分');
-      score.append(amount);
+      if (contest) button.toggleAttribute('data-reference', true);
+      if (unknown() && contest) {
+        const amount = el('strong', `均分 ${points(row.candidate.referenceMeanScore)}`);
+        amount.title = '三个参考对局的等权平均分';
+        score.append(amount, el('small', `场均 ${row.candidate.expectedFirsts.toFixed(2)} 段第一`));
+      } else {
+        const amount = el('strong', unknown() ? `${points(row.candidate.sameRankScore).replace(' 万', '')}–${points(row.candidate.firstRankScore)}` : points(row.score));
+        amount.title = luck ? (unknown() ? '三段末位／第一均分' : '整场平均分') : (unknown() ? '整场得分范围' : '整场得分');
+        score.append(amount);
+      }
       if (!unknown()) score.append(el('small', delta(row), 'arena-shortcut-delta'));
       if (row === self) score.append(el('small', `自配队「${report.comparisonTeam.name}」${row === recommendation ? ' · 与综合推荐相同' : ''}`));
       if (entry.preferred) {

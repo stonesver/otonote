@@ -63,11 +63,11 @@ class ArenaTeamWorkbench extends HTMLElement {
     });
     listen(this.q('edit'), 'click', () => { this.q('settings').open = true; this.q('settings').scrollIntoView({ block: 'start' }); this.q('settings').querySelector('[data-stage-source][aria-pressed=true]').focus({preventScroll:true}); });
     listen(this.q('method-open'), 'click', () => {
-      this.q('method-intro').textContent = this.missionType === 2 ? '按随机抽样计算整场平均分，兼顾 LUCK 点数与 RUSH 得分。'
+      this.q('method-intro').textContent = this.missionType === 2 ? '逐段比较 LUCK 名次，兼顾整场均分与抢下第一带来的分差。'
         : this.missionType === 1 ? '各段按最高 COMBO 比名次。断连会清零当前计数，已达到的最高值保留。会尝试换队长、换卡和重配留影，最终按完整复算的候选推荐。'
         : '看整场得分，也看 JUST 带来的名次奖励。';
       this.q('method-comparison').textContent = this.missionType === 2
-        ? '使用固定完整队伍作为参考对手，分别比较技能初阶、进阶与满级三个场景。逐次抽样保留 LUCK 点数与 RUSH 得分的关联，按名次结算后取平均；推荐在三个场景中选错队损失较小的方案，同时保留各场景高分队。分别更换我方、对手抽样并交叉复核，只给仍影响推荐的一侧补算。可加入保存的自配队，在相同条件下比较并探索替换。参考对手不是实际匹配人群，第一率不是实战胜率。自动完成后结束，停止后可续接。'
+        ? '每档对局都包含抢段对手。按实际名次结算我方得分，独占第一时再比较原领先对手从第一降到第二少拿的奖励。并列第一时对手奖励不变。综合推荐尽量缩小三档对局中相对最佳队伍的最大分差损失。抢段推荐按三档等权的场均第一段数选择，含并列。可加入自配队对照。自动交叉复核，停止后可续接。'
         : '比较不同对手计数下，换成另一支候选最多能多拿多少分。优先推荐这个差距更小的队伍。';
       this.q('method-range').textContent = this.missionType === 2
         ? '两端分别是三段末位、三段第一的平均分，单局可以超出。展开「单局分数波动」，选择歌曲和三段名次后可按需计算平均分、P10–P90 与样本极值；它们使用当前养成和参考发挥，包含 LUCK 抽选与普通技能顺序的波动，样本最高不代表理论上限。'
@@ -868,7 +868,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     leadBadges.append(el('span', report.fixedTeam ? '固定评估' : '推荐首选', 'ui-tag ui-tag--accent'));
     const luck = this.missionType === 2;
     let reasonText = luck
-      ? '在三档参考对局中选错队的最大平均损失最小，兼顾 LUCK 点数与 RUSH 得分。'
+      ? '综合比较我方均分和抢下第一时领先对手少拿的奖励。'
       : '未知对手计数下选错队的最大损失最小，兼顾三段任务计数与整场得分。';
     const detailNotes = [];
     const chips = [];
@@ -919,9 +919,10 @@ class ArenaTeamWorkbench extends HTMLElement {
     summaryLead.append(leadBadges, el('strong', report.fixedTeam ? main.name : `综合推荐 · ${main.name}`, 'arena-report-team'), el('p', reasonText, 'arena-report-reason'));
     const summaryKpis = el('dl', '', 'arena-report-kpis');
     const scoreKpi = el('div');
-    scoreKpi.append(el('dt', luck ? '末位–第一均分' : '整场得分范围'), el('dd', `${(main.sameRankScore / 10000).toFixed(1)}–${(main.firstRankScore / 10000).toFixed(1)} 万`));
+    if (main.referenceScenarios) scoreKpi.append(el('dt', '三档参考均分'), el('dd', `${(main.referenceMeanScore / 10000).toFixed(1)} 万`));
+    else scoreKpi.append(el('dt', luck ? '末位–第一均分' : '整场得分范围'), el('dd', `${(main.sameRankScore / 10000).toFixed(1)}–${(main.firstRankScore / 10000).toFixed(1)} 万`));
     const lossKpi = el('div');
-    lossKpi.append(el('dt', main.referenceScenarios ? '参考对局最大损失' : '选错队最大损失'), el('dd', `${(main.worstLoss / 10000).toFixed(1)} 万`));
+    lossKpi.append(el('dt', main.referenceScenarios ? '最大分差损失' : '选错队最大损失'), el('dd', `${(main.worstLoss / 10000).toFixed(1)} 万`));
     summaryKpis.append(scoreKpi);
     if (!report.fixedTeam) summaryKpis.append(lossKpi);
     summaryMain.append(summaryLead, summaryKpis);
@@ -953,8 +954,8 @@ class ArenaTeamWorkbench extends HTMLElement {
     const metrics = el('dl', '', 'arena-metrics'), scoreRow = el('div'), scoreLabel = el('dt'), scoreValue = el('dd');
     scoreRow.append(scoreLabel, scoreValue);
     const lossInline = el('div', '', 'arena-metric-loss');
-    lossInline.append(el('dt', candidate.referenceScenarios ? '参考对局最大损失' : '选错队最大损失'), el('dd', `${(candidate.worstLoss / 10000).toFixed(1)} 万`));
-    lossInline.title = candidate.referenceScenarios ? '三个参考对局中，相对各场景最佳候选的最大平均分差。' : '对手未知时，本次候选之间的最大得分损失估计。';
+    lossInline.append(el('dt', candidate.referenceScenarios ? '最大分差损失' : '选错队最大损失'), el('dd', `${(candidate.worstLoss / 10000).toFixed(1)} 万`));
+    lossInline.title = candidate.referenceScenarios ? '三档参考对局中，我方均分加上领先对手少拿的奖励，与各档最佳方案相比最多落后多少。' : '对手未知时，本次候选之间的最大得分损失估计。';
     metrics.append(scoreRow);
     if(!this.report.fixedTeam)metrics.append(lossInline);
     const loss = lossInline.cloneNode(true);
@@ -1029,15 +1030,15 @@ class ArenaTeamWorkbench extends HTMLElement {
     if (candidate.referenceScenarios) {
       const reference = el('div', '', 'arena-reference-comparison'), table = el('table');
       table.append(el('caption', '参考对局 · 曲池加权平均'));
-      const head = el('tr'); for (const label of ['对手技能', '平均分', '比对照', '三段第一率']) head.append(el('th', label));
+      const head = el('tr'); for (const label of ['对手技能', '我方均分', '比对照', '对手少得', '三段第一率']) head.append(el('th', label));
       const thead = el('thead'); thead.append(head); table.append(thead);
       const body = el('tbody');
       candidate.referenceScenarios.forEach((scenario, i) => {
         const row = el('tr'), delta = scenario.score - comparison.referenceScenarios[i].score;
-        for (const value of [scenario.label, `${(scenario.score / 10000).toFixed(1)} 万`, `${delta >= 0 ? '+' : '−'}${(Math.abs(delta) / 10000).toFixed(1)} 万`, scenario.firstRates.map(rate => `${(rate * 100).toFixed(0)}%`).join(' / ')]) row.append(el('td', value));
+        for (const value of [scenario.label, `${(scenario.score / 10000).toFixed(1)} 万`, `${delta >= 0 ? '+' : '−'}${(Math.abs(delta) / 10000).toFixed(1)} 万`, `${(scenario.deniedBonus / 10000).toFixed(1)} 万`, scenario.firstRates.map(rate => `${(rate * 100).toFixed(0)}%`).join(' / ')]) row.append(el('td', value));
         body.append(row);
       });
-      table.append(body); reference.append(table, el('p', `对照：${primary ? '同名次高分队' : '综合推荐'}。${this.report.stage.participantCount - 1} 支固定完整对手队伍；成员技能 Lv.1/3/5、留影 Rank 1/3/5，其余成员满养成，留影为对应等级上限。第一率为三个段落分别的参考概率，不是三段全胜率或实战胜率。`, 'arena-hint'));
+      table.append(body); reference.append(table, el('p', `对照：${primary ? '同名次高分队' : '综合推荐'}。比对照只看我方均分。推荐还计入每段独占第一时，原领先对手少得的奖励。并列第一也计入第一率，对手奖励不变。每档 ${this.report.stage.participantCount - 1} 支参考队，成员技能 Lv.1/3/5、留影 Rank 1/3/5，其余成员满养成，留影为对应等级上限。第一率仅供逐段参考。`, 'arena-hint'));
       detail.append(reference);
     }
     editor.open = state.mode === 'opponents'; resetInputs(); return { root, controls, editor, detail };

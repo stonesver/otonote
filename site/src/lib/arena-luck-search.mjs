@@ -49,7 +49,7 @@ export function createArenaLuckSearch(input, {
   const reference = comparisonMode === 'reference';
   const summaries = songs.map(({ chart, ...song }) => ({ ...song, chartHash: stableSnapshotHash(chart) }));
   const inputHash = stableSnapshotHash({ rules: stableSnapshotHash(input.sourceRules), profile, cardScope, stage: context, songs: summaries, performance: playing,
-    ...(fixed ? {fixedTeam:true} : {}), ...(comparisonTeam ? { comparisonTeam: { name: comparisonTeam.name, slots: comparisonTeam.draft.slots } } : {}), searchVersion: reference ? 'luck-reference-4' : 'luck-4' });
+    ...(fixed ? {fixedTeam:true} : {}), ...(comparisonTeam ? { comparisonTeam: { name: comparisonTeam.name, slots: comparisonTeam.draft.slots } } : {}), searchVersion: reference ? 'luck-reference-5' : 'luck-5' });
   const archives = Array.from({ length: 4 }, () => new Map()), omitted = new Map(), expanded = new Set(), rankingCache = [null, null];
   const rankers = reference ? [null, null] : [0, 1].map(() => createLuckCandidateRanker(summaries));
   const blocks = Array.from({ length: 4 }, () => new Map()), byId = new Map();
@@ -68,7 +68,7 @@ export function createArenaLuckSearch(input, {
   const allIds = () => candidates.filter(c => !omitted.has(c.id)).map(c => c.id);
   function report() {
     const rows = ranked(0), checked = ranked(1), counts = [...archives[0].keys()].map(id => count(id, 0));
-    return { version: reference ? 6 : 4, sourceReleaseId: rules.sourceReleaseId, stage: context, songs: summaries, performance: playing, cardScope, fixedTeam:Boolean(fixed),
+    return { version: reference ? 7 : 4, sourceReleaseId: rules.sourceReleaseId, stage: context, songs: summaries, performance: playing, cardScope, fixedTeam:Boolean(fixed),
       poolMode: 'one_difficulty_per_song', weightMeaning: 'evaluation_importance', inputHash,
       method: reference ? 'reference_opponent_regret' : 'expected_rank_envelope', generated: source?.generated ?? 0, evaluated: archives[0].size,
       pendingCandidates: allIds().length - archives[0].size + (source?.pending ?? 0), omitted: [...omitted.values()], candidates: rows,
@@ -85,7 +85,7 @@ export function createArenaLuckSearch(input, {
         ...(reference ? { cross: crossValidation } : {}) },
       search: { phase, round, expansions, expandedCandidates: expanded.size,
         elapsedMs: elapsedMs + (running ? now() - runStarted : 0), canContinue: !completion, stopped,
-        pendingNeighbours: source?.pending ?? 0, scope: { seedLimit: candidateLimit, replacementsPerLeader: 32, additionalSkillTradeoffs: reference, leadersPerExpansion: reference ? 'balanced_score_and_scenarios' : 3 }, completion }
+        pendingNeighbours: source?.pending ?? 0, scope: { seedLimit: candidateLimit, replacementsPerLeader: 32, additionalSkillTradeoffs: reference, leadersPerExpansion: reference ? 'balanced_score_firsts_and_scenarios' : 3 }, completion }
     };
   }
   async function advance(ids, threshold, which, label) {

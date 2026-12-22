@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { prepareLuckReferenceSection, prepareLuckReferenceScenarios, createLuckReferenceRanker, luckReferenceLeaders } from '../../packages/scoring/scoring-rules/arena-luck-reference.mjs';
 import { rankGekisouSection } from '../../packages/scoring/scoring-rules/gekisou-ranking.mjs';
 import { createLuckReferenceTeams } from '../src/lib/arena-luck-reference-teams.mjs';
@@ -29,8 +30,49 @@ test('reference lookup exactly matches room-by-room ranking including duplicate 
   for (const points of [0, 1, 9, 10, 11, 20, 21, 30, 100]) for (const score of [99, 100, 101]) for (const perfect of [9, 10, 11]) {
     const own = section(points, score, perfect), expected = Array(5).fill(0);
     for (const room of rooms) expected[rankGekisouSection(own, room, 2) - 1] += 1 / rooms.length;
-    assert.deepEqual([...lookup(own)], expected);
+    const result = lookup(own);
+    assert.deepEqual([...result.probabilities], expected);
+    assert.equal(result.deniedBonus, rooms.filter(room => room.length && room.every(other =>
+      rankGekisouSection(other, [own], 2) === 2)).length * 80 / rooms.length);
   }
+});
+
+test('overtaking a section leader can favor a lower scoring team, but shared first denies no bonus', () => {
+  const opponent = section(15);
+  opponent.bonuses = [400, 310, 250, 140, 140];
+  const lookup = prepareLuckReferenceSection([[opponent, opponent]], 5);
+  const rank = createLuckReferenceRanker([{ weight: 1 }], [{ id: 'one', sections: [[lookup, lookup, lookup]] }]);
+  const sr = team('LUCK SR', [20]), ssr = team('off-mission SSR', [10], 1300);
+  const rows = rank([ssr, sr]);
+  assert.deepEqual(rows.map(r => [r.id, r.referenceMeanScore, r.referenceScenarios[0].deniedBonus, r.worstLoss]),
+    [[sr.id, 1900, 270, 0], [ssr.id, 1960, 0, 210]]);
+  assert.equal(rank([team('large lead', [10], 1600), sr])[0].id, 'large lead');
+  const tie = rank([team('tie', [15], 1300), sr])[0];
+  assert.equal(tie.id, 'tie');
+  assert.equal(tie.expectedFirsts, 3);
+  assert.equal(tie.referenceScenarios[0].deniedBonus, 0);
+});
+
+test('the weighted section-first leader survives truncation and enters refinement even with a large score deficit', () => {
+  const lookup = prepareLuckReferenceSection([[section(15)]], 5);
+  const rank = createLuckReferenceRanker([{ weight: 1 }, { weight: 3 }], [{ id: 'one', sections: Array(2).fill([lookup, lookup, lookup]) }]);
+  const make = (id, a, b, score) => ({ id, songs: [a, b].map(points => team(id, [points], score).songs[0]) });
+  const teams = Array.from({ length: 25 }, (_, i) => make(String(i), 20, 10, 5000 + i));
+  const rows = rank([...teams, make('contest', 10, 20, 1000)], { limit: 24, includeScoreLeaders: true });
+  assert.equal(rows.at(-1).expectedFirsts, 2.25);
+  assert.ok(luckReferenceLeaders(rows).some(r => r.id === 'contest'));
+});
+
+test('full-card seeds combine a matching SR member and multiple point supports before single swaps', async () => {
+  const rules = JSON.parse(readFileSync(new URL('../../packages/scoring/data/formal-scoring-rules.json', import.meta.url)));
+  const context = { bandId: 1, musicType: 99, missions: [2, 2, 2], participantCount: 5 };
+  const songs = [{ trackId: 'music-100001', difficulty: 'expert', weight: 1 }];
+  const { seeds } = await createLuckCandidateSource(rules, null, context, songs, { cardScope: 'reference' });
+  const stacked = ({ draft }) => draft.slots.some(s => s.memberCardId === 'member-card-28') &&
+    [37, 42, 44].every(id => draft.slots.some(s => s.supportCardId === 'support-card-' + id));
+  assert.ok(seeds.some(stacked));
+  assert.ok(seeds.some(c => c.draft.slots.some(s => s.memberCardId === 'member-card-53')));
+  assert.ok(stacked(createLuckReferenceTeams(rules, seeds).at(-1).teams[0]));
 });
 
 test('joint point/score outcomes are settled before averaging, with exact reward rounding retained', () => {
@@ -78,7 +120,7 @@ test('reference bank uses actual legal growth, immutable seeds and independently
   assert.deepEqual(source.candidates, before);
   const bank = [{ id: 'test', label: 'test', teams: [team('x', [0, 100])] }];
   const prepared = prepareLuckReferenceScenarios(bank, { participants: 5, rooms: 4096, seed: 123 });
-  const probability = prepared[0].sections[0][0](section(50));
+  const { probabilities: probability } = prepared[0].sections[0][0](section(50));
   // Four opponents sampled independently: all below with probability 1/16,
   // even though the room deliberately repeats one legal formation.
   assert.ok(Math.abs(probability[0] - 1 / 16) < 0.02);

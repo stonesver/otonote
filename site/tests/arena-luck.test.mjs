@@ -539,6 +539,28 @@ test('saved formations use current growth and remain protected even when outside
   } finally { session.close(); }
 });
 
+test('a section specialist outside the score shortlist receives full discovery and independent replays', async () => {
+  const data = input();
+  const { seeds } = await createLuckCandidateSource(data.rules, data.profile, data.context, data.songs);
+  const specialist = seeds.at(-1).id;
+  let checked = 0;
+  const session = createArenaLuckSearch(data, { createEvaluator: () => ({ close() {}, async run({ candidate, start, end, phase }) {
+    const focused = candidate.id === specialist;
+    if (focused && phase === 1) checked = end;
+    const points = phase >= 2 ? 50 : focused ? 80 : 20;
+    const packed = new Float64Array((end - start) * 10);
+    for (let i = 0; i < packed.length; i += 10) packed.set([focused ? 1000 : 10000, points, 100, 1, points, 100, 1, points, 100, 1], i);
+    return { id: candidate.id, rows: [{ power: 1, packed }] };
+  } }) });
+  try {
+    const report = await session.run(), row = report.candidates.find(c => c.id === specialist);
+    assert.ok(report.candidates.indexOf(row) >= 24);
+    assert.equal(row.expectedFirsts, 3);
+    assert.equal(row.songs[0].samples.length, 72);
+    assert.equal(checked, 72);
+  } finally { session.close(); }
+});
+
 test('opponent-only disagreement grows reference samples to the ceiling without repeating settled own replays', async () => {
   const data = input(), source = await createLuckCandidateSource(data.rules, data.profile, data.context, data.songs, { limit: 2 });
   const highScoreId = source.candidates[0].id;

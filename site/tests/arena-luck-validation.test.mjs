@@ -7,7 +7,7 @@ const team = (id, points, noteScore) => ({ id, songs: [{ samples: Array.from({ l
   sections: [1, 2, 3].map(index => ({ index, luckPoints: points, noteScore: 0, perfectCount: 0, bonuses: [300, 0] }))
 })) }] });
 const ranker = strong => createLuckReferenceRanker([{ weight: 1 }], [{ id: 'reference', label: 'reference',
-  sections: [[0, 1, 2].map(() => prepareLuckReferenceSection([strong ? [{ luckPoints: 5, noteScore: 0, perfectCount: 0 }] : []], 2))]
+  sections: [[0, 1, 2].map(() => prepareLuckReferenceSection([strong ? [{ luckPoints: 5, noteScore: 0, perfectCount: 0, bonuses: [0, 0] }] : []], 2))]
 }]);
 const assess = (discovery, validation, rankers, tolerance = 10) => assessLuckCrossValidation(discovery, validation, rankers,
   { playerCount: 1, tolerance, winnerId: rankers[0](discovery)[0].id });

@@ -145,6 +145,18 @@ test('sample ranking rewards reproduce complete scoring for all rank combination
   assert.notEqual(createGekisouSongCalculator(changed, f.chart, { performance }).calculate(f.draft).inputHash, result.inputHash);
 });
 
+test('equal COMBO section scores keep distinct peak counts and PERFECT tie-breaks', () => {
+  const { rules } = fixture({ missions: [1, 1, 1] });
+  const cache = [new Map()];
+  const sample = (combo, perfectCount) => arenaRankingSample(rules, { noteScore: 1000,
+    sections: [{ index: 1, missionType: 1, noteScore: 500, combo, perfectCount, just: 0, luckPoints: 0 }]
+  }, [1, 1, 1], 5, cache).sections[0];
+  const first = sample(30, 18), stronger = sample(31, 18), tied = sample(31, 19);
+  assert.deepEqual([first, stronger, tied].map(s => [s.combo, s.perfectCount]), [[30, 18], [31, 18], [31, 19]]);
+  assert.ok(sectionRegret(first, stronger).loss > 0);
+  assert.ok(sectionRegret(stronger, tied).loss > 0);
+});
+
 test('owned growth is preserved, band restriction applies only to members, and search is complete per candidate', async () => {
   const { rules: source, chart } = fixture(), rules = applyArenaContext(source, stage).rules;
   // Add an out-of-band member and make one of the five required supports
@@ -206,7 +218,7 @@ test('ranking-only evaluation preserves every full replay sample, including non-
 test('parallel evaluation retains every candidate, song and skill-order sample in serial order', async () => {
   const { Worker } = await import('node:worker_threads');
   const { evaluateArenaCandidates } = await import('../src/lib/arena-team-search.mjs');
-  const { evaluateArenaCandidatesParallel } = await import('../src/lib/arena-team-parallel.mjs');
+  const { createArenaCandidateEvaluator } = await import('../src/lib/arena-team-parallel.mjs');
   const { normalizePerformanceScenario } = await import('../../packages/scoring/scoring-rules/performance-scenarios.mjs');
   const { rules, chart, draft } = fixture({ missions: [3, 3, 3] });
   const candidates = Array.from({ length: 3 }, (_, i) => ({ id: `candidate-${i}`, draft: { ...draft,
@@ -221,11 +233,23 @@ test('parallel evaluation retains every candidate, song and skill-order sample i
     return { postMessage: data => worker.postMessage(data), terminate: () => worker.terminate(),
       addEventListener: (type, fn) => worker.on(type, type === 'message' ? data => fn({ data }) : fn) };
   };
-  const serial = await evaluateArenaCandidates(input), progress = [];
-  const parallel = await evaluateArenaCandidatesParallel(input, { size: 2, createWorker, onProgress: p => progress.push(p) });
-  assert.deepEqual(parallel, serial);
-  assert.equal(progress.at(-1).completed, candidates.length * input.songs.length);
-  assert.ok(progress.every((p, i) => !i || p.completed >= progress[i - 1].completed));
+  for (const mission of [3, 1]) {
+    const context = { ...stage, missions: Array(3).fill(mission) };
+    const session = createArenaCandidateEvaluator({ size: 4, createWorker });
+    const effective = applyArenaContext(rules, context).rules;
+    try {
+      for (const scorePrecision of mission === 1 ? ['full', 'screen', 'full'] : ['full']) {
+        const batch = { ...input, rules: effective, context, mission, scorePrecision,
+          candidates: scorePrecision === 'screen' ? candidates.slice(1) : candidates };
+        const serial = await evaluateArenaCandidates(batch), progress = [];
+        const parallel = await session.evaluate(batch, { onProgress: p => progress.push(p) });
+        assert.deepEqual(parallel, serial);
+        assert.equal(progress.at(-1).workers, mission === 1 ? 2 : 3);
+        assert.equal(progress.at(-1).completed, batch.candidates.length * input.songs.length);
+        assert.ok(progress.every((p, i) => !i || p.completed >= progress[i - 1].completed));
+      }
+    } finally { session.close(); }
+  }
 });
 
 function arenaSkillCards(rules) {

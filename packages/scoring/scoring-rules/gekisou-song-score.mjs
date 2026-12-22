@@ -1,4 +1,4 @@
-import { prepareGekisouOrders } from './gekisou-order-replay.mjs';
+import { prepareGekisouOrders, prepareComboOrders } from './gekisou-order-replay.mjs';
 import { createFrameClock, skillEndFrame } from './formal-frame-clock.mjs';
 import { liveSkillCommands, replayScoreTimeline, compareScoreFactors } from './formal-score-replay.mjs';
 import { summarizeScoreDistribution, SCORE_DISTRIBUTION_VERSION } from './score-distribution.mjs';
@@ -44,7 +44,7 @@ function scoreCommandsByPosition(skills, times, replay, life, frameNotes) {
       table[order.indexOf(slot)][slot].push(command);
     }
   }
-  return order => order.flatMap((slot, i) => table[i][slot]);
+  return table;
 }
 
 const f32 = Math.fround;
@@ -205,23 +205,41 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
           performanceInput: fixedPerfect ? null : performanceInput, ordinarySkills: fixedPerfect ? null : ordinarySkills,
           skillOrder: order, prepared: preparedReplay, eventDriven: rankingOnly, eventFrames, fixedInput: fixedPerfect ? fixedInput : null, skillLife }));
       if (skillLife?.size) histories.set(key, { replay, skillLife });
-      if (comboOnly && fixedPerfect && !randomSampling && !trace) perfectReplay = replay;
+      if (comboOnly && fixedPerfect && !randomSampling && !perfectReplay) {
+        perfectReplay = replay;
+        if (orders.length > 1 && !eventAdapters.length) {
+          const commands = timeline.skillTimes.map(time => perfect.map((_, slot) =>
+            liveSkillCommands([slot], perfect, [time], scenario.frameRate, just, replay.clock)));
+          shared = prepareComboOrders(replay, commands, rules.tables.LiveComboScoreBonus);
+        }
+      }
       if (shareOrders && shared === undefined) {
         shared = prepareGekisouOrders(replay, ordinarySkills, timeline, preparedReplay, rules.tables.LiveComboScoreBonus);
       }
+      if (cached && !cached.orders) {
+        const table = scoreCommandsByPosition(ordinarySkills, timeline.skillTimes, replay, cached.skillLife, preparedReplay.frameNotes);
+        cached.orders = prepareComboOrders(replay, table, rules.tables.LiveComboScoreBonus);
+      }
+      const plan = cached?.orders ?? shared;
       const states = replay.states.map(s => ({ ...s, noteScore: 0, finalNoteScore: 0 }));
-      const comboViews = states.map(() => ({ history: [], length: 0 }));
-      if (cached) cached.commands ??= scoreCommandsByPosition(ordinarySkills, timeline.skillTimes, replay,
-        cached.skillLife, preparedReplay.frameNotes);
-      const ordinaryCommands = cached ? cached.commands(order) : shared?.commandsFor(order) ?? replay.ordinaryCommands ?? liveSkillCommands(order, perfect, timeline.skillTimes, scenario.frameRate, just, replay.clock);
+      // Settlement rewinds to the start bucket, then scores through the end
+      // with the completed history. In the start bucket itself the previous
+      // bucket contains no section notes. Earlier provisional counts therefore
+      // cannot affect either the settled or the final score.
+      const settledCombo = comboOnly && plan;
+      const comboViews = states.map(s => settledCombo
+        ? { history: s.comboHistory, length: s.comboHistory.length } : { history: [], length: 0 });
+      const ordinaryCommands = plan?.commandsFor(order) ?? replay.ordinaryCommands ?? liveSkillCommands(order, perfect, timeline.skillTimes, scenario.frameRate, just, replay.clock);
       const commandKey = performanceInput ? null : JSON.stringify(ordinaryCommands.slice().sort(compareScoreFactors).map(({ ownerId, ...c }) => c));
       const cacheKey = !performanceInput && !randomSampling && !trace && !eventAdapters.length && pipeline.context.id == null
         ? (ownerSensitive ? JSON.stringify(ordinaryCommands) : commandKey) : null;
       if (cacheKey !== null && orderCache.has(cacheKey)) return orderCache.get(cacheKey);
-      const commands = [...ordinaryCommands, ...replay.commands.map(({ perfect, just, ...command }) => ({ ...command,
+      const taskCommands = plan?.taskCommands ?? replay.commands.map(({ perfect, just, ...command }) => ({ ...command,
         ...(command.type === 'luck' ? { luck: command.value } : command.type === 2000 ? { general: command.value }
-          : { perfect: perfect ? command.value : 0, just: just ? command.value : 0 }) }))];
-      const frameActions = replay.comboUpdates.map(update => ({ frame: update.frame,
+          : { perfect: perfect ? command.value : 0, just: just ? command.value : 0 }) }));
+      if (plan) plan.taskCommands = taskCommands;
+      const commands = [...ordinaryCommands, ...taskCommands];
+      const frameActions = settledCombo ? [] : replay.comboUpdates.map(update => ({ frame: update.frame,
         run() { comboViews[update.sectionIndex - 1] = update; } }));
       frameActions.push(...gekisouSettlementActions(states, s => {
         if (scenario.opponents.length) s.rank = rankGekisouSection({combo:s.maxCombo,luckPoints:s.luck.state.bonusPoints,just:s.just,noteScore:s.noteScore,perfectCount:s.perfectCount}, scenario.opponents.map(o=>o.sections[s.index-1]), s.missionType);
@@ -229,7 +247,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
         s.rankingPercent = bonus.percent;
         return bonus.additionalScore;
       }, { confirmationDelayFrames: scenario.confirmationDelayFrames }));
-      const ordinaryCombo = performanceInput && !shared?.scoreNotes.fixedCombo ? createComboReplay(rules.tables.LiveComboScoreBonus) : null;
+      const ordinaryCombo = performanceInput && !plan?.scoreNotes?.fixedCombo ? createComboReplay(rules.tables.LiveComboScoreBonus) : null;
       function scoreSingleNote(event, factor) {
         const s = states[event.sectionIndex - 1], judgement = event.judgement;
         const view = comboViews[event.sectionIndex - 1];
@@ -248,7 +266,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
         return { score, scoreUpFactor, comboFactor, luckPercent, combo };
       }
       const scoreReplay = replayScoreTimeline({ events: replay.events, commands, frameActions, frameRate: scenario.frameRate, clock: replay.clock, retainNotes: trace,
-        preparedNotes: fixedPerfect ? fixedInput.scoreNotes : shared?.scoreNotes,
+        preparedNotes: plan?.scoreNotes ?? (fixedPerfect ? fixedInput.scoreNotes : null),
         beforeInputs: notes => { if (ordinaryCombo) for (const note of notes) ordinaryCombo.add(note.timeMs, note.judgement); },
         scoreNote(event, factor) {
           if (!event.groupNotes) return scoreSingleNote(event, factor);

@@ -14,16 +14,7 @@ export function prepareGekisouOrders(replay, skills, timeline, prepared, comboRo
 
   const frames = [...prepared.frameNotes].map(([frame, indices]) => [frame, indices.map(i => replay.events[i])]);
   const scoreNotes = { frames, musicLengthMs: Math.max(...replay.events.map(n => n.timeMs)) };
-  // With chronological arrivals, a later input cannot change a strict
-  // earlier-time combo query, even when the score cursor rolls back.
-  if (replay.events.every((n, i, all) => !i || n.timeMs >= all[i - 1].timeMs)) {
-    const combo = createComboReplay(comboRows);
-    for (const note of replay.events) {
-      note.comboFactor = combo.at(note.timeMs).comboFactor;
-      combo.add(note.timeMs, note.judgement);
-    }
-    scoreNotes.fixedCombo = true;
-  }
+  scoreNotes.fixedCombo = prepareOrdinaryCombo(replay.events, comboRows);
 
   // Five rotations cover every (activation position, owner) once. A skill's
   // cumulative and release conditions still see the original frame's notes.
@@ -48,8 +39,28 @@ export function prepareGekisouOrders(replay, skills, timeline, prepared, comboRo
     }
   }
   if (scoreNotes.fixedCombo && replay.states.every(s => s.missionType === 3)) {
-    scoreNotes.frames = groupJustNotes(replay, commands.flat(2));
+    scoreNotes.frames = groupScoreNotes(replay, commands.flat(2));
   }
+  return { replay, scoreNotes, commandsFor: order => order.flatMap((slot, i) => commands[i][slot]) };
+}
+
+// With chronological arrivals, later inputs cannot change a strict
+// earlier-time combo query, even when the score cursor rolls back.
+function prepareOrdinaryCombo(events, comboRows) {
+  if (events.some((n, i) => i && n.timeMs < events[i - 1].timeMs)) return false;
+  const combo = createComboReplay(comboRows);
+  for (const note of events) {
+    note.comboFactor = combo.at(note.timeMs).comboFactor;
+    combo.add(note.timeMs, note.judgement);
+  }
+  return true;
+}
+
+export function prepareComboOrders(replay, commands, comboRows) {
+  const scoreNotes = prepareOrdinaryCombo(replay.events, comboRows)
+    ? { fixedCombo: true, frames: groupScoreNotes(replay, commands.flat(2)),
+        musicLengthMs: Math.max(...replay.events.map(n => n.timeMs)) }
+    : null;
   return { replay, scoreNotes, commandsFor: order => order.flatMap((slot, i) => commands[i][slot]) };
 }
 
@@ -57,7 +68,7 @@ export function prepareGekisouOrders(replay, skills, timeline, prepared, comboRo
 // boundary. Both authored and arrival buckets must lie in that same gap:
 // removing a late input across a factor would skip its float32 undo/reapply.
 // Boundary notes always go through the original individual bucket replay.
-function groupJustNotes(replay, commands) {
+function groupScoreNotes(replay, commands) {
   const boundaries = new Set();
   for (const c of [...commands, ...replay.commands]) {
     boundaries.add(scoreFrame(c.timeMs));

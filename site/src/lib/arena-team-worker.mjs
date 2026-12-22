@@ -1,11 +1,13 @@
 import { searchArenaTeams } from './arena-team-search.mjs';
-import { evaluateArenaCandidatesParallel } from './arena-team-parallel.mjs';
+import { createArenaCandidateEvaluator } from './arena-team-parallel.mjs';
 import { createCalculationScheduler } from './calculation-scheduler.mjs';
 import { createCalculationWorkerPool } from './calculation-worker-pool.mjs';
 import { createLuckEvaluator } from './arena-luck-evaluator.mjs';
 let luck;
 self.onmessage = async ({ data: { type, requestId, payload, workers = 1 } }) => {
   if (type === 'stop') { luck?.stop(); return; }
+  const candidates = createArenaCandidateEvaluator({ size: workers,
+    createWorker: () => new Worker(new URL('./arena-team-task-worker.mjs', import.meta.url), { type: 'module' }) });
   try {
     if (type === 'continue') {
       const result = await luck.run();
@@ -25,8 +27,8 @@ self.onmessage = async ({ data: { type, requestId, payload, workers = 1 } }) => 
         } });
         return { run: task => pool.run(task), width: size, close: () => pool.close() };
       } },
-      evaluateCandidates: (input, options) => evaluateArenaCandidatesParallel(input, { ...options, size: workers,
-        createWorker: () => new Worker(new URL('./arena-team-task-worker.mjs', import.meta.url), { type: 'module' }) }) });
+      evaluateCandidates: candidates.evaluate });
     self.postMessage({ type: 'result', requestId, result });
   } catch (error) { luck?.close(); self.postMessage({ type: 'error', requestId, error: error.message }); }
+  finally { candidates.close(); }
 };

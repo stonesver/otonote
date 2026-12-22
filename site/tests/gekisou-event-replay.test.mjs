@@ -173,6 +173,32 @@ test('COMBO ranking matches full replay for all 120 orders with perfect, delayed
   }
 });
 
+test('COMBO score groups match individual notes across threshold recounts and settlement buckets', () => {
+  const { rules, chart, draft } = fixture({ missions: [1, 1, 1], copies: 0 });
+  const t = rules.tables;
+  t.MemberCard[0]._gekisouSkillID = 13;
+  t.MemberCard[1]._gekisouSkillID = 19;
+  t.SupportCard[0]._gekisouSupportSkillId01 = 16;
+  t.SupportCard[1]._supportSkillId01 = 51;
+  for (const [i, member] of t.MemberCard.entries()) member._liveSkillID = i + 1;
+  for (const row of t.LiveSkillEffect) row._effectValue = 12000 + row._id * 71;
+  // At 125 BPM each tick is 1 ms. Include simultaneous inputs and both
+  // sides of the 40 ms score buckets at the section endpoints.
+  chart.notes = Array.from({ length: 150 }, (_, i) => 800 + i * 80)
+    .flatMap(tick => [tick, tick, tick + 1])
+    .map((tick, i) => ({ ...chart.notes[0], id: 'note-' + i, tick }));
+  for (const damaged of [false, true]) {
+    const performance = createPerformanceTemplate(rules, chart);
+    for (const [i, note] of performance.judgements.entries()) {
+      note.inputFrame += Math.floor(i / 3) % 3 - 1;
+      if (damaged && i % 31 === 0) note.judgement = 1;
+    }
+    const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled' });
+    const full = calculator.calculate(draft, { includeRankingSamples: true }).rankingSamples;
+    assert.deepEqual(calculator.calculateRankingSamples(draft).rankingSamples, full);
+  }
+});
+
 test('early COMBO inputs recheck the LIFE tier on entry to the authored score bucket', () => {
   const tier = compileTestEffect(rules, { type: 12000, missionType: 1,
     trigger: [[{ type: 7005, value: 1 }, { type: 2001, value: 800, positive: false }]],

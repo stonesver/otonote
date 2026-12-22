@@ -142,12 +142,16 @@ export async function evaluateArenaCandidates({ rules, context, songs, performan
     }));
     for (const [index, candidate] of evaluated.entries()) {
       if (!omitted.has(candidate.id)) try {
-        const samples = []; let power;
+        const samples = [], sectionCache = [new Map(), new Map(), new Map()];
+        let power;
         for (const calculator of calculators) {
           const result = calculator.calculateRankingSamples({ ...candidate.draft, selectedSongId: song.trackId, selectedDifficulty: song.difficulty });
           if (result.randomSampling) throw Error('当前任务比较暂不支持带随机效果的候选');
           power = result.power;
-          samples.push(...result.rankingSamples.map(sample => arenaRankingSample(rules, sample, sample.sections.map(section => section.missionType), context.participantCount)));
+          const missions = result.rankingSamples[0].sections.map(section => section.missionType);
+          for (const sample of result.rankingSamples) {
+            samples.push(arenaRankingSample(rules, sample, missions, context.participantCount, sectionCache));
+          }
           await yieldControl();
         }
         candidate.songs.push({ power, samples });
@@ -230,6 +234,7 @@ async function refineCombo({ rules, input, songs, performance, ranked, seen, omi
       // slots, not the provisional scores or the full screening matrix.
       expanded.set(leader.id, [...arenaComboCombinations(leader.draft.slots, order)]);
     }
+    order = null; // Release provisional samples before the full-order pass.
     if (!finalists.length) continue;
     const complete = await evaluate(finalists, 'combo-refine', 'full', refinement.rounds);
     refinement.rescored += finalists.length;
@@ -268,7 +273,7 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
   const settings = normalizeArenaSkillPreferences(!fixedTeam && mission === 3 ? skillPreferences : undefined);
   const candidates = fixedTeam ? [fixedCandidate] : await generateSeeds(rules, input, songs, { onProgress, yieldControl, skillPreferences: settings });
   if (!candidates.length) throw Error('当前卡库无法组成符合技能数量限制的队伍，请调整限制或切换卡库范围。');
-  const evaluate = (teams, phase, scorePrecision, round) => evaluateCandidates({ rules, context, songs, performance, candidates: teams, scorePrecision },
+  const evaluate = (teams, phase, scorePrecision, round) => evaluateCandidates({ rules, context, mission, songs, performance, candidates: teams, scorePrecision },
     { onProgress: round ? p => onProgress?.({ ...p, phase, round }) : onProgress, yieldControl });
   const { evaluated, omitted } = await evaluate(candidates, 'evaluate', 'full');
   if (!evaluated.length) throw Error('候选队伍的技能暂不能完整计算，未生成推荐。');

@@ -28,17 +28,29 @@ export function createArenaSkillPolicy(rules, input, settings, mission = 3) {
   const limits = kinds.flatMap(kind => Object.entries(settings.limits[kind])
     .filter(([, range]) => range.min > 0 || range.max < 5).map(([role, range]) => ({ kind, role, ...range })));
   if (!limits.length && settings.preference === 'none') return null;
-  const roles = new Map(), firstMember = input.inventory.memberCardIds[0], firstSupport = input.inventory.supportCardIds[0];
+  const roles = new Map(), countGains = new Map(), scoreCaps = new Map();
+  const firstMember = input.inventory.memberCardIds[0], firstSupport = input.inventory.supportCardIds[0];
   for (const kind of kinds) for (const id of input.inventory[`${kind}CardIds`]) {
     const slot = { memberCardId: kind === 'member' ? id : firstMember, supportCardId: kind === 'support' ? id : firstSupport };
     const effects = compileGekisouEffects(rules, { ...input.draft, slots: [slot] }, true, [mission]);
-    roles.set(id, new Set(effects.filter(e => e.sourceCardId === id && e.active)
-      .map(e => effectRoles[e.definition._skillEffectType]).filter(Boolean)));
+    const active = effects.filter(e => e.sourceCardId === id && e.active);
+    roles.set(id, new Set(active.map(e => effectRoles[e.definition._skillEffectType]).filter(Boolean)));
+    // Seed priority only. LIFE branches are mutually exclusive and threshold
+    // skills still have to earn their actual counts in the song replay.
+    if (mission === 1) {
+      const effectsOf = type => active.filter(e => e.definition._skillEffectType === type);
+      countGains.set(id, Math.max(0, ...effectsOf(12000).map(e => e.definition._effectValue)));
+      scoreCaps.set(id, Math.max(0, ...effectsOf(2001).map(({ definition: d, cumulative }) =>
+        Math.min(d._maxEffectValue || Infinity, (cumulative?._maxCumulativeCount || 1) * d._effectValue))));
+    }
   }
   const has = (id, role) => roles.get(id).has(role);
   const counts = edges => Object.fromEntries(kinds.map(kind => [kind, Object.fromEntries(Object.keys(arenaSkillRoles)
     .map(role => [role, edges.filter(edge => has(edge[kind], role)).length]))]));
-  return { limits, has, counts, preference: settings.preference };
+  // One potential count per hit takes priority over all five support caps.
+  const priority = 5 * Math.max(0, ...scoreCaps.values()) + 1;
+  const comboPriority = edge => priority * (countGains.get(edge.member) + countGains.get(edge.support)) + scoreCaps.get(edge.support);
+  return { limits, has, counts, comboPriority, preference: settings.preference };
 }
 
 /** Partition card choices only when a count bound is violated. Every valid

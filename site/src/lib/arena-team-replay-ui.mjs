@@ -17,7 +17,7 @@ const signedFmt = value => {
   return `${rounded > 0 ? '+' : '−'}${Math.abs(rounded).toLocaleString('zh-CN')}`;
 };
 
-export function createArenaTeamReplay({ input, candidate, cards, data, preview, state, cache, available }) {
+export function createArenaTeamReplay({ input, candidate, cards, data, preview, comboRooms, state, cache, available }) {
   const root = el('section', '', 'arena-replay-panel');
   root.setAttribute('aria-label', '单卡贡献与激奏回放');
 
@@ -36,7 +36,7 @@ export function createArenaTeamReplay({ input, candidate, cards, data, preview, 
     ? state.ranks.map(r => Math.min(Math.max(1, Number(r) || 1), participants))
     : preview?.mode === 'same' ? [participants, participants, participants] : [1, 1, 1];
   state.sampleIndex = Math.max(0, Math.min(maxSample, Number(state.sampleIndex) || 0));
-  state.scenarioSource = state.scenarioSource ?? (preview?.mode === 'opponents' ? 'opponents' : 'ranks');
+  state.scenarioSource = state.scenarioSource ?? (preview?.mode === 'combo' ? 'combo' : preview?.mode === 'opponents' ? 'opponents' : 'ranks');
 
   const controls = el('div', '', 'arena-replay-controls');
 
@@ -57,6 +57,11 @@ export function createArenaTeamReplay({ input, candidate, cards, data, preview, 
   optRanks.value = 'ranks';
   const optOpp = el('option', '使用当前对手试算');
   optOpp.value = 'opponents';
+  if (comboRooms) {
+    const opt = el('option', '使用计数队参考对局');
+    opt.value = 'combo';
+    sourceSelect.append(opt);
+  }
   sourceSelect.append(optRanks, optOpp);
   sourceLabel.append(sourceSelect);
 
@@ -122,10 +127,12 @@ export function createArenaTeamReplay({ input, candidate, cards, data, preview, 
     optOpp.disabled = !oppAvailable;
     if (!oppAvailable && state.scenarioSource === 'opponents') state.scenarioSource = 'ranks';
     sourceSelect.value = state.scenarioSource;
-    ranksWrap.hidden = state.scenarioSource === 'opponents';
+    ranksWrap.hidden = state.scenarioSource !== 'ranks';
     samplePrev.disabled = state.sampleIndex <= 0;
     sampleNext.disabled = state.sampleIndex >= maxSample;
-    assumptionNote.textContent = state.scenarioSource === 'opponents'
+    assumptionNote.textContent = state.scenarioSource === 'combo'
+      ? '使用该样本对应的满养成计数队，单卡对照也会重算三段名次。'
+      : state.scenarioSource === 'opponents'
       ? `回放名次依据：当前「对手试算」填写的 ${participants - 1} 名对手数据。`
       : `回放名次假设：三段第 ${state.ranks.join(' / ')} 名${preview?.mode === 'unknown' ? '（当前为对手未知模式，可自由切换三段假设名次）' : ''}。`;
   };
@@ -270,7 +277,9 @@ export function createArenaTeamReplay({ input, candidate, cards, data, preview, 
       performanceScenario: input.performanceScenario,
       draft: candidate.draft,
       sampleIndex: state.sampleIndex,
-      ...(state.scenarioSource === 'opponents'
+      ...(state.scenarioSource === 'combo'
+        ? { opponents: comboRooms[state.songIndex][state.sampleIndex] }
+        : state.scenarioSource === 'opponents'
         ? { opponents: preview.opponents.get(state.songIndex) }
         : { ranks: [...state.ranks] }),
     };

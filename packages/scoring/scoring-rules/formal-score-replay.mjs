@@ -6,7 +6,8 @@ const factorFields = [...floatFields, ...intFields];
 const emptyDelta = () => ({ power: 0, combo: 0, general: 0, just: 0, perfect: 0, great: 0, good: 0, luck: 0 });
 export const scoreFrame = timeMs => Math.max(0, Math.ceil(f32(f32(timeMs) / 40)));
 const byTime = (a, b) => a.timeMs - b.timeMs;
-export const compareScoreFactors = (a, b) => byTime(a, b) || a.ownerId - b.ownerId || (a.sequence ?? 0) - (b.sequence ?? 0);
+const byOwner = (a, b) => byTime(a, b) || a.ownerId - b.ownerId;
+export const compareScoreFactors = (a, b) => byOwner(a, b) || (a.sequence ?? 0) - (b.sequence ?? 0);
 
 /** Incremental scoring, independently reconstructed from global build 25:
  * Calculate 0x55e4108, ExecuteCommand 0x55e46c0, UndoCommand 0x55e43bc,
@@ -15,11 +16,20 @@ export const compareScoreFactors = (a, b) => byTime(a, b) || a.ownerId - b.owner
  * scoreNote must not accumulate side effects: a bucket may execute repeatedly.
  * External count history may change between frames, just as in the client.
  */
-export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true, _checkpoint }) {
+export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true, _checkpoint, compact }) {
   if (!Number.isSafeInteger(musicLengthMs) || musicLengthMs < 0) throw new Error('Invalid score replay length');
   const lastFrame = scoreFrame(musicLengthMs) + 49;
-  const frameOf = time => Math.min(lastFrame, scoreFrame(time));
-  const buckets = _checkpoint?.buckets ?? [], notes = _checkpoint?.notes ?? [];
+  const frameOf = compact ? time => compact.index[Math.min(lastFrame, scoreFrame(time))]
+    : time => Math.min(lastFrame, scoreFrame(time));
+  const buckets = _checkpoint?.buckets ?? compact?.buckets ?? [], notes = _checkpoint?.notes ?? [];
+  // Consecutive score-only orders consume their totals before the next one
+  // starts. Keep bucket storage local to that one prepared timeline.
+  if (compact && !_checkpoint) for (const bucket of buckets) if (bucket) {
+    bucket.notes.length = bucket.factors.length = 0;
+    bucket.delta = null;
+    bucket.score = bucket.fixed = 0;
+    bucket.hasFixed = false;
+  }
   const state = _checkpoint?.state ?? { ...emptyDelta(), general: 1 };
   let previous = _checkpoint?.previous ?? -1, changed = _checkpoint?.changed ?? Infinity,
     total = _checkpoint?.total ?? 0, sequence = _checkpoint?.sequence ?? 0, pendingFixed = _checkpoint?.pendingFixed;
@@ -36,7 +46,12 @@ export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true
   function addFactor(command) {
     if (!Number.isSafeInteger(command.ownerId)) throw new Error('Invalid factor owner');
     for (const key of factorFields) if (command[key] !== undefined && !Number.isFinite(command[key])) throw new Error('Invalid factor delta');
-    register(command, 'factors');
+    if (!compact) { register(command, 'factors'); return; }
+    if (!Number.isSafeInteger(command.timeMs)) throw new Error('Invalid score command timestamp');
+    // Stable sort preserves insertion order for equal owners and times.
+    const frame = frameOf(command.timeMs);
+    bucketAt(frame).factors.push(command);
+    changed = Math.min(changed, frame);
   }
   function addNote(note) {
     // Score-only callers do not inspect sequence/result fields. Stable sorting
@@ -83,7 +98,7 @@ export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true
     for (let frame = previous + 1; frame <= target; frame++) {
       const bucket = buckets[frame];
       if (!bucket) continue;
-      if (bucket.factors.length > 1) bucket.factors.sort(compareScoreFactors);
+      if (bucket.factors.length > 1) bucket.factors.sort(compact ? byOwner : compareScoreFactors);
       // A captured native stream can supply its actual ID. Projected charts
       // retain the explicit ideal source order, not a fabricated native ID.
       if (bucket.notes.length > 1) bucket.notes.sort((a, b) => byTime(a, b) || (a.nativeNoteId ?? a.sourceIndex ?? 0) - (b.nativeNoteId ?? b.sourceIndex ?? 0) || (retainNotes ? a.sequence - b.sequence : 0));
@@ -121,7 +136,7 @@ export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true
         : { buckets: Object.fromEntries(Object.entries(buckets).map(([key,bucket])=>[key,{
           ...bucket, factors:[...bucket.factors], notes:[...bucket.notes], delta:bucket.delta&&{...bucket.delta}
         }])), notes:[], state:{...state}, previous, changed, total, sequence, pendingFixed };
-      return createScoreReplay({musicLengthMs,scoreNote:nextScoreNote,retainNotes,_checkpoint:copied});
+      return createScoreReplay({musicLengthMs,scoreNote:nextScoreNote,retainNotes,compact,_checkpoint:copied});
     },
     // The caller proves that no later note/factor can reach an earlier bucket.
     // Closed score becomes an additive DP value; f32 continuation state stays.
@@ -185,11 +200,19 @@ export function createScoreTimelineReplay(events, frameRate = 60) {
  */
 export function replayScoreTimeline({ events, commands, frameRate = 60, scoreNote, frameActions = [], clock: clockInput = null, beforeInputs = () => {}, retainNotes = true, preparedNotes = null }) {
   const clock = clockInput ?? createFrameClock({ frameRate });
-  const arrivals = new Map();
+  const arrivals = preparedNotes?.arrivals ?? new Map();
+  // COMBO orders on the same timeline share the arrival lists. Empty
+  // positions must not add a clock update when the next order skips them.
+  const active = [];
   function enqueue(frame, kind, value) {
     if (!Number.isSafeInteger(frame) || frame < 0) throw new Error('Invalid arrival frame');
     if (!arrivals.has(frame)) arrivals.set(frame, { notes: [], before: [], skill: [], after: [], actions: [] });
-    arrivals.get(frame)[kind].push(value);
+    const entry = arrivals.get(frame);
+    if (preparedNotes?.arrivals && !entry.active) {
+      entry.active = true;
+      active.push([frame, entry]);
+    }
+    entry[kind].push(value);
   }
   if (!preparedNotes) for (const event of events) enqueue(event.inputFrame ?? clock.indexAt(event.timeMs), 'notes', event);
   for (const command of commands) {
@@ -199,9 +222,9 @@ export function replayScoreTimeline({ events, commands, frameRate = 60, scoreNot
   }
   for (const action of frameActions) enqueue(action.frame, 'actions', action.run);
   const musicLengthMs = Math.max(preparedNotes?.musicLengthMs ?? Math.max(0, ...events.map(e => e.timeMs)), ...commands.map(c => c.timeMs));
-  const replay = createScoreReplay({ musicLengthMs, scoreNote, retainNotes });
+  const replay = createScoreReplay({ musicLengthMs, scoreNote, retainNotes, compact: preparedNotes?.compact });
   let previousFrame = -1;
-  const dynamicFrames = [...arrivals].sort((a,b)=>a[0]-b[0]), noteFrames = preparedNotes?.frames ?? [];
+  const dynamicFrames = (preparedNotes?.arrivals ? active : [...arrivals]).sort((a,b)=>a[0]-b[0]), noteFrames = preparedNotes?.frames ?? [];
   const empty = { notes: [], before: [], skill: [], after: [], actions: [] };
   let dynamicIndex = 0, noteIndex = 0;
   while (dynamicIndex < dynamicFrames.length || noteIndex < noteFrames.length) {
@@ -225,6 +248,10 @@ export function replayScoreTimeline({ events, commands, frameRate = 60, scoreNot
     }
     entries.after.forEach(replay.addFactor);
     for (const run of entries.actions) run(replay);
+    if (entries.active) {
+      entries.before.length = entries.skill.length = entries.after.length = entries.actions.length = 0;
+      entries.active = false;
+    }
     previousFrame = frame;
   }
   // Include authored timestamps ahead of early AP input and delayed releases.

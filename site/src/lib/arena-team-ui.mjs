@@ -68,9 +68,11 @@ class ArenaTeamWorkbench extends HTMLElement {
         : '看整场得分，也看 JUST 带来的名次奖励。';
       this.q('method-comparison').textContent = this.missionType === 2
         ? '每档对局都包含抢段对手。按实际名次结算我方得分，独占第一时再比较原领先对手从第一降到第二少拿的奖励。并列第一时对手奖励不变。综合推荐尽量缩小三档对局中相对最佳队伍的最大分差损失。抢段推荐按三档等权的场均第一段数选择，含并列。可加入自配队对照。自动交叉复核，停止后可续接。'
+        : this.missionType === 1 ? '用全卡库满养成的计数队作固定对手。每次按段内最高 COMBO、区间分、PERFECT 数依次排名，并列同名次。把三段奖励加上音符分，按曲池加权均分推荐。对手沿用相同操作条件，技能顺序分别打乱。'
         : '比较不同对手计数下，换成另一支候选最多能多拿多少分。优先推荐这个差距更小的队伍。';
       this.q('method-range').textContent = this.missionType === 2
         ? '两端分别是三段末位、三段第一的平均分，单局可以超出。展开「单局分数波动」，选择歌曲和三段名次后可按需计算平均分、P10–P90 与样本极值；它们使用当前养成和参考发挥，包含 LUCK 抽选与普通技能顺序的波动，样本最高不代表理论上限。'
+        : this.missionType === 1 ? '参考对局显示对阵计数队的整场均分。逐曲数据列出各段的峰值与本次完整候选最高值的差距。可切换对手试算或固定名次查看其他情景。'
         : '左端是三段末位，右端是三段第一，使用所选卡库养成和参考发挥。多首歌默认同等重要；可在高级设置调整各曲影响。';
       if(this.trialMode||this.countMode){
         this.q('method-intro').textContent=this.trialMode
@@ -435,7 +437,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     this.distribution?.destroy(); this.distribution = null; this.distributionInput = null;
     this.distributionCache = new Map(); this.distributionState = { songIndex: 0, ranks: [1, 1, 1], open: false };
     this.replayView?.destroy(); this.replayView = null; this.replayInput = null;
-    this.replayCache = new Map(); this.replayState = { songIndex: 0, ranks: [1, 1, 1], sampleIndex: 0, scenarioSource: 'ranks' };
+    this.replayCache = new Map(); this.replayState = { songIndex: 0, ranks: [1, 1, 1], sampleIndex: 0 };
     this.generation++; this.loading?.abort(); this.finish(); this.resumeWorker?.terminate(); this.resumeWorker = null; this.report = null;
     this.q('continue').hidden = true;
     this.q('save-slot').replaceChildren();
@@ -595,7 +597,7 @@ class ArenaTeamWorkbench extends HTMLElement {
         if (data.type === 'progress') {
           const p = data.progress; this.q('progress').value = p.completed / p.total;
           if (this.stopRequested) return;
-          const phases = { 'combo-screen': `第 ${p.round} 轮初筛换卡与队长方案`, 'combo-combine': `第 ${p.round} 轮初筛多卡组合`,
+          const phases = { 'combo-reference': '评估满养成计数对手', 'combo-screen': `第 ${p.round} 轮初筛换卡与队长方案`, 'combo-combine': `第 ${p.round} 轮初筛多卡组合`,
             'combo-refine': `第 ${p.round} 轮复算入围队伍`,
             'luck-reference-generate': '生成完整参考对手', 'luck-reference': '回放参考对手', 'luck-reference-validate': '复核参考对手', 'luck-screen': 'LUCK 初筛', 'luck-expand': '探索新的配队组合', 'luck-neighbours': '比较替换方案', 'luck-refine': '复算前列队伍', 'luck-validate': '独立抽样复核' };
           const progressText = p.phase === 'generate' ? `生成候选 ${p.completed} / ${p.total} · 已保留 ${p.candidates} 队`
@@ -736,10 +738,29 @@ class ArenaTeamWorkbench extends HTMLElement {
     const skills = buildArenaTeamSkills(this.rules, candidate.draft, this.cards, candidate.songs[0].samples[0].sections.map(s => s.missionType));
     const detail = el('section', '', 'arena-song-results'), table = el('table'), head = el('tr');
     const mission = arenaMissionNames[this.missionType], key = arenaMissionFields[this.missionType];
-    ['歌曲 / 难度', '综合力', ...[1, 2, 3].map(n => `第 ${n} 段 ${mission}`)].forEach(text => head.append(el('th', text))); table.append(head);
-    candidate.songs.forEach((song, i) => { const row = el('tr'); [this.report.songs[i].title + ' / ' + this.report.songs[i].difficulty.toUpperCase(), number(song.power), ...[0, 1, 2].map(j => number(mean(song.samples, sample => sample.sections[j][key])))].forEach(text => row.append(el('td', text))); table.append(row); });
+    const combo = this.report.comboReference;
+    ['歌曲 / 难度', '综合力', ...(combo ? ['参考均分'] : []), ...[1, 2, 3].map(n => `第 ${n} 段 ${mission}`)]
+      .forEach(text => head.append(el('th', text)));
+    table.append(head);
+    candidate.songs.forEach((song, i) => {
+      const row = el('tr'), info = this.report.songs[i];
+      const values = [info.title + ' / ' + info.difficulty.toUpperCase(), number(song.power)];
+      if (combo) values.push(number(song.contest.score));
+      for (const j of [0, 1, 2]) {
+        const section = song.contest?.sections[j];
+        if (!section) values.push(number(mean(song.samples, sample => sample.sections[j][key])));
+        else {
+          const gap = this.report.fixedTeam ? '' : ` · 差 ${number(info.comboPeaks[j] - section.peak)}`;
+          values.push(`${number(section.peak)}${gap} · 对手 ${number(info.opponentPeaks[j])}`);
+        }
+      }
+      values.forEach(text => row.append(el('td', text)));
+      table.append(row);
+    });
     const wrap = el('div', '', 'arena-table-wrap'); wrap.append(table);
-    detail.append(wrap, el('p', '歌曲按设定的重要程度汇总，计数显示各次操作均值。', 'arena-hint'));
+    detail.append(wrap, el('p', combo
+      ? `各段显示本队和参考对手的最高 COMBO。${this.report.fixedTeam ? '' : '差值为本次完整候选最高值减去本队峰值。'}参考均分按每次实际名次结算。`
+      : '歌曲按设定的重要程度汇总，计数显示各次操作均值。', 'arena-hint'));
     const insights = el('section', '', 'arena-insights'), tabs = el('div', '', 'arena-insight-tabs');
     tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '队伍详情');
     this.replayView = createArenaTeamReplay({
@@ -748,6 +769,7 @@ class ArenaTeamWorkbench extends HTMLElement {
       cards: this.cards,
       data: this.data,
       preview: this.preview,
+      comboRooms: this.report.comboReference?.rooms,
       state: this.replayState ?? (this.replayState = { songIndex: this.preview?.songIndex ?? 0, ranks: [1, 1, 1], sampleIndex: 0 }),
       cache: this.replayCache ?? (this.replayCache = new Map()),
       available: !this.worker,
@@ -794,7 +816,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     const report = this.report, root = this.q('results'), main = report.candidates[0]; root.replaceChildren();
     this.q('save-slot').replaceChildren();
     this.bestScore = [...report.candidates].sort((a, b) => b.sameRankScore - a.sameRankScore)[0];
-    this.preview ??= { mode: 'unknown', songIndex: 0, opponents: new Map() };
+    this.preview ??= { mode: report.comboReference ? 'combo' : 'unknown', songIndex: 0, opponents: new Map() };
     this.resultTab ??= 0;
     const content = el('div'); let selected = report.candidates.find(c => c.id === this.selectedCandidateId) ?? main;
     const picker = this.countMode||this.trialMode||report.fixedTeam ? null : createArenaCandidatePicker({ report, cards: this.cards, onSelect: candidate => { this.selectedCandidateId = candidate.id; render(candidate); } });
@@ -895,6 +917,10 @@ class ArenaTeamWorkbench extends HTMLElement {
     } else {
       chips.push(`已比较 ${report.evaluated ?? report.candidates.length} 队`, `展示 ${report.candidates.length} 支候选`, `${report.songs.length} 首评估曲`);
     }
+    if (report.comboReference) {
+      reasonText = '对阵满养成计数队，按音符分加三段名次奖励的曲池均分推荐。';
+      detailNotes.push(`参考对手为全卡库满养成计数队，共 ${report.stage.participantCount - 1} 位。队长和配对跨曲固定，沿用相同账号加成与操作样本，各自打乱技能顺序。参考对局不预测实际匹配结果。`);
+    }
     if (report.refinement) {
       const { rounds, screened, rescored, combined, reconsidered } = report.refinement;
       detailNotes.push(`围绕推荐队调整队长、成员和留影，共 ${rounds} 轮。用 10 种技能顺序初筛 ${screened} 队（含 ${combined} 支多卡组合），${rescored} 队进入完整复算，其中 ${reconsidered} 队从初筛落选方案中补入。最终只比较跑完 120 种顺序的队伍，未穷举全部组合。`);
@@ -914,15 +940,17 @@ class ArenaTeamWorkbench extends HTMLElement {
       reasonText='每首歌沿用同一组配对和队长，按本次舞台条件评估。';
       leadBadges.replaceChildren(el('span','固定评估','ui-tag ui-tag--accent'));
       chips.splice(0,chips.length,`${report.songs.length} 首歌曲`,report.sampling?`每曲抽样 ${report.sampling.min}–${report.sampling.max} 次`:'120 种技能顺序');
-      detailNotes.length=0;
+      if (!report.comboReference) detailNotes.length=0;
     }
     summaryLead.append(leadBadges, el('strong', report.fixedTeam ? main.name : `综合推荐 · ${main.name}`, 'arena-report-team'), el('p', reasonText, 'arena-report-reason'));
     const summaryKpis = el('dl', '', 'arena-report-kpis');
     const scoreKpi = el('div');
-    if (main.referenceScenarios) scoreKpi.append(el('dt', '三档参考均分'), el('dd', `${(main.referenceMeanScore / 10000).toFixed(1)} 万`));
+    if (report.comboReference) scoreKpi.append(el('dt', '参考对局均分'), el('dd', `${(main.comboScore / 10000).toFixed(1)} 万`));
+    else if (main.referenceScenarios) scoreKpi.append(el('dt', '三档参考均分'), el('dd', `${(main.referenceMeanScore / 10000).toFixed(1)} 万`));
     else scoreKpi.append(el('dt', luck ? '末位–第一均分' : '整场得分范围'), el('dd', `${(main.sameRankScore / 10000).toFixed(1)}–${(main.firstRankScore / 10000).toFixed(1)} 万`));
     const lossKpi = el('div');
-    lossKpi.append(el('dt', main.referenceScenarios ? '最大分差损失' : '选错队最大损失'), el('dd', `${(main.worstLoss / 10000).toFixed(1)} 万`));
+    if (report.comboReference) lossKpi.append(el('dt', '段落奖励均分'), el('dd', `${((main.comboScore - main.noteScore) / 10000).toFixed(1)} 万`));
+    else lossKpi.append(el('dt', main.referenceScenarios ? '最大分差损失' : '选错队最大损失'), el('dd', `${(main.worstLoss / 10000).toFixed(1)} 万`));
     summaryKpis.append(scoreKpi);
     if (!report.fixedTeam) summaryKpis.append(lossKpi);
     summaryMain.append(summaryLead, summaryKpis);
@@ -954,8 +982,9 @@ class ArenaTeamWorkbench extends HTMLElement {
     const metrics = el('dl', '', 'arena-metrics'), scoreRow = el('div'), scoreLabel = el('dt'), scoreValue = el('dd');
     scoreRow.append(scoreLabel, scoreValue);
     const lossInline = el('div', '', 'arena-metric-loss');
-    lossInline.append(el('dt', candidate.referenceScenarios ? '最大分差损失' : '选错队最大损失'), el('dd', `${(candidate.worstLoss / 10000).toFixed(1)} 万`));
-    lossInline.title = candidate.referenceScenarios ? '三档参考对局中，我方均分加上领先对手少拿的奖励，与各档最佳方案相比最多落后多少。' : '对手未知时，本次候选之间的最大得分损失估计。';
+    if (this.report.comboReference) lossInline.append(el('dt', '参考对局距首选'), el('dd', `${(candidate.worstLoss / 10000).toFixed(1)} 万`));
+    else lossInline.append(el('dt', candidate.referenceScenarios ? '最大分差损失' : '选错队最大损失'), el('dd', `${(candidate.worstLoss / 10000).toFixed(1)} 万`));
+    lossInline.title = this.report.comboReference ? '与参考对局最高均分的差距。' : candidate.referenceScenarios ? '三档参考对局中，我方均分加上领先对手少拿的奖励，与各档最佳方案相比最多落后多少。' : '对手未知时，本次候选之间的最大得分损失估计。';
     metrics.append(scoreRow);
     if(!this.report.fixedTeam)metrics.append(lossInline);
     const loss = lossInline.cloneNode(true);
@@ -973,10 +1002,12 @@ class ArenaTeamWorkbench extends HTMLElement {
       if (manual && opponents.flat().some(o => !Number.isSafeInteger(o[key]) || o[key] < 0 || o[key] > 0x7fffffff)) {
         scoreValue.textContent = '—'; ranks.replaceChildren(); delta.textContent = '对手计数应为非负整数。'; this.previewChanged(false); return;
       }
-      const current = arenaSongPreview(candidate.songs[index], values), other = arenaSongPreview(comparison.songs[index], values);
+      const contest = state.mode === 'combo';
+      const current = contest ? candidate.songs[index].contest : arenaSongPreview(candidate.songs[index], values);
+      const other = contest ? comparison.songs[index].contest : arenaSongPreview(comparison.songs[index], values);
       const score = arenaCandidateScore(candidate, state);
       const otherScore = arenaCandidateScore(comparison, state);
-      scoreLabel.textContent = luck ? unknown ? '三段末位／第一均分' : manual ? '本曲对手试算平均分' : `三段${state.mode === 'first' ? '第一' : '末位'}平均分`
+      scoreLabel.textContent = contest ? '参考对局均分' : luck ? unknown ? '三段末位／第一均分' : manual ? '本曲对手试算平均分' : `三段${state.mode === 'first' ? '第一' : '末位'}平均分`
         : unknown ? `${this.report.songs.length > 1 ? '曲池加权' : '整场'}得分范围` : manual ? '本曲试算分' : this.report.songs.length > 1 ? '曲池参考分' : '参考整场分';
       scoreValue.textContent = unknown ? `${(candidate.sameRankScore / 10000).toFixed(1)}–${(candidate.firstRankScore / 10000).toFixed(1)}` : (score / 10000).toFixed(1);
       scoreValue.append(el('span', '万')); scoreValue.dataset.range = String(unknown);
@@ -988,17 +1019,19 @@ class ArenaTeamWorkbench extends HTMLElement {
         tile.dataset.varied = String(section.minRank !== section.maxRank);
         tile.setAttribute('aria-label', `第 ${j + 1} 段 ${mission}：${number(section[key])} ${luck ? '平均点数' : '计数'}${unknown ? '' : `，${rankText(section)}`}`);
         tile.append(el('span', `${j + 1} 段`), el('strong', unknown ? number(section[key]) : rankText(section)), el('small', unknown ? `${mission}${luck ? ' 平均点数' : ''}` : `${number(section[key])} ${luck ? '平均点数' : '计数'}`));
+        if (contest) tile.append(el('small', `第一 ${(section.firsts * 100 / candidate.songs[index].samples.length).toFixed(1)}%`));
         if (luck) tile.append(el('small', `P10–P90：${number(section.p10)}–${number(section.p90)}`));
         if (manual && candidate.id !== comparison.id) tile.append(el('small', `对照 ${rankText(other.sections[j])}`, 'arena-other-rank'));
         ranks.append(tile);
       }
       const name = primary ? '同名次高分队' : '推荐队伍';
-      delta.textContent = unknown ? luck ? '两端为三段末位／第一的平均分，单局可以超出。单曲分数波动可在「单局分数波动」中查看；段落点数 P10–P90 为抽样分位区间。' : '得分范围对应三段末位至三段第一；推荐顺序同时考虑计数带来的名次收益。' : candidate.id === comparison.id ? '这支队伍同时拥有最高同名次得分。'
+      delta.textContent = contest ? `本曲参考均分 ${number(current.score)}，三段按峰值 COMBO、区间分和 PERFECT 数依次排名。第一占比含并列。` : unknown ? luck ? '两端为三段末位／第一的平均分，单局可以超出。单曲分数波动可在「单局分数波动」中查看；段落点数 P10–P90 为抽样分位区间。' : '得分范围对应三段末位至三段第一；推荐顺序同时考虑计数带来的名次收益。' : candidate.id === comparison.id ? '这支队伍同时拥有最高同名次得分。'
         : `比${name}${score >= otherScore ? '多' : '少'} ${(Math.abs(score - otherScore) / 10000).toFixed(1)} 万分`;
       delta.dataset.ahead = String(!unknown && score >= otherScore);
       this.previewChanged(true);
     };
-    for (const [mode, label] of [['unknown', '对手未知'], ['opponents', '对手试算'], ['first', '均第 1 名'], ['same', `均第 ${count} 名`]]) {
+    const defaultMode = this.report.comboReference ? ['combo', '参考对局'] : ['unknown', '对手未知'];
+    for (const [mode, label] of [defaultMode, ['opponents', '对手试算'], ['first', '均第 1 名'], ['same', `均第 ${count} 名`]]) {
       const button = el('button', label); button.type = 'button'; button.dataset.mode = mode;
       button.addEventListener('click', () => { state.mode = mode; if (mode === 'opponents') editor.open = true; update(); }); modes.append(button);
     }

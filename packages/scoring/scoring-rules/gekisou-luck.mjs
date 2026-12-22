@@ -34,16 +34,30 @@ export function luckNoteCategory(type) {
   return type === 21 || type === 120 || (type >= 60 && type <= 63) ? 1 : 0;
 }
 
+// Keep the original row order and random draw for each note and ticket.
+export function prepareLuckDraws(rules) {
+  const points = [[], []], bonuses = new Map();
+  for (const row of rules.tables.LiveGekisouLuckBasePoint) {
+    (points[row._noteCategory][row._noteSimulateJudgement] ??= []).push(row);
+  }
+  for (const row of rules.tables.LiveGekisouLuckBonusLot) {
+    if (!bonuses.has(row._chanceLotType)) bonuses.set(row._chanceLotType, [[], [], [], []]);
+    const sets = bonuses.get(row._chanceLotType);
+    for (let i = 0; i < sets.length && i <= row._lotResult; i++) sets[i].push(row);
+  }
+  return { points, bonuses };
+}
+
 /** Source-closed LuckScore arithmetic and lottery distribution. Callers own
  * the judgement/skill phase order. A queued result is drawn immediately after
  * consuming the previous one, rather than redrawn when the gauge next fills. */
-export function createGekisouLuckMachine(rules, { random = createScoringRandom(1) } = {}) {
+export function createGekisouLuckMachine(rules, { random = createScoringRandom(1), draws = prepareLuckDraws(rules) } = {}) {
   const setting = key => Number(rules.tables.LiveSettings.find(r => r._key === key)?._value);
   const normalMax = setting('gekisou_luck_gauge_max'), rushMax = setting('gekisou_luck_gauge_max_rush');
   if (!(normalMax > 0 && rushMax > 0) || !rules.native.luckPointsByResult) throw new Error('Missing audited LUCK constants');
   const state = { gauge: 0, gaugeMax: normalMax, pendingLots: 0, rushCombo: 0, bonusPoints: 0,
     next: null, counts: [0, 0, 0, 0], draws: 0 };
-  const minimums = [];
+  const minimums = [], rushFactor = Math.min(200, 100 + setting('gekisou_luck_rush_score_bonus_percent'));
   function addGauge(points) {
     requireInteger(points, 'gauge points', 0, 0x7fffffff);
     state.gauge += points;
@@ -58,9 +72,9 @@ export function createGekisouLuckMachine(rules, { random = createScoringRandom(1
   }
   function draw() {
     const chanceType = rules.native.luckChanceTypesByRushCombo[state.rushCombo] ?? rules.native.luckChanceTypeAfterThreeRushes;
-    const minimum = Math.max(0, ...minimums.filter(e => e.remaining > 0).map(e => e.result));
-    const result = weightedScoringDraw(rules.tables.LiveGekisouLuckBonusLot.filter(r =>
-      r._chanceLotType === chanceType && r._lotResult >= minimum), random, '_lotResult');
+    let minimum = 0;
+    for (const e of minimums) if (e.remaining > 0) minimum = Math.max(minimum, e.result);
+    const result = weightedScoringDraw(draws.bonuses.get(chanceType)?.[minimum] ?? [], random, '_lotResult');
     // ConsumeMinimumResultEntries consumes every active guarantee <= the
     // selected maximum guarantee, even if the natural result would be better.
     if (minimum) for (const entry of minimums) if (entry.remaining > 0 && entry.result <= minimum) entry.remaining--;
@@ -81,8 +95,7 @@ export function createGekisouLuckMachine(rules, { random = createScoringRandom(1
     addNote(type, judgement = 5, gaugeUpFactor = 0) {
       const category = luckNoteCategory(type);
       if (category == null || ![3, 4, 5, 6].includes(judgement)) return 0;
-      const rows = rules.tables.LiveGekisouLuckBasePoint.filter(r => r._noteCategory === category &&
-        r._noteSimulateJudgement === (category === 1 || judgement === 6 ? 5 : judgement));
+      const rows = draws.points[category][category === 1 || judgement === 6 ? 5 : judgement] ?? [];
       const base = weightedScoringDraw(rows, random, '_basePoint');
       const points = Math.floor(f32(f32(1 + f32(gaugeUpFactor)) * base));
       addGauge(points); return points;
@@ -101,6 +114,6 @@ export function createGekisouLuckMachine(rules, { random = createScoringRandom(1
     },
     // ConsumeLotAndProcessLottery adds ONE LuckBonus handle on entering RUSH
     // and removes it on leaving RUSH. Ranking points never enter CalcNoteScore.
-    scoreFactorPercent() { return Math.min(200, 100 + (state.rushCombo ? setting('gekisou_luck_rush_score_bonus_percent') : 0)); },
+    scoreFactorPercent() { return state.rushCombo ? rushFactor : 100; },
   };
 }

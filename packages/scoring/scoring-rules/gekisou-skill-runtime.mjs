@@ -5,10 +5,9 @@ import { compileSkillConditions } from './skill-condition-program.mjs';
 import { gekisouEffectOperators, compileGekisouCumulative } from './gekisou-effect-operators.mjs';
 import { UnsupportedSkillMechanismError } from './skill-mechanism-error.mjs';
 
-export function compileGekisouEffects(rules, draft, dynamic = false, missions = null) {
-  const power = createFormationCalculator(rules);
+export function compileGekisouEffects(rules, draft, dynamic = false, missions = null, power = createFormationCalculator(rules)) {
   const maximumLife = Number(rules.tables.LiveSettings.find(r => r._key === 'life_base')._value);
-  return resolveGekisouSkills(rules, draft, { missions }).flatMap(skill => {
+  return resolveGekisouSkills(rules, draft, { missions, calculator: power }).flatMap(skill => {
     const member = power.card(draft.slots[skill.slotIndex].memberCardId, 'member');
     const band = rules.tables.Character.find(c => c._id === member._characterID)._bandID;
     return skill.effects.map(effect => {
@@ -44,7 +43,8 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
       if (targets.length && !operator.targeted) unsupported('effect target', definition._skillEffectType);
       if (operator.windowExpansion && targets.some(t => t !== 6)) unsupported('window target', targets.join(','));
       const chanceConditions = Object.values(effect.conditions).flatMap(sets => sets.flatMap(s => s.conditions)).filter(c => c._conditionType === 4011);
-      return { ...effect, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
+      const wake = skill.missionType === 2 ? luckWakeCondition(effect) : null;
+      return { ...effect, wake, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
         kind: skill.kind, slotIndex: skill.slotIndex, sourceCardId: skill.sourceCardId, band, operator, targets, programs, cumulativeProgram, sustainedCombo,
         hasIntervals: Object.values(programs).some(p => p.intervals.length),
         eventDriven: ([11001, 11002, 11003, 11005, 2000, 3004].includes(definition._skillEffectType) ||
@@ -56,6 +56,22 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
         probability: chanceConditions.length === 1 ? (chanceConditions[0]._isPositive ? chanceConditions[0]._conditionValues[0] : 100 - chanceConditions[0]._conditionValues[0]) : chanceConditions.length ? null : 100 };
     });
   });
+}
+
+// For fixed LUCK inputs, entry, a specific draw and a RUSH transition
+// each wake only the effects that can observe them. Expiry and close always
+// use the normal controller. Compound/interval predicates stay on that path.
+function luckWakeCondition({ conditions, definition }) {
+  const triggers = conditions._skillTriggerConditionGroup;
+  const closeOnly = sets => sets.every(set => set.conditions.some(c => c._isPositive && c._conditionType === 7013));
+  if (!closeOnly(conditions._skillReleaseConditionGroup) || !closeOnly(conditions._effectExecuteLimitResetConditionGroup) ||
+      triggers.length !== 1 || triggers[0].conditions.length !== 1) return null;
+  const [c] = triggers[0].conditions;
+  if (!c._isPositive) return null;
+  if (c._conditionType === 7010 || c._conditionType === 7000) return c;
+  if (c._conditionType === 7021 && !definition._activationTimeSecond &&
+      conditions._skillConditionGroup.every(set => set.conditions.every(row => [5000, 2001].includes(row._conditionType)))) return c;
+  return null;
 }
 
 export function createGekisouEffectState(effect, budget = { uses: 0 }) {
@@ -102,6 +118,11 @@ export function advanceGekisouEffects(effects, ctx, maximumLife) {
     if (e.sustainedCombo) e.triggerSnapshot = e.programs._skillTriggerConditionGroup.match(ctx);
   }
   for (const e of effects) {
+    if (ctx.skipIdleEffects && e.wake && !ctx.entering && !ctx.closing && !(e.executing && ctx.frame >= e.endFrame)) {
+      if (e.wake._conditionType === 7010) continue;
+      if (e.wake._conditionType === 7000 && !ctx.section.previousLots.some(lot => lot.result === e.wake._conditionValues[0])) continue;
+      if (e.wake._conditionType === 7021 && !ctx.rushChanged) continue;
+    }
     if (e !== effects[0] && !e.sustainedCombo) ctx.life = ctx.lifeReplay?.at(ctx.timeMs) ?? maximumLife;
     advanceGekisouEffect(e, ctx, e.triggerSnapshot);
   }

@@ -149,6 +149,27 @@ test('LUCK candidate generation and evaluation preserve actual growth, source in
   await assert.rejects(searchArenaTeams({ ...data, stage: { ...data.stage, missions: [2, 3, 2] } }), /混段/);
 });
 
+test('LUCK pool reuses skills across songs while respecting song power and changes to the same cards', async () => {
+  const data = input(), { rules, songs } = data;
+  const music = rules.tables.LiveMusic.find(row => row._id === 100001);
+  music._musicType = 99;
+  rules.tables.LiveMusic.push({ ...music, _id: 2, _musicType: 1, _bestMusicTagIDs: [] });
+  songs.push({ ...songs[0], trackId: 'music-2', chart: { ...songs[0].chart, trackId: 'music-2' } });
+  for (const row of rules.tables.LiveSkillEffect) row._effectValue = 1000 * row._level;
+  const { candidates } = await createLuckCandidateSource(rules, data.profile, data.context, songs, { limit: 1 });
+  const evaluate = createLuckEvaluator(data);
+  const task = { candidate: candidates[0], start: 0, end: 6, phase: 0 };
+  const first = await evaluate(task);
+  assert.notEqual(first.rows[0].power, first.rows[1].power);
+  const changed = structuredClone(task);
+  const draft = changed.candidate.draft;
+  for (const slot of draft.slots) draft.modifiers.growth[slot.memberCardId].skillLevel = 5;
+  const second = await evaluate(changed);
+  assert.notDeepEqual(second.rows[0].packed, first.rows[0].packed);
+  assert.deepEqual(second, await createLuckEvaluator(data)(changed));
+  assert.deepEqual(await evaluate(task), first);
+});
+
 test('the legacy LUCK objective remains available for algorithm comparisons', async () => {
   const data = input();
   const report = await searchArenaTeams({ ...data, performanceScenario: data.performance },
@@ -536,6 +557,28 @@ test('saved formations use current growth and remain protected even when outside
     assert.equal(row.songs[0].samples.length, 72);
     assert.equal(selfValidated, 72);
     assert.ok(report.validation.cross.cells.every(cell => cell.recommendationGap === 0));
+  } finally { session.close(); }
+});
+
+test('a section specialist outside the score shortlist receives full discovery and independent replays', async () => {
+  const data = input();
+  const { seeds } = await createLuckCandidateSource(data.rules, data.profile, data.context, data.songs);
+  const specialist = seeds.at(-1).id;
+  let checked = 0;
+  const session = createArenaLuckSearch(data, { createEvaluator: () => ({ close() {}, async run({ candidate, start, end, phase }) {
+    const focused = candidate.id === specialist;
+    if (focused && phase === 1) checked = end;
+    const points = phase >= 2 ? 50 : focused ? 80 : 20;
+    const packed = new Float64Array((end - start) * 10);
+    for (let i = 0; i < packed.length; i += 10) packed.set([focused ? 1000 : 10000, points, 100, 1, points, 100, 1, points, 100, 1], i);
+    return { id: candidate.id, rows: [{ power: 1, packed }] };
+  } }) });
+  try {
+    const report = await session.run(), row = report.candidates.find(c => c.id === specialist);
+    assert.ok(report.candidates.indexOf(row) >= 24);
+    assert.equal(row.expectedFirsts, 3);
+    assert.equal(row.songs[0].samples.length, 72);
+    assert.equal(checked, 72);
   } finally { session.close(); }
 });
 

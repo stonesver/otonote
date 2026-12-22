@@ -1,19 +1,34 @@
 import { createCalculationWorkerPool } from './calculation-worker-pool.mjs';
 import { evaluateArenaCandidates } from './arena-team-search.mjs';
 
-/** Partition complete teams; each worker retains all songs and skill orders. */
-export async function evaluateArenaCandidatesParallel(input, { size, createWorker, onProgress, yieldControl }) {
-  if (size < 2) return evaluateArenaCandidates(input, { onProgress, yieldControl });
-  const count = Math.min(size, input.candidates.length), width = Math.ceil(input.candidates.length / count);
-  const chunks = Array.from({ length: count }, (_, i) => input.candidates.slice(i * width, (i + 1) * width)).filter(c => c.length);
-  const pool = createCalculationWorkerPool({ size: chunks.length, createWorker });
-  const completed = chunks.map(() => 0);
-  try {
-    const results = await Promise.all(chunks.map((candidates, i) => pool.run({ ...input, candidates }, progress => {
-      completed[i] = progress.completed;
-      onProgress?.({ ...progress, completed: completed.reduce((a, b) => a + b, 0),
-        total: input.candidates.length * input.songs.length, candidates: input.candidates.length, workers: chunks.length });
-    })));
+/** One pool per search. Only teams and precision change between COMBO rounds. */
+export function createArenaCandidateEvaluator({ size, createWorker }) {
+  let pool;
+  async function evaluate(input, { onProgress, yieldControl } = {}) {
+    if (size < 2) return evaluateArenaCandidates(input, { onProgress, yieldControl });
+    const { candidates, scorePrecision, ...setup } = input;
+    // The search worker can score one chunk itself. Bound the extra chart
+    // and replay heaps while COMBO retains incumbents across refinements.
+    const threads = input.mission === 1 ? 2 : size;
+    pool ??= createCalculationWorkerPool({ size: threads - 1, createWorker: () => {
+      const worker = createWorker();
+      worker.postMessage({ type: 'initialize', setup });
+      return worker;
+    } });
+    const width = Math.ceil(candidates.length / threads), chunks = [];
+    for (let i = 0; i < candidates.length; i += width) chunks.push(candidates.slice(i, i + width));
+    const completed = chunks.map(() => 0);
+    const results = await Promise.all(chunks.map((teams, i) => {
+      const update = progress => {
+        completed[i] = progress.completed;
+        onProgress?.({ ...progress, completed: completed.reduce((a, b) => a + b, 0),
+          total: candidates.length * input.songs.length, candidates: candidates.length, workers: chunks.length });
+      };
+      return i === chunks.length - 1
+        ? evaluateArenaCandidates({ ...input, candidates: teams }, { onProgress: update, yieldControl })
+        : pool.run({ candidates: teams, scorePrecision }, update);
+    }));
     return { evaluated: results.flatMap(r => r.evaluated), omitted: results.flatMap(r => r.omitted) };
-  } finally { pool.close(); }
+  }
+  return { evaluate, close: () => pool?.close() };
 }

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, compileTestEffect } from './fixtures/gekisou-skill-fixture.mjs';
 import { replayGekisouFrames } from '../../packages/scoring/scoring-rules/gekisou-frame-replay.mjs';
-import { createGekisouSongCalculator } from '../../packages/scoring/scoring-rules/gekisou-song-score.mjs';
+import { createGekisouSongCalculator, gekisouOrderSeed } from '../../packages/scoring/scoring-rules/gekisou-song-score.mjs';
+import { skillOrdersFor } from '../../packages/scoring/scoring-rules/skill-order-sampling.mjs';
 import { createPerformanceTemplate } from '../../packages/scoring/scoring-rules/formal-performance-replay.mjs';
 
 const { rules } = fixture();
@@ -103,6 +104,55 @@ test('ranking reuses fixed PERFECT inputs without changing full replay scores or
   }
 });
 
+test('LUCK mixed grades preserve delayed combo, timed conversion, lottery and ranking across all orders', () => {
+  const { rules, chart, draft } = fixture();
+  const t = rules.tables;
+  t.LiveComboScoreBonus.find(row => row._comboBonusType === 0)._requiredComboCount = 2;
+  t.LiveSettings.find(row => row._key === 'gekisou_luck_gauge_max')._value = '10';
+  t.LiveSettings.find(row => row._key === 'gekisou_luck_gauge_max_rush')._value = '5';
+  t.MemberCard[0]._liveSkillID = 4;
+  t.MemberCard[1]._gekisouSkillID = 14;
+  t.SupportCard[0]._supportSkillId01 = 31;
+  for (const row of t.LiveSkillEffect) row._effectValue = 11000;
+  const seed = 777, samplePlan = skillOrdersFor('full').map((order, i) => ({ order, seed: gekisouOrderSeed(i, seed) }));
+  for (const frameRate of [30, 60, 120]) {
+    const performance = createPerformanceTemplate(rules, chart, { frameRate });
+    for (const [i, note] of performance.judgements.entries()) note.judgement = [5, 3, 4, 4][i % 4];
+    performance.judgements[0].inputFrame = performance.judgements[2].inputFrame + 1;
+    const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled', scenario: { seed } });
+    const full = calculator.calculate(draft, { includeRankingSamples: true });
+    const samples = full.rankingSamples;
+    assert.ok(new Set(samples.map(s => s.sections[0].perfectCount)).size > 1, 'skill order changes the effective grades');
+    assert.ok(new Set(samples.map(s => s.sections[0].luckPoints)).size > 1, 'the lottery must run');
+    assert.deepEqual(calculator.calculateRankingSamples(draft, { samplePlan }).rankingSamples, samples);
+    assert.deepEqual(calculator.calculateRankingSamples(draft, { samplePlan: samplePlan.slice(0, 2) }).rankingSamples, samples.slice(0, 2));
+  }
+});
+
+test('LUCK scoring gaps preserve RUSH changes, early factors, delayed awards and rounding across orders', () => {
+  const { rules, chart, draft } = fixture();
+  const t = rules.tables;
+  chart.notes = Array.from({ length: 200 }, (_, i) => ({ ...chart.notes[0], id: 'tap-' + i, tick: 960 + i * 51 }));
+  for (const [index, id] of [36, 71, 96].entries()) t.SupportCard[index]._gekisouSupportSkillId01 = id;
+  t.MemberCard[1]._gekisouSkillID = 14;
+  t.MemberCard[2]._liveSkillID = 4;
+  for (const row of t.LiveSkillEffect) row._effectValue = 10000 + row._id * 17;
+  t.LiveSettings.find(row => row._key === 'gekisou_luck_gauge_max')._value = '24';
+  const seed = 923, samplePlan = skillOrdersFor('screen').map((order, i) => ({ order, seed: gekisouOrderSeed(i, seed) }));
+  for (const frameRate of [30, 60, 120]) {
+    const performance = createPerformanceTemplate(rules, chart, { frameRate });
+    for (const [i, note] of performance.judgements.entries()) {
+      note.inputFrame = Math.ceil((note.timeMs + [-22, 20, -8, 15][i % 4]) * frameRate / 1000);
+      if (i % 7 === 0) note.judgement = 4;
+    }
+    const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled',
+      scorePrecision: 'screen', scenario: { seed, confirmationDelayFrames: [120, 4, 0] } });
+    const full = calculator.calculate(draft, { includeRankingSamples: true, includeTrace: true });
+    assert.ok(full.bestSample.luckEvents.some(event => event.result === 3));
+    assert.deepEqual(calculator.calculateRankingSamples(draft, { samplePlan }).rankingSamples, full.rankingSamples);
+  }
+});
+
 test('fixed-input ranking preserves recovery, harmless conversion and reachable life-threshold branches', () => {
   for (const threshold of [0, 700, 1500]) for (const damaged of [false, true]) {
     const { rules, chart, draft } = fixture({ duration: 0 });
@@ -170,6 +220,32 @@ test('COMBO ranking matches full replay for all 120 orders with perfect, delayed
     const full = calculator.calculate(draft, { includeRankingSamples: true });
     assert.equal(full.rankingSamples.length, 120);
     assert.deepEqual(calculator.calculateRankingSamples(draft).rankingSamples, full.rankingSamples);
+  }
+});
+
+test('COMBO score groups match individual notes across threshold recounts and settlement buckets', () => {
+  const { rules, chart, draft } = fixture({ missions: [1, 1, 1], copies: 0 });
+  const t = rules.tables;
+  t.MemberCard[0]._gekisouSkillID = 13;
+  t.MemberCard[1]._gekisouSkillID = 19;
+  t.SupportCard[0]._gekisouSupportSkillId01 = 16;
+  t.SupportCard[1]._supportSkillId01 = 51;
+  for (const [i, member] of t.MemberCard.entries()) member._liveSkillID = i + 1;
+  for (const row of t.LiveSkillEffect) row._effectValue = 12000 + row._id * 71;
+  // At 125 BPM each tick is 1 ms. Include simultaneous inputs and both
+  // sides of the 40 ms score buckets at the section endpoints.
+  chart.notes = Array.from({ length: 150 }, (_, i) => 800 + i * 80)
+    .flatMap(tick => [tick, tick, tick + 1])
+    .map((tick, i) => ({ ...chart.notes[0], id: 'note-' + i, tick }));
+  for (const damaged of [false, true]) {
+    const performance = createPerformanceTemplate(rules, chart);
+    for (const [i, note] of performance.judgements.entries()) {
+      note.inputFrame += Math.floor(i / 3) % 3 - 1;
+      if (damaged && i % 31 === 0) note.judgement = 1;
+    }
+    const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled' });
+    const full = calculator.calculate(draft, { includeRankingSamples: true }).rankingSamples;
+    assert.deepEqual(calculator.calculateRankingSamples(draft).rankingSamples, full);
   }
 });
 

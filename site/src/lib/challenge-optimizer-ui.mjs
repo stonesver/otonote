@@ -11,6 +11,18 @@ import {createCalculationLiveUpdates,reconcileCalculationView} from './calculati
 const fmt=n=>Math.round(n).toLocaleString('zh-CN');
 const el=(tag,text,className)=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;if(className)node.className=className;return node;};
 
+// Averages can fall just short of an integer target. Keep that distinction
+// in the comparison even though the standard score heading rounds to points.
+const trainingScore=value=>value.toLocaleString('zh-CN',{maximumFractionDigits:2});
+export function trainingVerdict(current,maximum,target,proven){
+  if(!target)return '';
+  if(current>=target||maximum>=target){
+    const already=current>=target,extra=(already?current:maximum)-target;
+    return (already?'当前养成已达标':'满养成可达标')+(extra>0?`，超出 ${trainingScore(extra)} 分`:'，刚好达标');
+  }
+  return proven?`满养成仍差 ${trainingScore(target-maximum)} 分`:'暂未找到达标方案';
+}
+
 export function setupChallengeOptimizer(tool){
   const root=tool.q('challenge-optimizer'),q=s=>tool.querySelector(`[data-challenge-opt-${s}]`);
   const feedback=createCalculationProgress(q('status'),'challenge');
@@ -22,11 +34,58 @@ export function setupChallengeOptimizer(tool){
     if(q('objective').value==='ap_timing')draft.modifiers.performanceScenario={profile:'ap_timing'};
     else if(draft.modifiers.performanceScenario?.profile==='ap_timing'){delete draft.modifiers.performanceScenario;delete draft.modifiers.apTimingPlan;}
     return draft;};
-  const fingerprint=()=>JSON.stringify({calculationScope:tool.calculationScope?.snapshot?.fingerprint,mode:tool.q('mode').value,event:tool.q('event').value,draft:currentDraft(),scope:q('scope').value,constraints:readCardBandConstraints(q('member-band'),q('support-band')),objective:q('objective').value,rewards:q('rewards')?.checked??false,rewardGrowth:q('reward-growth')?.value??'level'});
+  const predicting=()=>q('scope').value==='owned'&&q('training').checked;
+  const provedBoth=()=>results.certifiedSearch?.bestProven&&results.trainingCurrent.certifiedSearch?.bestProven;
+  let showCurrent=false;
+  function resetResults(){
+    results=null;selectedTeam=null;resultTabs=null;articleCache.clear();tabCache.clear();q('results').replaceChildren();
+    q('forecast').hidden=true;showCurrent=false;
+  }
+  function updateTarget(){
+    const value=q('target').value.trim(),target=Number(value);
+    const invalid=value!==''&&(!/^\d+$/.test(value)||!Number.isSafeInteger(target)||target<1);
+    const error=invalid?'请输入正整数分数或留空':'';
+    q('target').setCustomValidity(error);
+    if(results?.trainingCurrent){
+      const current=results.trainingCurrent.results[0]?.value,maximum=results.results[0]?.value;
+      q('verdict').textContent=error||trainingVerdict(current,maximum,target,provedBoth());
+    }
+    return !invalid;
+  }
+  for(const field of [q('target'),q('result-target')]){
+    field.addEventListener('input',()=>{
+      q('target').value=q('result-target').value=field.value;
+      updateTarget();
+    });
+    field.addEventListener('change',event=>event.stopPropagation());
+  }
+  for(const name of ['current','maximum'])q(name).addEventListener('click',()=>{
+    showCurrent=name==='current';selectedTeam=null;render();
+  });
+  function renderForecast(){
+    const current=results.trainingCurrent;
+    if(!current)return;
+    q('result-target').value=q('target').value;
+    q('forecast').hidden=false;
+    for(const [name,score,label] of [['current',current,'当前养成'],['maximum',results,'满养成']]){
+      const button=q(name);
+      const average=score.objective==='expected_song_score';
+      const metric=score.certifiedSearch?.bestProven?(average?'最佳均分':'最高分'):(average?'暂估均分':'暂估分');
+      button.querySelector('span').textContent=label+metric;
+      button.querySelector('strong').textContent=score.results.length?trainingScore(score.results[0].value):'—';
+      button.setAttribute('aria-pressed',String(showCurrent===(name==='current')));
+    }
+    const gain=results.results[0]?.value-current.results[0]?.value;
+    q('gain-label').textContent=provedBoth()?'可提升空间':'暂估分差';
+    q('gain').textContent=gain>=0?`+${trainingScore(gain)}`:'—';
+    updateTarget();
+  }
+  const fingerprint=()=>JSON.stringify({calculationScope:tool.calculationScope?.snapshot?.fingerprint,mode:tool.q('mode').value,event:tool.q('event').value,draft:currentDraft(),scope:q('scope').value,constraints:readCardBandConstraints(q('member-band'),q('support-band')),objective:q('objective').value,training:predicting(),rewards:q('rewards')?.checked??false,rewardGrowth:q('reward-growth')?.value??'level'});
   function sync(){
     root.hidden=tool.q('mode').value!=='challenge'||Boolean(tool.classList?.contains('task-workbench')&&tool.dataset.task!=='challenge');
+    q('training-options').hidden=!predicting();
     if(key!==fingerprint()){
-      stop();feedback.reset();key=fingerprint();results=null;selectedTeam=null;resultTabs=null;articleCache.clear();tabCache.clear();q('results').replaceChildren();
+      stop();feedback.reset();key=fingerprint();resetResults();
       q('status').textContent=tool.draft.selectedSongId?'选择搜索范围，开始比较挑战出分。':'先在上方选择本期挑战歌曲和难度。';
     }
     const track=tool.data.tracks.find(t=>t.id===tool.draft.selectedSongId);
@@ -40,7 +99,8 @@ export function setupChallengeOptimizer(tool){
     const proof=certificate?.bestProven?(apTiming?'已证明所选卡库及预设 AP 微操策略内的最佳配队。备选仅供参考，未证明排名。':'已证明所选范围、当前模型内的最佳出分。备选仅供参考，未证明排名。'):'尚未证明所选范围、当前模型内的最优。';
     const label=ongoing?'正在搜索最佳配队':result.status==='budget_exhausted'?'已达本轮搜索预算，可继续搜索':result.status==='paused'?'搜索已暂停，可继续搜索':['cancelled','aborted'].includes(result.status)?'搜索已停止':'冲榜配队推荐完成';
     const bound=!certificate?.bestProven&&Number.isFinite(certificate?.upperBound)&&Number.isFinite(certificate?.optimalityGap)?`未排除的分数上界 ${fmt(certificate.upperBound)}，与当前最佳相差至多 ${fmt(certificate.optimalityGap)} 分。`:'';
-    return {label,detail:`${counts}${proof}${bound}${apTiming?'保留 60／120 帧、77 类时钟与统一 ±5 ms 检查；不包含任意逐键独立偏移。':''}`};
+    const comparison=result.trainingCurrent?'以下为满养成搜索详情。':'';
+    return {label,detail:`${comparison}${counts}${proof}${bound}${apTiming?'保留 60／120 帧、77 类时钟与统一 ±5 ms 检查；不包含任意逐键独立偏移。':''}`};
   }
   function showProgress(data){
     if(pausing)return;
@@ -50,21 +110,25 @@ export function setupChallengeOptimizer(tool){
         ?`已检查 ${fmt(data.expanded??data.completed??0)} 个分支，完整评估 ${fmt(data.evaluated??0)} 次${Number.isFinite(data.frontier)?`，待检查 ${fmt(data.frontier)} 个分支`:''}。分支总数动态变化。`
         :`${data.stage} · ${data.completed??0} / ${data.total??'…'}`
     };
+    if(data.label)text.label=`${data.label} · ${text.label}`;
     if(Number.isFinite(data.elapsedMs))text.detail+=` 已用时 ${Math.floor(data.elapsedMs/1000)} 秒。`;
     feedback.update({...text,completed:data.completed,total:data.total});q('status').textContent=`${text.label}。${text.detail}`;
   }
   function render(){
+    renderForecast();
+    const visible=showCurrent?results.trainingCurrent:results;
+    const projected=Boolean(results.trainingCurrent&&!showCurrent);
     const view=[],nextArticles=new Map(),nextTabs=new Map(),focused=document.activeElement?.dataset?.challengeTeamKey;
     const tabs=resultTabs??=el('div',null,'task-event-result-tabs challenge-opt-tabs');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','冲榜候选队伍');view.push(tabs);
-    const maximum=results.objective==='maximum_song_score',reference=results.searchScope==='reference';
+    const maximum=visible.objective==='maximum_song_score',reference=visible.searchScope==='reference';
     const identity=row=>row.draft.slots.map(slot=>`${slot.memberCardId}|${slot.supportCardId}`).join(';');
-    const selected=results.results.find(row=>identity(row)===selectedTeam)??results.results[0];
+    const selected=visible.results.find(row=>identity(row)===selectedTeam)??visible.results[0];
     const buttons=[];
-    for(const [index,row] of results.results.entries()){
+    for(const [index,row] of visible.results.entries()){
       const id=identity(row),signature=JSON.stringify(row),cached=articleCache.get(id),reuse=cached?.signature===signature;
       const card=reuse?cached.card:el('article',null,'challenge-opt-result task-event-plan-enter');
       const heading=reuse?cached.heading:el('h4',null,'challenge-opt-heading');
-      const label=index===0?(results.certifiedSearch?.bestProven?'最佳配队':'当前最佳候选'):`备选 ${index}`;
+      const label=index===0?(visible.certifiedSearch?.bestProven?'最佳配队':'当前最佳候选'):`备选 ${index}`;
       card.hidden=row!==selected;
       const title=`${label} · ${row.apTimingPlan?(hasApTimingInstructions(row.apTimingPlan)?'微操预计分':'正拍预计分'):maximum?'最高估计分':'平均估计分'}`;
       if(!reuse||cached.title!==title)heading.textContent=`${title}\n${fmt(row.value)}`;
@@ -98,6 +162,7 @@ export function setupChallengeOptimizer(tool){
           tool.render();q('status').textContent='队伍已应用到上方；可重新计算与新队伍比较。';
         });
         const actions=el('div',null,'event-result-actions');
+        actions.hidden=projected;
         actions.append(apply,eventTeamSaveButton(row.draft,'挑战出分队伍'));
         card.append(actions);
       }
@@ -109,6 +174,7 @@ export function setupChallengeOptimizer(tool){
   q('run').addEventListener('click',()=>{
     if(worker&&paused){paused=false;pausing=false;feedback.update({label:'正在搜索最佳配队',detail:'继续验证剩余分支，保留已找到的队伍'});q('run').disabled=true;q('cancel').hidden=false;root.setAttribute('aria-busy','true');worker.postMessage({type:'resume'});return;}
     if(worker)return;
+    if(predicting()&&!updateTarget()){q('target').reportValidity();return;}
     try{
       const draft=currentDraft();
       assertToolTeamCompatible(tool.teamWorkspaceContext,draft);
@@ -122,7 +188,7 @@ export function setupChallengeOptimizer(tool){
       draft.selectedDifficulty=chart.difficulty;
       // Retain explicit scenario/account overrides while filling saved account values.
       draft.modifiers={...profile?.account,...draft.modifiers};
-      results=null;selectedTeam=null;resultTabs=null;articleCache.clear();tabCache.clear();q('results').replaceChildren();
+      resetResults();
       worker=new Worker(new URL('./challenge-optimizer-worker.mjs',import.meta.url),{type:'module'});
       feedback.update({label:'准备冲榜配队',detail:'正在读取谱面与实际养成'});
       const active=worker;q('cancel').hidden=false;q('run').disabled=true;root.setAttribute('aria-busy','true');q('status').textContent='正在载入谱面与实际养成…';
@@ -140,7 +206,7 @@ export function setupChallengeOptimizer(tool){
         }else {stop(true);q('status').textContent=`计算失败：${data.message}`;feedback.finish('计算失败',data.message,'error');}
       });
       worker.addEventListener('error',()=>{if(worker!==active)return;stop(true);q('status').textContent='计算服务加载失败，请重试。';feedback.finish('计算服务加载失败','请重试','error');});
-      worker.postMessage({rules:tool.data.rules,eventId:Number(tool.q('event').value),draft,scope,constraints:readCardBandConstraints(q('member-band'),q('support-band')),inventory:profile?.inventory,objective:q('objective').value==='ap_timing'?'maximum_song_score':q('objective').value,analysisDataUrl:chart.analysisDataUrl,rewardCards:q('rewards')?.checked&&scope!=='reference'?tool.data.eventRewardCards?.[Number(tool.q('event').value)]??[]:[],rewardGrowth:q('reward-growth')?.value??'level'});
+      worker.postMessage({rules:tool.data.rules,eventId:Number(tool.q('event').value),draft,scope,constraints:readCardBandConstraints(q('member-band'),q('support-band')),inventory:profile?.inventory,objective:q('objective').value==='ap_timing'?'maximum_song_score':q('objective').value,analysisDataUrl:chart.analysisDataUrl,training:predicting(),rewardCards:!predicting()&&q('rewards')?.checked&&scope!=='reference'?tool.data.eventRewardCards?.[Number(tool.q('event').value)]??[]:[],rewardGrowth:q('reward-growth')?.value??'level'});
     }catch(error){stop();feedback.finish('无法开始计算',error.message,'error');q('status').textContent=error.message;}
   });
   q('cancel').addEventListener('click',()=>{if(!worker||paused)return;
@@ -148,5 +214,5 @@ export function setupChallengeOptimizer(tool){
     pausing=true;updates.stop({flushResult:true});feedback.update({label:'正在暂停',detail:'保留当前队伍与搜索进度'});worker.postMessage({type:'pause'});q('cancel').hidden=true;q('status').textContent='正在暂停，保留当前搜索进度…';});
   root.addEventListener('change',event=>{event.stopPropagation();sync();});
   for(const field of [q('member-band'),q('support-band')])field?.addEventListener('change',()=>sync());
-  return {sync,invalidate:()=>{key='';stop();sync();},destroy:()=>{stop();feedback.destroy();}};
+  return {sync,predicting,invalidate:()=>{key='';stop();sync();},destroy:()=>{stop();feedback.destroy();}};
 }

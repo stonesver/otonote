@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {optimizeChallenge} from '../src/lib/challenge-optimizer.mjs';
+import {challengeTraining} from '../src/lib/challenge-training.mjs';
 import {createEventEfficiency} from '../src/lib/scoring-rules/event-efficiency.mjs';
 import {createFormalSongCalculator} from '../src/lib/scoring-rules/formal-song-score.mjs';
 import {createFormationCalculator} from '../src/lib/scoring-rules/formation-power.mjs';
@@ -202,4 +203,39 @@ test('trial song search scores the current team with the trial attribute and eve
   const result=await optimizeChallenge({...input,scope:'selected'});
   assert.ok(result.results[0].value>0);
   assert.equal(result.results[0].draft.modifiers.event.id,1);
+});
+
+test('challenge training reoptimizes only owned cards at their caps and retains real growth for comparison',async()=>{
+ const input=fixture();
+ input.draft.modifiers.tgwCardRank=2;
+ input.draft.modifiers.growth={'member-card-1':{awake:5}};
+ input.draft.modifiers.planningScenario={scope:'reference'};
+ input.draft.modifiers.planningResult={rewardGrowthCardIds:['member-card-6']};
+ input.inventory.growth['member-card-1'].gekisouSkillLevel=2;
+ input.inventory.memberCardIds.push('member-card-6');
+ input.inventory.growth['member-card-6']={...input.inventory.growth['member-card-1']};
+ const before=structuredClone({draft:input.draft,inventory:input.inventory});
+ const {current,maximum,project}=challengeTraining(input);
+ const options={...input,scope:'owned',objective:'expected_song_score',searchMethod:'practical'};
+ const actual=await optimizeChallenge({...options,inventory:current});
+ const predicted=project(await optimizeChallenge({...options,inventory:maximum}));
+ assert.ok(predicted.results[0].value>actual.results[0].value);
+ assert.deepEqual(current.growth,before.inventory.growth);
+ assert.equal(maximum.growth['member-card-1'].gekisouSkillLevel,2);
+ const model=createEventEfficiency({tables:input.rules.tables,sourceReleaseId:input.rules.sourceReleaseId,eventId:1});
+ const calc=createFormalSongCalculator(input.rules,input.chart,{eventAdapters:[model.challengeAdapter(input.rules)]});
+ for(const row of predicted.results){
+  assert.equal(row.value,calc.calculate(row.draft).expectedScore);
+  assert.equal(row.draft.modifiers.tgwCardRank,2);
+  assert.equal(row.delta,null);
+  const {planningResult,planningScenario}=row.draft.modifiers;
+  assert.equal(planningScenario.scope,'owned');
+  assert.equal(planningResult.changedCards.length,10);
+  for(const {id,kind,changes} of planningResult.changedCards){
+   assert.ok(before.inventory[kind+'CardIds'].includes(id));
+   assert.deepEqual(planningResult.actualGrowth[id],before.inventory.growth[id]);
+   assert.ok(changes.every(c=>c.field!=='gekisouSkillLevel'&&c.from===1&&c.to===maximum.growth[id][c.field]));
+  }
+ }
+ assert.deepEqual({draft:input.draft,inventory:input.inventory},before);
 });

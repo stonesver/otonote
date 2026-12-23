@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {setupChallengeOptimizer} from '../src/lib/challenge-optimizer-ui.mjs';
+import {setupChallengeOptimizer,trainingVerdict} from '../src/lib/challenge-optimizer-ui.mjs';
 import {installProgressDom} from './helpers/progress-dom.mjs';
 
 test('challenge controls remain functional after moving outside the result panel',t=>{
@@ -62,4 +62,13 @@ test('challenge controls remain functional after moving outside the result panel
  ui.destroy();
  tool.dataset.task='team';ui.sync();assert.equal(node('challenge-optimizer').hidden,true);assert.equal(node('[data-challenge-opt-run]').disabled,true);
  tool.dataset.task='challenge';ui.sync();assert.equal(node('challenge-optimizer').hidden,false);assert.equal(node('[data-challenge-opt-run]').disabled,false);
+});
+
+test('training goals use the selected score without rounding up or declaring incomplete searches unreachable',()=>{
+ assert.equal(trainingVerdict(100,150,0,true),'');
+ assert.equal(trainingVerdict(100,150,99,false),'当前养成已达标，超出 1 分');
+ assert.equal(trainingVerdict(100,150,150,false),'满养成可达标，刚好达标');
+ assert.equal(trainingVerdict(100,150,120,true),'满养成可达标，超出 30 分');
+ assert.equal(trainingVerdict(100,150,151,false),'暂未找到达标方案');
+ assert.equal(trainingVerdict(100,150.75,151,true),'满养成仍差 0.25 分');
 });

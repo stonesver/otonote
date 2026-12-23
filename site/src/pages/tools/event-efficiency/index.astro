@@ -126,13 +126,32 @@ const attributeFilters = catalog.cardTaxonomy.attributes.filter(a => a.code >= 1
      <h3 id="challenge-optimizer-title">挑战冲榜配队</h3><p data-challenge-opt-song class="event-feedback"></p>
      <p>针对这首挑战歌曲比较成员、留影配对与队长。挑战的卡片能力加成已计入；道具和活动 pt 加成不直接乘入歌曲分数。</p>
      <div class="event-controls event-option-row"><label>搜索范围<select class="ui-select" data-quick-native data-challenge-opt-scope><option value="reference" data-short-label="全卡库">全卡库参考</option><option value="owned">我的卡库</option><option value="selected">当前队伍</option></select></label><label>出分目标<select class="ui-select" data-quick-native data-challenge-opt-objective><option value="ap_timing">AP 微操</option><option value="maximum_song_score" data-short-label="最高分">正拍最高分</option><option value="expected_song_score" data-short-label="平均分">正拍平均分</option></select></label></div>
+     <div data-challenge-opt-training-settings hidden>
+      <label><input class="ui-switch" type="checkbox" role="switch" data-challenge-opt-training />养成预测</label>
+      <div data-challenge-opt-training-options hidden>
+       <label class="challenge-target">目标分数<input class="ui-input" type="text" inputmode="numeric" placeholder="选填，如 7000000" data-challenge-opt-target /></label>
+       <p>只用已持有的卡重新配队。账号加成不变，不修改卡库。</p>
+      </div>
+     </div>
      <div data-challenge-opt-card-bands>
       <label>成员乐队<select data-challenge-opt-member-band multiple data-quick data-quick-all=""><option value="" selected>不限</option>{catalog.bands.map(b=>{const visual=bandCircleIcon(b.masterId);return <option value={b.masterId} data-icon={visual.icon} data-fallback-icon={visual.fallbackIcon} data-icon-only={visual.iconOnly} data-round={visual.round}>{b.displayName}</option>;})}</select></label>
       <label>留影关联乐队<select data-challenge-opt-support-band multiple data-quick data-quick-all=""><option value="" selected>不限</option>{catalog.bands.map(b=>{const visual=bandCircleIcon(b.masterId);return <option value={b.masterId} data-icon={visual.icon} data-fallback-icon={visual.fallbackIcon} data-icon-only={visual.iconOnly} data-round={visual.round}>{b.displayName}</option>;})}</select></label>
       <p class="event-hint">成员与留影分别筛选；留影包含所选乐队任一角色即可入选。</p>
      </div>
      <p class="event-hint">微操优先推荐 60 / 120 帧通用、容错较大的操作，额外加分见回放。微操停止后保留结果，重启会重新比较；正拍可暂停续算。未填写养成的卡片沿用默认值。</p>
-     <div class="event-controls"><button type="button" class="event-primary" data-challenge-opt-run>推荐挑战出分队伍</button><button type="button" data-challenge-opt-cancel hidden>暂停配队搜索</button></div><p data-challenge-opt-status role="status"></p><div data-challenge-opt-results></div>
+     <div class="event-controls"><button type="button" class="event-primary" data-challenge-opt-run>推荐挑战出分队伍</button><button type="button" data-challenge-opt-cancel hidden>暂停配队搜索</button></div><p data-challenge-opt-status role="status"></p>
+     <section data-challenge-opt-forecast hidden aria-label="养成潜力">
+      <div class="challenge-training-scores">
+       <button type="button" data-challenge-opt-current><span>当前养成</span><strong></strong></button>
+       <button type="button" data-challenge-opt-maximum><span>满养成</span><strong></strong></button>
+       <div><span data-challenge-opt-gain-label>可提升空间</span><strong data-challenge-opt-gain></strong></div>
+      </div>
+      <div class="challenge-training-goal">
+       <label class="challenge-target">目标分数<input class="ui-input" type="text" inputmode="numeric" placeholder="选填，如 7000000" data-challenge-opt-result-target /></label>
+       <output data-challenge-opt-verdict></output>
+      </div>
+     </section>
+     <div data-challenge-opt-results></div>
     </section>
 
     <div class="event-links"><a data-score-link hidden href={href('/tools/song-calculator/')}>用这支队伍估算歌曲分数</a><a href={href('/tools/song-ranking/')}>查看歌曲排行榜</a></div>

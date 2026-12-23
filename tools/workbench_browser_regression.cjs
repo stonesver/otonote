@@ -177,6 +177,65 @@ async function checkPerformanceTabs(page, screen) {
   }
 }
 
+async function checkChallengeTraining(browser,base){
+  const page=await browser.newPage({viewport:{width:1260,height:900}}),errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  const host=page.locator('event-efficiency-tool.task-workbench:not([data-tool-pending])');
+  const opt=key=>page.locator(`[data-challenge-opt-${key}]`);
+  await page.goto(new URL('/global/zh-CN/tools/event-efficiency/?server=global-hmt&eventTask=challenge&eventId=6',base).href);
+  const before=await host.evaluate(tool=>{
+    const store=tool.personalGrowthStore,profile=store.empty();
+    for(const kind of ['member','support'])for(let i=1;i<=5;i++){
+      const id=`${kind}-card-${i}`;
+      profile.inventory[kind+'CardIds'].push(id);
+      profile.inventory.growth[id]={level:1,rank:1,...(kind==='member'?{awake:1,skillLevel:1,gekisouSkillLevel:1}:{})};
+    }
+    store.save(profile);
+    return store.checkpoint();
+  });
+  await page.reload();
+  await host.waitFor();
+  await page.locator('.task-event-rush-levels button:visible').first().click();
+  await opt('scope').selectOption('reference',{force:true});
+  assert.ok(await opt('training').isHidden());
+  await opt('scope').selectOption('owned',{force:true});
+  await opt('objective').selectOption('maximum_song_score',{force:true});
+  await opt('training').check();
+  assert.ok(await opt('rewards').isHidden());
+  await opt('target').fill('-1');
+  await opt('run').click();
+  assert.ok(await opt('target').evaluate(field=>!field.validity.valid));
+  await opt('target').fill('7000000');
+  await opt('run').click();
+  await opt('forecast').waitFor();
+  await page.locator('[data-challenge-optimizer][aria-busy=false]').waitFor();
+  const score=async key=>Number((await opt(key).locator('strong').innerText()).replaceAll(',',''));
+  const current=await score('current'),maximum=await score('maximum');
+  assert.ok(maximum>current);
+  assert.equal(await opt('gain').innerText(),'+'+(maximum-current).toLocaleString('zh-CN'));
+  assert.equal(await opt('result-target').inputValue(),'7000000');
+  await opt('result-target').fill(String(maximum));
+  assert.match(await opt('verdict').innerText(),/满养成可达标/);
+  const cards=page.locator('.challenge-opt-result:visible .challenge-card-training');
+  const actions=page.locator('.challenge-opt-result:visible .event-result-actions');
+  assert.ok(await actions.isHidden());
+  assert.equal(await cards.count(),10);
+  await opt('current').click();
+  assert.equal(await cards.count(),0);
+  assert.ok(await actions.isVisible());
+  await opt('result-target').fill(String(current));
+  assert.match(await opt('verdict').innerText(),/当前养成已达标/);
+  await opt('maximum').click();
+  await opt('result-target').fill('');
+  assert.equal(await opt('verdict').textContent(),'');
+  await page.setViewportSize({width:320,height:810});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.equal(await host.evaluate(tool=>tool.personalGrowthStore.checkpoint()),before);
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('PASS challenge training: score comparison, editable goal, projected cards and unchanged collection');
+}
+
 async function checkDesktopEventResults(browser,base){
   const page=await browser.newPage({viewport:{width:1440,height:960}});
   const errors=[];
@@ -967,6 +1026,7 @@ async function main() {
     if(process.argv.includes('--trial'))return await checkTrial(browser,base);
     await checkTeamCenter(browser,base);
     await checkDesktopEventResults(browser,base);
+    await checkChallengeTraining(browser,base);
     for (const width of [1512,820,390,320]) {
       const page = await browser.newPage({viewport:{width,height:982}}), errors=[];
       page.on('pageerror', error => errors.push(error.message));

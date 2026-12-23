@@ -425,6 +425,70 @@ async function checkTeamCenter(browser,base) {
   console.log('PASS team center: chart identity, event handoff, history and responsive drawers');
 }
 
+// Run with --arena on a Global HMT preview with playable songs and card art.
+async function checkArenaResults(browser,base) {
+  const page=await browser.newPage({viewport:{width:1440,height:900}});
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.goto(new URL('/global/zh-CN/tools/arena/?server=global-hmt&band=1',base).href);
+  const stage=page.locator('arena-team-workbench');
+  const press=name=>stage.getByRole('button',{name,exact:true}).click();
+  await press('手动试配');
+  await press('原曲');
+  await press('全卡库参考 · 满养成');
+  const goal=stage.getByRole('switch',{name:'单段目标'});
+  const count=stage.getByRole('spinbutton',{name:'单段目标数值'});
+  await goal.check();
+  await count.fill('200');
+  await press('LUCK ×3');
+  assert.equal(await count.inputValue(),'');
+  await press('JUST ×3');
+  assert.equal(await count.inputValue(),'200');
+  await press('批量编辑');
+  const songs=stage.getByRole('dialog',{name:'选择舞台歌曲'}).getByRole('checkbox');
+  await songs.first().check();
+  await songs.nth(1).check();
+  await press('完成选歌');
+  await press('推荐队伍');
+  await stage.getByRole('combobox',{name:'按达标样本占比查看队伍'}).waitFor();
+  await press('修改条件');
+  await goal.uncheck();
+  await stage.locator('.arena-settings-bar').click();
+  const shortlist=stage.locator('.arena-candidate-shortcut');
+  const widths=await shortlist.evaluateAll(nodes=>nodes.map(node=>node.offsetWidth));
+  assert.ok(widths.length>=2 && widths[0]<=200 && widths.every(width=>width===widths[0]));
+  const tabs=stage.getByRole('tab');
+  const geometry=()=>tabs.evaluateAll(nodes=>nodes.map(n=>[n.offsetLeft,n.offsetWidth,n.offsetHeight]));
+  const initial=await geometry();
+  assert.equal(initial.length,3);
+  assert.ok(await stage.locator('.tc-stage-skills[open] .arena-skill-sources img').first().isVisible());
+  const members=stage.locator('.arena-card[data-kind=member]');
+  assert.equal(await members.count(),5);
+  const member=members.first();
+  for(const badge of ['.tw-card-attribute','.tw-card-rarity','[data-field=level]','[data-field=rank]','[data-field=awake]'])
+    assert.ok(await member.locator(badge).isVisible(),badge);
+  await press('展开养成与配对');
+  assert.deepEqual(await geometry(),initial);
+  await member.locator('.tw-card-art > img').evaluate(img=>img.decode());
+  assert.ok(await member.evaluate(card=>card.querySelector('.tw-card-art > img').getBoundingClientRect().bottom<=card.querySelector('.tw-card-name').getBoundingClientRect().top));
+  await press('收起详情');
+  for(const name of ['逐曲结果','详细分析']) {
+    await stage.getByRole('tab',{name}).click();
+    assert.deepEqual(await geometry(),initial);
+  }
+  await page.setViewportSize({width:390,height:844});
+  await stage.getByRole('tab',{name:'逐曲结果'}).click();
+  assert.equal(await stage.locator('.arena-song-segment:visible').count(),6);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await stage.getByRole('tab',{name:'推荐方案'}).click();
+  await member.getByRole('button').click();
+  await page.getByRole('dialog',{name:'卡片技能详情'}).waitFor();
+  await page.keyboard.press('Escape');
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('PASS arena: section targets, candidate details, stable tabs and mobile card skills');
+}
+
 // Run with --trial against the Global HMT event 8 snapshot (mixed Lv.1 and trial-only EX LIFE).
 async function checkTrial(browser,base) {
   const context=await browser.newContext({viewport:{width:360,height:812},isMobile:true,hasTouch:true});
@@ -964,6 +1028,7 @@ async function main() {
       for(const width of [360,1440])await checkNavigation(browser,base,width);
       return;
     }
+    if(process.argv.includes('--arena'))return await checkArenaResults(browser,base);
     if(process.argv.includes('--trial'))return await checkTrial(browser,base);
     await checkTeamCenter(browser,base);
     await checkDesktopEventResults(browser,base);

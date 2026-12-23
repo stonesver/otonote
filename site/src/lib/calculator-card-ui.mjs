@@ -46,7 +46,7 @@ function skillPopover(workbench) {
     trigger?.setAttribute('aria-expanded','false');anchor=target;trigger=button;pinned=pin;panel.replaceChildren();
     const header=cardElement('div',null,'skill-popover-heading'),close=cardElement('button','×','skill-popover-close');close.type='button';close.setAttribute('aria-label','关闭技能详情');close.addEventListener('click',()=>{hide();button.focus({preventScroll:true});});
     const identity=cardElement('div',null,'skill-popover-identity');
-    identity.append(cardElement('strong',card.shortLabel),cardElement('small',options.maximum?'满级技能预览 · 不代表实际养成':'当前养成 · 未记录项按规则默认值','card-growth-note'));
+    identity.append(cardElement('strong',card.shortLabel),cardElement('small',options.growthNote??(options.maximum?'满级技能预览 · 不代表实际养成':'当前养成 · 未记录项按规则默认值'),'card-growth-note'));
     header.append(identity,close);panel.append(header,skillBlock(workbench,card,{...options,showNames:false}));
     panel.hidden=false;button.setAttribute('aria-expanded','true');panel.style.visibility='hidden';panel.style.maxHeight='';
     const boundary=layer===document.body?{left:0,top:0,right:window.innerWidth,bottom:window.innerHeight}:layer.getBoundingClientRect();

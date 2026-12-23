@@ -37,7 +37,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     this.events = new AbortController();
     const listen = (target, type, fn) => target.addEventListener(type, fn, { signal: this.events.signal });
     listen(this.q('form'), 'submit', event => { event.preventDefault(); this.run(); });
-    listen(this.q('form'), 'input', event => { if (event.target !== this.q('target') && !this.q('limits-dialog').contains(event.target)) this.invalidate(); });
+    listen(this.q('form'), 'input', event => { if (!this.q('goals').contains(event.target) && !this.q('limits-dialog').contains(event.target)) this.invalidate(); });
     this.q('form').addEventListener('invalid', event => {
       this.q('settings').open = true;
       const details = event.target.closest('details'); if (details) details.open = true;
@@ -122,15 +122,13 @@ class ArenaTeamWorkbench extends HTMLElement {
     this.stageMode = 'schedule'; this.stageReady = false; this.q('run').disabled = true;
     const params = new URLSearchParams(location.search);
     this.targets={};
-    for(const button of this.querySelectorAll('[data-stage-target]'))listen(button,'click',()=>{
-      this.countMode=button.dataset.stageTarget==='count';
-      this.trialMode=button.dataset.stageTarget==='trial';
-      this.q('threshold').hidden=!this.countMode;
-      this.q('target').disabled=!this.countMode;
-      for(const item of this.querySelectorAll('[data-stage-target]'))item.setAttribute('aria-pressed',String(item===button));
-      this.updateSetupSummary();
-      if(this.report)this.renderResults();
-    });
+    enhanceNumericInputs(this.q('threshold'));
+    for (const mode of ['count', 'trial']) {
+      listen(this.q(mode+'-mode'), 'change', event => {
+        this.setStageTarget(event.target.checked ? mode : 'competition');
+        if (this.countMode) this.q('target').focus();
+      });
+    }
     listen(this.q('target'),'input',()=>{
       this.targets[this.missionType]=this.q('target').value;
       this.refreshTrialTarget?.();
@@ -181,7 +179,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     if (restored) {
       this.q('form').elements.comparisonTeam.value=restored.comparisonTeam??'';
       this.stageOptions.sync();
-      if(restored.countMode)this.querySelector('[data-stage-target="count"]').click();
+      if (restored.countMode) this.setStageTarget('count');
       this.syncStage();
     }
     this.refreshProfile();
@@ -352,11 +350,19 @@ class ArenaTeamWorkbench extends HTMLElement {
       return seg;
     }));
   }
+  setStageTarget(mode) {
+    this.countMode = this.q('count-mode').checked = mode === 'count';
+    this.trialMode = this.q('trial-mode').checked = mode === 'trial';
+    this.q('goal-hint').hidden = this.countMode || this.trialMode;
+    this.q('threshold').hidden = this.q('target-note').hidden = this.q('target').disabled = !this.countMode;
+    this.updateSetupSummary();
+    if (this.report) this.renderResults();
+  }
   updateSetupSummary() {
     const form = this.q('form').elements;
     this.q('misses').hidden = form.missPercent.disabled = this.missionType !== 1;
     const misses = !form.missPercent.disabled && Number(form.missPercent.value);
-    this.q('target-label').textContent='单段 '+(arenaMissionNames[this.missionType] ?? '任务')+' 目标';
+    this.q('target-label').textContent=(arenaMissionNames[this.missionType] ?? '单段计数')+' ≥';
     this.q('target').value=this.targets?.[this.missionType]??'';
     this.refreshTrialTarget?.();
     const fixed = form.lockFormation.checked;
@@ -484,7 +490,8 @@ class ArenaTeamWorkbench extends HTMLElement {
     list.hidden = !this.songs.length;
     this.q('selected').textContent = '已选 '+this.songs.length+' 首';
     this.q('jackets').replaceChildren(...[...list.querySelectorAll('li > img[src]')].slice(0,3).map(img=>img.cloneNode()));
-    if (customWeights || this.songs.length===1) list.open=true;
+    if (customWeights || this.songs.length === 1) list.open = true;
+    else if (this.songPicker.element.open) list.open = false;
     for (const button of this.q('levels').children) {
       button.disabled = this.songs.some(song=>!this.data.charts.some(chart=>chart.trackId===song.trackId && chart.analysisDataUrl && chart.difficulty===button.dataset.level));
     }
@@ -662,9 +669,15 @@ class ArenaTeamWorkbench extends HTMLElement {
         view.querySelector('.tw-card-relation')?.remove();
         const memberName = card.displayName.split('｜')[0];
         view.querySelector('.tw-card-source').textContent = memberName;
-        const peek = skillPeek(this, card, { growth, leader: index === 2, mode: 'gekisou', hover: false });
-        peek.textContent = '原文'; peek.setAttribute('aria-label', `查看 ${card.shortLabel} 的技能原文`);
-        view.querySelector('.tw-card-source').append(peek);
+        const stats = [...view.querySelectorAll('.tw-card-meta > span, .tw-card-stat')].map(stat => stat.title);
+        const source = this.report.cardScope === 'reference' ? '参考养成' : '当前养成';
+        const peek = skillPeek(this, card, {
+          growth, leader: index === 2, mode: 'gekisou', growthNote: [source, ...stats].join(' · ')
+        });
+        peek.textContent = '';
+        peek.setAttribute('aria-label', `查看 ${card.displayName} 的养成与技能原文`);
+        view.removeAttribute('title');
+        view.querySelector('.tw-card-art').append(peek);
         root.append(view);
         if (kind==='member') root.append(el('small',memberName,'tc-member-name'));
         const rows = skills.byCard.get(id);
@@ -680,24 +693,76 @@ class ArenaTeamWorkbench extends HTMLElement {
     return lineup;
   }
   teamSkills(skills) {
-    const root = el('section', '', 'arena-team-skills');
-    root.setAttribute('aria-label', '全队激奏汇总');
+    const root = el('details', '', 'tc-stage-skills');
+    root.open = true;
     const inactive = [...skills.byCard.values()].flat().filter(s => !s.active);
-    const header = el('header');
-    header.append(el('h3', '激奏汇总'), el('small', `按当前配对${inactive.length ? ` · ${inactive.length} 项本局不触发` : ''}`)); root.append(header);
+    const summary = el('summary', '技能与触发条件');
+    summary.append(el('span', inactive.length ? `${inactive.length} 项本局不触发` : '按当前配对'));
+    root.append(summary);
     const groups = el('div', '', 'arena-skill-groups');
     for (const group of skills.groups) {
       const section = el('section', '', 'arena-skill-group'); section.dataset.effect = group.role;
       const heading = el('h4'); heading.append(el('span', `${arenaMissionNames[group.mission]} · ${group.role}`), el('small', `${group.sources.length} 张`)); section.append(heading);
       const list = el('ul');
       for (const entry of group.entries) {
-        const item = el('li', entry.text); item.title = entry.sources.map(id => this.cards.get(id).displayName).join('、'); list.append(item);
+        const item = el('li'), sources = el('span', '', 'arena-skill-sources');
+        for (const id of entry.sources) {
+          const card = this.cards.get(id), thumb = el('img');
+          thumb.src = card.imageUrl;
+          thumb.alt = thumb.title = card.displayName;
+          sources.append(thumb);
+        }
+        item.append(sources, el('span', entry.text));
+        list.append(item);
       }
       section.append(list); groups.append(section);
     }
     root.append(groups);
     if (!skills.groups.length) root.append(el('p', '当前配对无可触发的激奏技能', 'arena-hint'));
     return root;
+  }
+  songResults(candidate) {
+    const detail = el('section', '', 'arena-song-results');
+    const mission = arenaMissionNames[this.missionType], key = arenaMissionFields[this.missionType];
+    const combo = this.report.comboReference;
+    const counts = candidate.songs.map(song => [0, 1, 2].map(j =>
+      song.contest ? song.contest.sections[j].peak : mean(song.samples, sample => sample.sections[j][key])));
+    const scale = Math.max(1, ...counts.flat());
+    const heading = el('header');
+    heading.append(el('h3', mission + (combo ? ' · 各段峰值' : ' · 各段均值')), el('span', `${counts.length} 首`));
+    detail.append(heading);
+    candidate.songs.forEach((song, i) => {
+      const info = this.report.songs[i], track = this.data.tracks.find(item => item.id === info.trackId);
+      const row = el('article'), identity = el('header'), title = el('div');
+      if (track?.jacketUrl) {
+        const jacket = el('img'); jacket.src = track.jacketUrl; jacket.alt = ''; jacket.loading = 'lazy';
+        identity.append(jacket);
+      }
+      const difficulty = el('small', info.difficulty.toUpperCase());
+      difficulty.dataset.difficulty = info.difficulty;
+      title.append(el('strong', info.title), difficulty);
+      identity.append(title);
+      const power = el('div', '', 'arena-song-power');
+      power.append(el('span', '综合力 ' + number(song.power)));
+      if (combo) power.append(el('strong', '参考均分 ' + number(song.contest.score)));
+      row.append(identity, power);
+      counts[i].forEach((value, j) => {
+        const segment = el('div', '', 'arena-song-segment');
+        const bar = el('span', '', 'arena-song-bar');
+        bar.style.setProperty('--fill', value / scale * 100 + '%');
+        segment.append(el('span', `第 ${j + 1} 段`), el('strong', number(value)), bar);
+        if (combo) {
+          const gap = this.report.fixedTeam ? '' : ` · 差 ${number(info.comboPeaks[j] - value)}`;
+          segment.append(el('small', `对手 ${number(info.opponentPeaks[j])}${gap}`));
+        }
+        row.append(segment);
+      });
+      detail.append(row);
+    });
+    detail.append(el('p', combo
+      ? `各段显示本队和参考对手的最高 COMBO。${this.report.fixedTeam ? '' : '差值为本次完整候选最高值减去本队峰值。'}参考均分按每次实际名次结算。`
+      : '歌曲按设定的重要程度汇总，计数显示各次操作均值。', 'arena-hint'));
+    return detail;
   }
   resultCard(candidate, title, primary = false) {
     const root = el('section', '', 'arena-result'), header = el('header', '', 'arena-result-header'); root.toggleAttribute('data-primary', primary);
@@ -736,31 +801,7 @@ class ArenaTeamWorkbench extends HTMLElement {
       preview.detail.append(this.distribution.element);
     }
     const skills = buildArenaTeamSkills(this.rules, candidate.draft, this.cards, candidate.songs[0].samples[0].sections.map(s => s.missionType));
-    const detail = el('section', '', 'arena-song-results'), table = el('table'), head = el('tr');
-    const mission = arenaMissionNames[this.missionType], key = arenaMissionFields[this.missionType];
-    const combo = this.report.comboReference;
-    ['歌曲 / 难度', '综合力', ...(combo ? ['参考均分'] : []), ...[1, 2, 3].map(n => `第 ${n} 段 ${mission}`)]
-      .forEach(text => head.append(el('th', text)));
-    table.append(head);
-    candidate.songs.forEach((song, i) => {
-      const row = el('tr'), info = this.report.songs[i];
-      const values = [info.title + ' / ' + info.difficulty.toUpperCase(), number(song.power)];
-      if (combo) values.push(number(song.contest.score));
-      for (const j of [0, 1, 2]) {
-        const section = song.contest?.sections[j];
-        if (!section) values.push(number(mean(song.samples, sample => sample.sections[j][key])));
-        else {
-          const gap = this.report.fixedTeam ? '' : ` · 差 ${number(info.comboPeaks[j] - section.peak)}`;
-          values.push(`${number(section.peak)}${gap} · 对手 ${number(info.opponentPeaks[j])}`);
-        }
-      }
-      values.forEach(text => row.append(el('td', text)));
-      table.append(row);
-    });
-    const wrap = el('div', '', 'arena-table-wrap'); wrap.append(table);
-    detail.append(wrap, el('p', combo
-      ? `各段显示本队和参考对手的最高 COMBO。${this.report.fixedTeam ? '' : '差值为本次完整候选最高值减去本队峰值。'}参考均分按每次实际名次结算。`
-      : '歌曲按设定的重要程度汇总，计数显示各次操作均值。', 'arena-hint'));
+    const detail = this.songResults(candidate);
     const insights = el('section', '', 'arena-insights'), tabs = el('div', '', 'arena-insight-tabs');
     tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '队伍详情');
     this.replayView = createArenaTeamReplay({
@@ -775,7 +816,7 @@ class ArenaTeamWorkbench extends HTMLElement {
       available: !this.worker,
     });
     const analysis=el('section','','arena-analysis');
-    analysis.append(preview.detail,this.replayView.element);
+    analysis.append(preview.detail, el('h3', '单曲回放与技能贡献'), this.replayView.element);
     const lineup=this.lineup(candidate,skills);
     const expand=el('button','展开养成与配对','ui-btn-ghost tc-expand');
     expand.type='button';expand.setAttribute('aria-expanded','false');
@@ -783,14 +824,16 @@ class ArenaTeamWorkbench extends HTMLElement {
       const open=lineup.toggleAttribute('data-expanded');
       expand.setAttribute('aria-expanded',String(open));
       expand.textContent=open?'收起详情':'展开养成与配对';
+      if (!open) lineup.scrollIntoView({ block: 'nearest' });
     });
     lineup.append(expand);
-    const skillFold=el('details','','tc-stage-skills');
-    skillFold.append(el('summary','技能与触发条件'),this.teamSkills(skills));
+    const skillFold = this.teamSkills(skills);
     if(this.report.songs.length===1)analysis.prepend(detail);
     const panels = this.report.songs.length===1?[lineup,analysis]:[lineup,detail,analysis], buttons = [];
     const select = index => {
+      closeSkillPopover(this);
       this.resultTab = index;
+      skillFold.hidden = index !== 0;
       root.toggleAttribute('data-overview',index===0);
       panels.forEach((panel, i) => { panel.hidden = i !== index; buttons[i].setAttribute('aria-selected', String(i === index)); buttons[i].tabIndex = i === index ? 0 : -1; });
       if (panels[index]===analysis) this.replayView?.activate();
@@ -857,13 +900,19 @@ class ArenaTeamWorkbench extends HTMLElement {
         select.add(new Option(`#${i+1} · ${percent(row.ratio)} · ${detail}`,String(i)));
       }
       const list=el('div','','tc-stage-target-rows');
+      const rate=el('strong','','arena-target-rate');
       const paint=row=>{
+        rate.textContent='达标样本 '+percent(row.ratio);
         list.replaceChildren();
         for(const song of row.rows){
           const entry=el('p');
           entry.append(el('strong',song.title+' · '+song.difficulty.toUpperCase()),
             el('span',`${song.met} / ${song.count} 次达标${target?" · 最佳段均值 "+number(song.bestMean):""}`));
           if(score)entry.append(el('span','个人均分 '+number(song.scoreMean)));
+          const meter = el('progress');
+          meter.value = song.ratio;
+          meter.setAttribute('aria-label', song.title+' 达标样本占比');
+          entry.append(meter, el('b', percent(song.ratio)));
           list.append(entry);
         }
       };
@@ -874,7 +923,7 @@ class ArenaTeamWorkbench extends HTMLElement {
       const goals=[];
       if(score)goals.push('个人激奏分 ≥ '+number(score.target)+'（各段第 '+score.rank+' 名估算）');
       if(target)goals.push('任一段 '+arenaMissionNames[this.missionType]+' ≥ '+target);
-      box.append(el('h2',goals.join(' ＋ ')),select,
+      box.append(el('h2',goals.join(' ＋ ')),rate,select,
         el('p',`${score&&target?"同局达标 · ":""}按曲目权重汇总 · ${ranked.length} 支队伍${this.worker||report.search?.stopped?' · 比较未完成':''}`,'arena-hint'),list);
       if (report.songs.length>1) {
         const breakdown=el('details'); breakdown.append(el('summary','各曲达标样本 · '+report.songs.length+' 首'),list);box.append(breakdown);
@@ -969,7 +1018,6 @@ class ArenaTeamWorkbench extends HTMLElement {
       summaryBanner.append(metaRow);
     }
     if (!report.fixedTeam) root.append(summaryBanner);
-    layout.toggleAttribute('data-preference', Boolean(report.skillPreferences && report.skillPreferences.preference !== 'none'));
     root.append(layout); render(selected);
     if (report.fixedTeam) content.querySelector('.arena-analysis').append(summaryBanner);
   }
@@ -987,11 +1035,9 @@ class ArenaTeamWorkbench extends HTMLElement {
     lossInline.title = this.report.comboReference ? '与参考对局最高均分的差距。' : candidate.referenceScenarios ? '三档参考对局中，我方均分加上领先对手少拿的奖励，与各档最佳方案相比最多落后多少。' : '对手未知时，本次候选之间的最大得分损失估计。';
     metrics.append(scoreRow);
     if(!this.report.fixedTeam)metrics.append(lossInline);
-    const loss = lossInline.cloneNode(true);
     const ranks = el('div', '', 'arena-ranks'), delta = el('p', '', 'arena-score-difference');
-    const detail = el('section', '', 'arena-score-details'), comparisonMetrics = el('dl', '', 'arena-metrics');
-    if(!this.report.fixedTeam)comparisonMetrics.append(loss);
-    detail.append(comparisonMetrics, delta);
+    const detail = el('section', '', 'arena-score-details');
+    detail.append(delta);
     const editor = el('details', '', 'arena-opponent-editor'), inputs = el('div', '', 'arena-opponents');
     editor.append(el('summary', '调整对手计数'), el('p', '初始计数取两队之间；同计数按我方胜出。', 'arena-hint'), inputs);
     const update = () => {

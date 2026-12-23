@@ -23,16 +23,12 @@ export function createEventTeamView(tool,draft,options={}) {
  return section;
 }
 
-export function createEventTeamRoster(tool,draft,summary,{actions,cardDetails}={}) {
+export function createEventTeamRoster(tool,draft,summary,actions) {
  const section=eventElement('section',null,'task-event-result-team event-full-team');
  const stats=eventTeamStats(summary);
  const headerBar=eventElement('div',null,'event-team-header');
  if(stats)headerBar.append(stats);
- const roster=createWorkbenchTeamView(tool,draft,{cardDetails});
- if(cardDetails){
-  const [source]=roster.querySelectorAll('.task-team-source');
-  if(source)headerBar.append(source);
- }
+ const roster=createWorkbenchTeamView(tool,draft,{cardDetails:true,growthNoteTarget:headerBar});
  if(actions)headerBar.append(actions);
  const toggle=eventElement('button',null,'event-team-layout-toggle');
  toggle.type='button';toggle.setAttribute('aria-pressed','false');

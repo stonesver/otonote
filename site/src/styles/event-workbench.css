@@ -1085,7 +1085,7 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
       min-height:26px; height:26px; padding:0 8px; font-size:12px; white-space:nowrap;
     }
     & .event-condition-summary > button svg { width:13px; height:13px; flex:none; }
-    & .event-alternatives {
+    & [data-yield-results][data-page=songs] .event-alternatives {
       position:sticky; top:calc(var(--header-height, 56px) + env(safe-area-inset-top, 0px)); z-index:30;
       padding:3px 10px;
       background:color-mix(in srgb,var(--theme-surface) 95%,transparent);
@@ -1126,22 +1126,6 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
     }
     & .task-event-plan-result { scroll-margin-top:96px; padding:10px 10px; }
     & .task-challenge-result { padding:10px 10px; }
-    & .event-full-team skill-activation.activation-with-order { margin-block:4px 0; }
-    & .event-full-team .activation-order {
-      display:flex; align-items:center; justify-content:space-between; flex-wrap:nowrap; gap:6px;
-      padding:4px 0; margin:0;
-    }
-    & .event-full-team .activation-order-title { font-size:12px; white-space:nowrap; flex:none; }
-    & .event-full-team .activation-order .activation-order-chain {
-      flex:1 1 0; min-width:0; justify-content:center; gap:6px; max-width:none;
-    }
-    & .event-full-team .activation-order-chain > li { flex:0 0 26px; width:26px; }
-    & .event-full-team .activation-order-art { width:26px; height:26px; border-width:1.5px; }
-    & .event-full-team .activation-order-chain > li + li:before { right:calc(100% + 1px); top:13px; width:4px; }
-    & .event-full-team .activation-order-chain > li > b { display:none; }
-    & .event-full-team .activation-order .activation-order-open {
-      flex:none; min-height:26px; height:26px; padding:0 8px; gap:4px; font-size:12px;
-    }
     & .task-event-total-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 10px; }
     & .task-event-total-grid .event-plan-facts-bar { grid-column:1/-1; justify-content:space-between; }
     & .task-event-total-grid .event-plan-facts { text-align:left; }

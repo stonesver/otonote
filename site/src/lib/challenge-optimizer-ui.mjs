@@ -99,7 +99,7 @@ export function setupChallengeOptimizer(tool){
         });
         const actions=el('div',null,'event-result-actions');
         actions.append(apply,eventTeamSaveButton(row.draft,'挑战出分队伍'));
-        card.append(createEventTeamRoster(tool,row.draft,row,{actions,cardDetails:true}),
+        card.append(createEventTeamRoster(tool,row.draft,row,actions),
           skillActivation(tool,row.draft,{mode:'challenge',eventId:Number(tool.q('event').value),summary:row}));
       }
       nextArticles.set(id,{signature,card,heading,title});view.push(card);

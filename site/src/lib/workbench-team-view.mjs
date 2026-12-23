@@ -33,7 +33,7 @@ function attachCardDetails(tool,card,view,options){
   art.append(peek);
 }
 
-export function createWorkbenchTeamView(tool,draft,{showGrowthNote=true,cardDetails=false}={}) {
+export function createWorkbenchTeamView(tool,draft,{showGrowthNote=true,cardDetails=false,growthNoteTarget}={}) {
   const data=tool.data??tool,rules=data.formalRules??data.rules,root=el('div',null,'score-lineup task-pairing');root.setAttribute('aria-label','五组成员与留影');
   const cards=(kind,id)=>data[`${kind}Cards`]?.find(c=>c.id===id);
   const music=rules?.tables.LiveMusic.find(m=>`music-${m._id}`===draft.selectedSongId),missions=[music?._gekisouMission1,music?._gekisouMission2,music?._gekisouMission3];
@@ -68,7 +68,7 @@ export function createWorkbenchTeamView(tool,draft,{showGrowthNote=true,cardDeta
   if(uniform)root.dataset.uniformSource=sources[0];
   if(showGrowthNote&&(uniform||sources.includes('reference'))){
     const en=data.locale==='en',labels=en?{actual:'Current growth',selected:'Entered growth',reference:'Reference growth',training:'Training targets',unknown:'Growth not recorded'}:{actual:'当前养成',selected:'手选养成',reference:'参考养成',training:'培养目标',unknown:'养成未记录'};
-    root.append(el('small',uniform?labels[sources[0]]:en?'Includes reference growth':'含参考养成','task-team-source'));
+    (growthNoteTarget??root).append(el('small',uniform?labels[sources[0]]:en?'Includes reference growth':'含参考养成','task-team-source'));
   }
   const leader=cards('member',draft.slots[2]?.memberCardId);
   if(leader&&rules){const state=resolveTeamCardGrowth({card:leader,draft,rules,inventory:tool.inventory??tool.teamWorkspaceContext?.inventory});const row=cardSkillRows(leader,rules,state.growth).find(r=>r.kind==='leader');if(row)root.append(el('p',`队长 · ${row.summary}`,'task-leader-skill'));}

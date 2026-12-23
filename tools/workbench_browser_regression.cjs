@@ -204,6 +204,15 @@ async function checkDesktopEventResults(browser,base){
   await page.locator('.event-action-dock.tc-finished').waitFor({timeout:90000});
   const results=page.locator('[data-yield-results]');
   const team=results.locator('.task-event-result-team:visible');
+  const skills=page.getByRole('dialog',{name:'卡片技能详情'});
+  const checkCards=async roster=>{
+    assert.equal(await roster.locator('.score-pair:visible').count(),5);
+    for(const field of ['.tw-card-attribute','.tw-card-rarity','.tw-card-stat[data-field=level]','.tw-card-stat[data-field=rank]','.card-skill-trigger']){
+      assert.equal(await roster.locator(`.score-pair ${field}:visible`).count(),10,field);
+    }
+    assert.equal(await roster.locator('.score-face--member .tw-card-stat[data-field=awake]:visible').count(),5);
+  };
+  await checkCards(team);
   const pick=results.locator('.task-event-plan-choice').nth(12);
   const heading=results.locator('.event-result-song:visible h4');
   const breakdown=results.locator('.event-plan-details summary');
@@ -215,14 +224,29 @@ async function checkDesktopEventResults(browser,base){
   assert.ok(await pick.evaluate(n=>n.parentElement.scrollTop>0));
   assert.ok((await team.boundingBox()).x>(await pick.boundingBox()).x);
   await breakdown.click();
+  await checkCards(team);
+  await team.locator('.score-face--member .card-skill-trigger').first().hover();
+  assert.match(await skills.locator('.card-growth-note').innerText(),/等级 .*觉醒 .*突破/);
+  await page.keyboard.press('Escape');
   await results.getByRole('tab',{name:'后续挑战'}).click();
   assert.ok(await team.isVisible()&&await pick.isVisible());
+  await checkCards(team);
   const options=await results.locator('.event-challenge-song-name:visible').allTextContents();
   assert.deepEqual(options.slice(1).sort(),chosen.sort());
   await page.setViewportSize({width:390,height:860});
   await page.locator('[data-yield-results][data-page=overview]').waitFor();
   assert.ok(await team.isVisible()&&await pick.isHidden());
   assert.equal(await pick.getAttribute('aria-pressed'),'true');
+  await checkCards(team);
+  assert.ok(await team.locator('.event-team-stats').evaluate(n=>n.scrollWidth<=n.clientWidth));
+  await team.locator('.score-face--support .card-skill-trigger').first().click();
+  assert.match(await skills.locator('.card-growth-note').innerText(),/等级 .* · 突破/);
+  await skills.getByRole('button',{name:'关闭技能详情'}).click();
+  await team.getByRole('button',{name:'查看技能发动'}).click();
+  const yieldReplay=page.getByRole('dialog',{name:'查看技能发动'});
+  await yieldReplay.locator('.activation-console').waitFor();
+  await page.keyboard.press('Escape');
+  await yieldReplay.waitFor({state:'hidden'});
   await page.setViewportSize({width:1101,height:860});
   await pick.waitFor();
   assert.ok(await team.isVisible());
@@ -232,6 +256,7 @@ async function checkDesktopEventResults(browser,base){
   await page.locator('[data-challenge-opt-scope]').selectOption('selected',{force:true});
   await page.locator('[data-challenge-opt-objective]').selectOption('maximum_song_score',{force:true});
   await page.locator('[data-challenge-opt-run]').click();
+  await page.locator('.event-action-dock.tc-finished').waitFor({timeout:90000});
   const choice=page.locator('.challenge-opt-tabs button').last();
   await choice.click();
   const rush=page.locator('.task-challenge-result');
@@ -242,18 +267,13 @@ async function checkDesktopEventResults(browser,base){
   const replay=selected.getByRole('button',{name:'查看技能发动'});
   const checkCombined=async()=>{
     await order.waitFor();
-    assert.equal(await selected.locator('.score-pair:visible').count(),5);
-    for(const field of ['.tw-card-attribute','.tw-card-rarity','.tw-card-stat[data-field=level]','.tw-card-stat[data-field=rank]']){
-      assert.equal(await selected.locator(`.score-pair ${field}:visible`).count(),10,field);
-    }
-    assert.equal(await selected.locator('.score-face--member .tw-card-stat[data-field=awake]:visible').count(),5);
+    await checkCards(selected);
     assert.equal(await order.locator('li:visible').count(),5);
     assert.ok(await replay.isVisible());
     assert.ok(await selected.getByRole('button',{name:'应用队伍'}).isVisible());
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   };
   await checkCombined();
-  const skills=page.getByRole('dialog',{name:'卡片技能详情'});
   await selected.locator('.score-face--member .card-skill-trigger').first().hover();
   assert.match(await skills.locator('.card-growth-note').innerText(),/养成未记录.*\n等级 —/);
   await page.keyboard.press('Escape');
@@ -281,7 +301,7 @@ async function checkDesktopEventResults(browser,base){
   await skills.getByRole('button',{name:'关闭技能详情'}).click();
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log('PASS event results: chart selection, breakdown, phase, combined rush teams and replay');
+  console.log('PASS event results: chart selection, breakdown, yield phases, card details and replay for yield and rush');
 }
 
 async function checkTeamCenter(browser,base) {

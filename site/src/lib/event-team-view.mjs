@@ -18,10 +18,17 @@ export function eventTeamDetails(tool,row){
 
 /** One complete roster at every width; no second roster inside replay details. */
 export function createEventTeamView(tool,draft,options={}) {
+ const section=createEventTeamRoster(tool,draft,options.summary);
+ section.append(skillActivation(tool,draft,options));
+ return section;
+}
+
+export function createEventTeamRoster(tool,draft,summary,actions) {
  const section=eventElement('section',null,'task-event-result-team event-full-team');
- const stats=eventTeamStats(options.summary);
+ const stats=eventTeamStats(summary);
  const headerBar=eventElement('div',null,'event-team-header');
  if(stats)headerBar.append(stats);
+ if(actions)headerBar.append(actions);
  const toggle=eventElement('button',null,'event-team-layout-toggle');
  toggle.type='button';toggle.setAttribute('aria-pressed','false');
  toggle.setAttribute('aria-label','切换列表详情');toggle.title='切换列表详情';
@@ -52,7 +59,6 @@ export function createEventTeamView(tool,draft,options={}) {
  const roster=createWorkbenchTeamView(tool,draft);
  for(const relation of roster.querySelectorAll('.tw-card-relation'))relation.title=relation.textContent;
  section.append(roster);
- section.append(skillActivation(tool,draft,options));
  return section;
 }
 

@@ -95,10 +95,6 @@ html[data-shell] .tool-studio[data-tool-kind] .task-workbench:is(.team-builder-v
   & .task-workbench-main[data-scored]:not([data-analysis]) .task-score-detail-actions,
   & .task-workbench-main[data-scored][data-analysis] > .task-current-team { display:none; }
 
-  & [data-challenge-opt-results][data-analysis] .event-result-actions { display:none; }
-  & [data-challenge-opt-results][data-analysis] .task-pairing:not([data-expanded]) .score-pair { display:none; }
-  & [data-challenge-opt-results][data-analysis] .event-team-layout-toggle { display:none; }
-  & [data-challenge-opt-results]:not([data-analysis]) .activation-with-order { display:none; }
   & .task-quick-result { min-width:0; }
   @media(min-width:980px) {
     & .tc-result-nav, & .tc-results .tc-modes { gap:22px; justify-content:flex-start; }
@@ -112,7 +108,7 @@ html[data-shell] .tool-studio[data-tool-kind] .task-workbench:is(.team-builder-v
     & .recommendation:not([hidden],[data-analysis]):has(.tc-result-nav),
     & [data-tc-detail][data-overview]:not([hidden]),
     & .task-workbench-main[data-scored]:not([data-analysis],[hidden]),
-    & [data-challenge-opt-results]:not([data-analysis]) .challenge-opt-result:not([hidden]) {
+    & [data-challenge-opt-results] .challenge-opt-result:not([hidden]) {
       display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 32px; align-items:center;
       & > * { min-width:0; }
       & > .tc-result-nav { grid-column:1/-1; margin-bottom:4px; }
@@ -126,7 +122,6 @@ html[data-shell] .tool-studio[data-tool-kind] .task-workbench:is(.team-builder-v
       & > .task-pairing, & > .task-event-result-team { grid-row:1 / span 4; }
       & > .task-event-result-team { grid-row-end:span 3; }
       & > .task-score-actions, & > .recommendation-actions { grid-column:2; }
-      & > .event-result-actions { grid-column:2; grid-row:4; justify-content:flex-start; }
       & > .tc-actions { grid-column:1; display:flex; flex-wrap:wrap; gap:6px; margin:0; }
       & > .tc-actions > * { padding:6px 10px; }
       & > .tool-help { grid-column:1/-1; }
@@ -160,6 +155,29 @@ html[data-shell] .task-studio.tool-design-system[data-tool-kind=event-efficiency
   & .event-setup-columns .task-event-rush-song .task-event-rush-levels { margin-top:4px; }
   & .event-list-title { display:none; }
   & .event-team-column { display:contents; }
+  & .challenge-opt-result .event-team-header .event-result-actions { margin:0 0 0 auto; }
+  & .challenge-opt-result > skill-activation {
+    margin:8px 0 0; border-top:1px solid var(--theme-border-soft);
+    @media(max-width:979px) { padding-inline-end:28px; }
+    & .activation-order { padding:10px 0 2px; }
+    & .activation-order-chain { max-width:none; }
+    & :is(.activation-order-title,.activation-order-open,.activation-order-art,.activation-order-chain > li > b) {
+      font:600 12px/1.4 var(--font-body); font-variant-numeric:tabular-nums;
+    }
+    @container (min-width:390px) {
+      & .activation-order { display:flex; justify-content:space-between; gap:8px; }
+      & .activation-order-chain { gap:clamp(8px,3cqi,16px); }
+      & .activation-order-chain > li { flex-basis:clamp(32px,8cqi,42px); }
+      & .activation-order-art { width:100%; height:auto; aspect-ratio:1; }
+      & .activation-order-chain > li + li::before { right:calc(100% + 2px); width:clamp(4px,3cqi - 4px,12px); top:clamp(16px,4cqi,21px); }
+    }
+    @container (max-width:389px) {
+      & .activation-order { grid-template-columns:auto 1fr; }
+      & .activation-order-chain { margin-inline-start:min(28px,8cqi); }
+      & .activation-order-chain > li + li::before { right:calc(100% + 3px); width:6px; }
+      & .activation-order-open { justify-self:start; }
+    }
+  }
   @media(min-width:980px) {
     & .team-search-placeholder:not([hidden]) {
       display:grid; grid-template-columns:1fr 1fr; align-items:center; align-content:center;
@@ -171,17 +189,17 @@ html[data-shell] .task-studio.tool-design-system[data-tool-kind=event-efficiency
       & .team-search-support { height:28px; }
       & .team-search-line { margin-top:6px; }
     }
-    & [data-challenge-opt-results]:not([data-analysis]) {
+    & .task-challenge-result [data-challenge-opt-results] {
       display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
-      grid-template-rows:repeat(3,max-content) 1fr auto; align-items:start; gap:8px 20px;
+      grid-template-rows:repeat(4,max-content) 1fr; align-items:start; gap:8px 20px;
       & .challenge-opt-result:not([hidden]) { display:contents; }
       & .challenge-opt-metrics { margin:0; }
-      & .event-result-actions { grid-area:5/2; margin:0; }
-      & .challenge-opt-result:not([hidden]) > .task-event-result-team { grid-column:2; grid-row:1/5; }
+      & .challenge-opt-result:not([hidden]) > .task-event-result-team { grid-column:2; grid-row:1/6; }
+      & .challenge-opt-result > skill-activation { grid-area:5/1; }
       & .challenge-opt-tabs {
         grid-area:4/1; display:grid; grid-template-columns:repeat(auto-fit,minmax(108px,1fr)); gap:6px; margin:0;
         & > button {
-          display:grid; justify-items:start; gap:3px; padding:7px 10px; border-radius:var(--ds-radius-sm);
+          display:grid; justify-items:center; gap:3px; padding:6px 8px; border-radius:var(--ds-radius-sm);
           &::after { content:attr(data-score); font-variant-numeric:tabular-nums; font-size:14px; font-weight:600; }
         }
       }
@@ -290,15 +308,12 @@ html[data-shell] .task-studio.tool-design-system[data-tool-kind=event-efficiency
 }
 
 html[data-shell] .task-studio.tool-design-system[data-tool-kind=event-efficiency][data-tool-kind] .task-workbench.event-simple-view[data-task] {
-  & [data-challenge-opt-results][data-analysis] .event-full-team .score-pair { display:none; }
-  & .task-challenge-result > .tc-result-nav:not([hidden]) { display:flex; margin-bottom:10px; }
   & .task-challenge-result [data-challenge-opt-results] .challenge-opt-result .challenge-opt-heading { display:block; font-size:26px; line-height:1.4; margin:0; color:var(--theme-accent); white-space:pre-line; font-variant-numeric:tabular-nums; }
   & .task-challenge-result [data-challenge-opt-results] .challenge-opt-result .challenge-opt-heading::first-line { font-size:15px; color:var(--theme-text); }
   & .event-team-header .event-team-layout-toggle {
     display:inline-flex; align-items:center; justify-content:center; width:30px; min-height:30px;
     color:var(--theme-accent); background:var(--theme-surface); border-radius:var(--ds-radius-sm); padding:4px;
   }
-  & [data-challenge-opt-results][data-analysis] .event-team-header .event-team-layout-toggle { display:none; }
   & .task-event-plan-result .event-result-actions { flex-wrap:wrap; }
   @media(min-width:980px) {
     & .tc-result-nav:not([hidden]) > button { flex:0 0 auto; padding-inline:10px; }

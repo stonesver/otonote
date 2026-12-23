@@ -234,10 +234,33 @@ async function checkDesktopEventResults(browser,base){
   await page.locator('[data-challenge-opt-run]').click();
   const choice=page.locator('.challenge-opt-tabs button').last();
   await choice.click();
-  assert.ok((await page.locator('.challenge-opt-heading:visible').innerText()).includes(await choice.getAttribute('data-score')));
+  const rush=page.locator('.task-challenge-result');
+  const selected=rush.locator('.challenge-opt-result:not([hidden])');
+  assert.ok((await selected.locator('.challenge-opt-heading').innerText()).includes(await choice.getAttribute('data-score')));
+  assert.equal(await rush.getByRole('button',{name:'详细分析'}).count(),0);
+  const order=selected.locator('.activation-order');
+  const replay=selected.getByRole('button',{name:'查看技能发动'});
+  const checkCombined=async()=>{
+    await order.waitFor();
+    assert.equal(await selected.locator('.score-pair:visible').count(),5);
+    assert.equal(await order.locator('li:visible').count(),5);
+    assert.ok(await replay.isVisible());
+    assert.ok(await selected.getByRole('button',{name:'应用队伍'}).isVisible());
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  };
+  await checkCombined();
+  await replay.click();
+  const dialog=page.getByRole('dialog',{name:'查看技能发动'});
+  await dialog.locator('.activation-console').waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(await choice.getAttribute('aria-pressed'),'true');
+  await page.setViewportSize({width:390,height:844});
+  await rush.locator('.challenge-opt-tabs button').first().click();
+  await checkCombined();
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log('PASS desktop event results: chart selection, breakdown, phase, responsive layout and rush scores');
+  console.log('PASS event results: chart selection, breakdown, phase, combined rush teams and replay');
 }
 
 async function checkTeamCenter(browser,base) {
@@ -965,6 +988,7 @@ async function main() {
       return;
     }
     if(process.argv.includes('--trial'))return await checkTrial(browser,base);
+    if(process.argv.includes('--event'))return await checkDesktopEventResults(browser,base);
     await checkTeamCenter(browser,base);
     await checkDesktopEventResults(browser,base);
     for (const width of [1512,820,390,320]) {

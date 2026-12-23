@@ -28,12 +28,12 @@ function attachCardDetails(tool,card,view,options){
   const growth=titles('.tw-card-stat:is([data-field=level],[data-field=rank],[data-field=awake])').join(' · ');
   const peek=skillPeek(tool,card,{...options,growthNote:`${facts}\n${growth}`});
   peek.textContent='';
-  peek.setAttribute('aria-label',`查看 ${card.displayName} 的养成与技能`);
+  peek.setAttribute('aria-label',tool.data.locale==='en'?`View growth and skills for ${card.displayName}`:`查看 ${card.displayName} 的养成与技能`);
   view.removeAttribute('title');
   art.append(peek);
 }
 
-export function createWorkbenchTeamView(tool,draft,{showGrowthNote=true,cardDetails=false,growthNoteTarget}={}) {
+export function createWorkbenchTeamView(tool,draft,{cardDetails=false,growthNoteTarget}={}) {
   const data=tool.data??tool,rules=data.formalRules??data.rules,root=el('div',null,'score-lineup task-pairing');root.setAttribute('aria-label','五组成员与留影');
   const cards=(kind,id)=>data[`${kind}Cards`]?.find(c=>c.id===id);
   const music=rules?.tables.LiveMusic.find(m=>`music-${m._id}`===draft.selectedSongId),missions=[music?._gekisouMission1,music?._gekisouMission2,music?._gekisouMission3];
@@ -66,13 +66,13 @@ export function createWorkbenchTeamView(tool,draft,{showGrowthNote=true,cardDeta
   }
   const views=[...root.querySelectorAll('.tw-card-view')],sources=views.map(card=>card.dataset.source),uniform=sources.length&&sources.every(source=>source===sources[0]);
   if(uniform)root.dataset.uniformSource=sources[0];
-  if(showGrowthNote&&(uniform||sources.includes('reference'))){
+  if(uniform||sources.includes('reference')){
     const en=data.locale==='en',labels=en?{actual:'Current growth',selected:'Entered growth',reference:'Reference growth',training:'Training targets',unknown:'Growth not recorded'}:{actual:'当前养成',selected:'手选养成',reference:'参考养成',training:'培养目标',unknown:'养成未记录'};
     (growthNoteTarget??root).append(el('small',uniform?labels[sources[0]]:en?'Includes reference growth':'含参考养成','task-team-source'));
   }
   const leader=cards('member',draft.slots[2]?.memberCardId);
   if(leader&&rules){const state=resolveTeamCardGrowth({card:leader,draft,rules,inventory:tool.inventory??tool.teamWorkspaceContext?.inventory});const row=cardSkillRows(leader,rules,state.growth).find(r=>r.kind==='leader');if(row)root.append(el('p',`队长 · ${row.summary}`,'task-leader-skill'));}
-  if((tool.closest?.('.tool-design-system') || tool.localName==='team-center') && tool.localName!=='event-efficiency-tool' && document.querySelector('team-center-nav')){
+  if(!cardDetails && (tool.closest?.('.tool-design-system') || tool.localName==='team-center') && tool.localName!=='event-efficiency-tool' && document.querySelector('team-center-nav')){
     root.dataset.compact='';
     if(views.length){
       const en=data.locale==='en';

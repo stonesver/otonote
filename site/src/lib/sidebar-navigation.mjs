@@ -2,7 +2,7 @@ import { NAVIGATION_GROUPS, activeNavigationGroup, activeNavigationChild } from 
 import { navIcons } from './navigation-icons.mjs';
 
 const tools = NAVIGATION_GROUPS.find(group => group.id === 'tools');
-const primaryPaths = ['/tools/team/', '/tools/song-ranking/'];
+const primaryPaths = ['/tools/event-efficiency/', '/tools/song-ranking/'];
 const toolTitles = [['配队中心', 'Team Center'], ['歌曲排行榜', 'Song rankings']];
 export const SIDEBAR_TOOLS = primaryPaths.map((href, index) => ({...tools.children.find(item => item.href === href), title: toolTitles[index]}));
 const browseIds = ['catalog', 'music', 'immersive', 'comics', 'stamps', 'decorations', 'stories'];
@@ -28,7 +28,7 @@ export function sidebarSelection(pathname) {
 const escape = value => String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const icons = {
   ...navIcons,
-  '/tools/team/': 'M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v6H3z M14 15h7v6h-7z',
+  '/tools/event-efficiency/': 'M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v6H3z M14 15h7v6h-7z',
   '/tools/song-ranking/': 'M8 3h8v5a4 4 0 0 1-8 0V3 M8 5H4v2a4 4 0 0 0 4 4 M16 5h4v2a4 4 0 0 1-4 4 M12 12v6 M9 18h6v3H9z',
   library: navIcons.stories, 'more-tools': navIcons.tools,
   home: 'M3 10l9-7 9 7 M5 9v12h5v-7h4v7h5V9'

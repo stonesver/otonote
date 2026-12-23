@@ -346,16 +346,7 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
   }
   & :is([data-event-calculation-scope],.tc-follow-playlist) button:disabled { display:none; }
 
-  /* Rush Conditions in Right Column */
-  & .event-rush-options { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; margin:0; padding:0; border:0; background:transparent; }
-  & .event-rush-options > * { grid-column:auto; grid-row:auto; }
-  & .event-rush-options > h3 { display:none; }
-  & .event-rush-options .task-account-entry {
-    width:fit-content; min-height:30px; padding:3px 10px; margin:0;
-    border:1px solid var(--theme-border); border-radius:var(--ds-radius-sm,8px);
-    background:var(--theme-surface); color:var(--tool-ink); display:inline-flex; align-items:center; gap:6px;
-  }
-  & .event-rush-options .task-event-advanced { margin:0; padding:0; border:0; font-size:12px; }
+  /* Reward cards */
   & .task-event-reward-options { margin:0; padding:0; border:0; font-size:12px; display:grid; gap:4px; }
   & .task-event-reward-options > .task-reward-toggle { display:inline-flex; align-items:center; gap:7px; font-size:12px; font-weight:600; color:var(--tool-ink); margin:0; cursor:pointer; }
   & .task-event-reward-options .task-reward-count { font-size:12px; padding:0 6px; min-height:20px; }

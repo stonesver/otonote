@@ -103,7 +103,7 @@ test("home leads with visitor tasks instead of release-process labels", async ()
   const source = await readSource("../src/pages/index.astro");
 
   assert.doesNotMatch(source, /VISUAL EVIDENCE|STAGING|PACKAGE|CATALOG NOTE/);
-  for (const route of ["/catalog/", "/music/", "/tools/team/"]) {
+  for (const route of ["/catalog/", "/music/", "/tools/event-efficiency/"]) {
     assert.ok(source.includes(`href: "${route}"`));
   }
   assert.match(source, /资料|卡牌/);
@@ -242,7 +242,7 @@ test("database entrances describe visitor-visible content", async () => {
 test("tools directory exposes score estimates and pairing without an obsolete pending entry", async () => {
   const page = await readSource("../src/pages/tools/index.astro");
   const toolPaths = [...page.matchAll(/\{path:'([^/][^']*)',mark:/g)].map((match) => match[1]);
-  assert.deepEqual(toolPaths.toSorted(), ["gacha-history", "live2d", "song-ranking", "team"]);
+  assert.deepEqual(toolPaths.toSorted(), ["event-efficiency", "gacha-history", "live2d", "song-ranking"]);
   assert.match(page, /\{items\.map\(item=>/);
   assert.match(page, /href=\{href\(`\/tools\/\$\{item.path\}\/`\)\}/);
   assert.deepEqual([...page.matchAll(/\{path:'(\/[^']*)',kind:/g)].map((match) => match[1]), ["/music/", "/stories/"]);

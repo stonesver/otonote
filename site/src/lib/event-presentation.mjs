@@ -40,7 +40,7 @@ export function updateEventSummary(container,icon,labels) {
 }
 
 /** Unified collapsible two-column paper setup card + frosted floating dock; controllers own values. */
-export function setupEventPresentation(host,{main,aside,conditionBody,context,adjust,primary,manual,challengeConditions,rushSongs,reference,tags,empty,instant,continuation,updateRushSelection}) {
+export function setupEventPresentation(host,{main,aside,conditionBody,context,adjust,primary,manual,rushRewards,challengeNotes,rushSongs,reference,tags,empty,instant,continuation,updateRushSelection}) {
  const q=s=>host.querySelector(s), el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;};
  const svgIcon=(d,viewBox='0 0 16 16',circles=[])=>{const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox',viewBox);svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.6');svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');svg.setAttribute('aria-hidden','true');const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',d);svg.append(p);for(const [cx,cy,r] of circles){const c=document.createElementNS('http://www.w3.org/2000/svg','circle');c.setAttribute('cx',String(cx));c.setAttribute('cy',String(cy));c.setAttribute('r',String(r));svg.append(c);}return svg;};
  const button=(text,cls)=>{const n=el('button',text,cls);n.type='button';return n;};
@@ -136,11 +136,9 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  if(advHelp)yieldExtras.append(advHelp);
  teamExtra.append(cardBandFold,yieldExtras);
 
- const rushRewardsEl=challengeConditions.querySelector('.task-event-reward-options'),rushAdvHelp=challengeConditions.querySelector('.task-event-advanced');
  const rushExtras=el('div',null,'event-rush-extra'),rushExtrasRow=el('div',null,'event-extras-row');
- if(rushRewardsEl)rushExtrasRow.append(rushRewardsEl);
- if(rushAdvHelp)rushExtrasRow.append(rushAdvHelp);
- rushExtras.append(rushExtrasRow);
+ rushExtrasRow.append(rushRewards,challengeNotes);
+ rushExtras.append(rushExtrasRow,q('[data-challenge-opt-card-bands]'));
 
  const quickError=el('p',null,'event-input-error');quickError.setAttribute('role','status');
  const planHeader=el('header',null,'tc-plan-heading'),goalTitle=heading('goal','刷取计划');
@@ -160,7 +158,6 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  continuationSummary.append(el('span','判档与后续挑战'),el('small'),phaseAction);
  continuationFold.append(continuationSummary,phaseFields,continuation);
  colLeft.append(continuationFold);
- challengeConditions.classList.add('event-rush-options');
  context.querySelector('header h2').replaceWith(heading('song','歌曲'));
  rushSongs.querySelector('h2').replaceWith(heading('song','本期活动曲'));
  const challengeSongs=el('section',null,'tc-follow-songs');
@@ -237,7 +234,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  if(sharedScope)context.querySelector('header').after(sharedScope.parentElement);
  const lineup=el('section',null,'tc-event-team'),lineupHeader=el('header',null,'tc-plan-heading');
  const growth=el('details',null,'tc-event-growth'),growthLabel=el('summary','编成与培养'),growthNote=el('span');
- growthLabel.append(growthNote);growth.append(growthLabel,teamExtra,rushExtras,challengeConditions);
+ growthLabel.append(growthNote);growth.append(growthLabel,teamExtra,rushExtras);
  lineupHeader.append(heading('team','队伍'),poolRow);
  lineup.append(lineupHeader,poolField,rushPoolField,reference,growth);
  columns.append(colLeft,colRight,lineup);
@@ -529,7 +526,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   const rewards=q(isRush?'[data-challenge-opt-rewards]':'[data-yield-rewards]');
   set(growthNote,[bandCount?'已筛选 '+bandCount+' 项':'',rewards?.checked?'已纳入奖励卡':''].filter(Boolean).join(' · ')||'限制、账号与奖励卡');
 
-  if(isRush&&accountButton&&!rushExtrasRow.contains(accountButton))rushAdvHelp?rushAdvHelp.before(accountButton):rushExtrasRow.append(accountButton);
+  if(isRush&&accountButton&&!rushExtrasRow.contains(accountButton))challengeNotes.before(accountButton);
   else if(!isRush&&accountButton&&!yieldExtras.contains(accountButton))advHelp?advHelp.before(accountButton):yieldExtras.append(accountButton);
 
   // Move shared calculation scope note cleanly alongside song card or right column in team mode

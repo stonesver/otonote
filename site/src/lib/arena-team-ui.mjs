@@ -666,6 +666,9 @@ class ArenaTeamWorkbench extends HTMLElement {
         const root = el('article', '', 'arena-card'); root.dataset.kind = kind;
         root.setAttribute('aria-label', `${kind === 'member' ? '成员' : '留影'} · ${card.displayName}`);
         const view = createTeamCardView(card, { growth, kind, data: this.data, corners: true, source: this.report.cardScope === 'reference' ? 'reference' : 'actual' });
+        if (kind === 'support') {
+          view.querySelector('[data-field=rank] img')?.replaceWith(el('span', '突', 'tw-card-stat-label'));
+        }
         view.querySelector('.tw-card-relation')?.remove();
         const memberName = card.displayName.split('｜')[0];
         view.querySelector('.tw-card-source').textContent = memberName;
@@ -816,7 +819,7 @@ class ArenaTeamWorkbench extends HTMLElement {
       available: !this.worker,
     });
     const analysis=el('section','','arena-analysis');
-    analysis.append(preview.detail, el('h3', '单曲回放与技能贡献'), this.replayView.element);
+    analysis.append(preview.detail, this.replayView.element);
     const lineup=this.lineup(candidate,skills);
     const expand=el('button','展开养成与配对','ui-btn-ghost tc-expand');
     expand.type='button';expand.setAttribute('aria-expanded','false');
@@ -1114,10 +1117,27 @@ class ArenaTeamWorkbench extends HTMLElement {
       const body = el('tbody');
       candidate.referenceScenarios.forEach((scenario, i) => {
         const row = el('tr'), delta = scenario.score - comparison.referenceScenarios[i].score;
-        for (const value of [scenario.label, `${(scenario.score / 10000).toFixed(1)} 万`, `${delta >= 0 ? '+' : '−'}${(Math.abs(delta) / 10000).toFixed(1)} 万`, `${(scenario.deniedBonus / 10000).toFixed(1)} 万`, scenario.firstRates.map(rate => `${(rate * 100).toFixed(0)}%`).join(' / ')]) row.append(el('td', value));
+        row.append(el('th', scenario.label), el('td', `${(scenario.score / 10000).toFixed(1)} 万`),
+          el('td', `${delta >= 0 ? '+' : '−'}${(Math.abs(delta) / 10000).toFixed(1)} 万`),
+          el('td', `${(scenario.deniedBonus / 10000).toFixed(1)} 万`));
+        const rates = el('div', '', 'arena-first-rates');
+        rates.append(el('span', '三段第一率'));
+        for (const [index, rate] of scenario.firstRates.entries()) {
+          const segment = el('div');
+          const meter = el('progress');
+          meter.value = rate;
+          meter.setAttribute('aria-label', `第 ${index + 1} 段第一率`);
+          segment.append(meter, el('span', `${(rate * 100).toFixed(0)}%`));
+          rates.append(segment);
+        }
+        row.insertCell().append(rates);
         body.append(row);
       });
-      table.append(body); reference.append(table, el('p', `对照：${primary ? '同名次高分队' : '综合推荐'}。比对照只看我方均分。推荐还计入每段独占第一时，原领先对手少得的奖励。并列第一也计入第一率，对手奖励不变。每档 ${this.report.stage.participantCount - 1} 支参考队，成员技能 Lv.1/3/5、留影 Rank 1/3/5，其余成员满养成，留影为对应等级上限。第一率仅供逐段参考。`, 'arena-hint'));
+      table.append(body);
+      const explanation = el('details', '', 'arena-hint');
+      explanation.append(el('summary', `对照为${primary ? '同名次高分队' : '综合推荐'} · 第一率与分差说明`),
+        el('p', `“比对照”只看我方均分。推荐还计入每段独占第一时，原领先对手少得的奖励。并列第一也计入第一率，对手奖励不变。每档 ${this.report.stage.participantCount - 1} 支参考队，成员技能 Lv.1/3/5、留影 Rank 1/3/5，其余成员满养成，留影为对应等级上限。第一率仅供逐段参考。`));
+      reference.append(table, explanation);
       detail.append(reference);
     }
     editor.open = state.mode === 'opponents'; resetInputs(); return { root, controls, editor, detail };

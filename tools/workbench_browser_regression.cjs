@@ -467,6 +467,12 @@ async function checkArenaResults(browser,base) {
   const member=members.first();
   for(const badge of ['.tw-card-attribute','.tw-card-rarity','[data-field=level]','[data-field=rank]','[data-field=awake]'])
     assert.ok(await member.locator(badge).isVisible(),badge);
+  assert.ok(await member.locator('.tw-card-meta > span').evaluateAll(badges=>
+    badges.every(badge=>getComputedStyle(badge).backgroundColor==='rgba(0, 0, 0, 0)')));
+  await page.setViewportSize({width:1230,height:900});
+  assert.ok(await members.locator('.tw-card-growth').evaluateAll(rows=>
+    rows.every(row=>row.offsetWidth>0 && row.scrollWidth<=row.clientWidth)));
+  await page.setViewportSize({width:1440,height:900});
   await press('展开养成与配对');
   assert.deepEqual(await geometry(),initial);
   await member.locator('.tw-card-art > img').evaluate(img=>img.decode());
@@ -476,7 +482,19 @@ async function checkArenaResults(browser,base) {
     await stage.getByRole('tab',{name}).click();
     assert.deepEqual(await geometry(),initial);
   }
+  const order=stage.locator('.arena-replay-order');
+  await order.getByText(/样本 #0 /).waitFor();
+  const initialOrder=await order.locator('li').allTextContents();
+  assert.equal(initialOrder.length,5);
+  assert.equal(await stage.locator('.arena-contribution-table tbody tr').count(),5);
+  assert.equal(await stage.locator('.arena-contrib-total').count(),10);
+  await press('下一个样本');
+  await order.getByText(/样本 #1 /).waitFor();
+  assert.notDeepEqual(await order.locator('li').allTextContents(),initialOrder);
+  await press('上一个样本');
+  assert.deepEqual(await order.locator('li').allTextContents(),initialOrder);
   await page.setViewportSize({width:390,height:844});
+  assert.ok(await stage.locator('.arena-replay-panel').evaluate(panel=>panel.scrollWidth<=panel.clientWidth));
   await stage.getByRole('tab',{name:'逐曲结果'}).click();
   assert.equal(await stage.locator('.arena-song-segment:visible').count(),6);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));

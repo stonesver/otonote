@@ -155,7 +155,54 @@ html[data-shell] .task-studio.tool-design-system[data-tool-kind=event-efficiency
   & .event-setup-columns .task-event-rush-song .task-event-rush-levels { margin-top:4px; }
   & .event-list-title { display:none; }
   & .event-team-column { display:contents; }
-  & .challenge-opt-result .event-team-header .event-result-actions { margin:0 0 0 auto; }
+  & .challenge-opt-result .event-team-header {
+    justify-content:flex-start;
+    & .task-team-source { order:0; font-size:12px; white-space:nowrap; }
+    & .event-result-actions { margin:0 0 0 auto; }
+    @media(max-width:359px) { & .task-team-source { padding-inline:0; background:none; } }
+  }
+  & .challenge-opt-result .tw-card-art .card-skill-trigger {
+    position:absolute; inset:0; z-index:3; width:100%; height:100%; padding:0; border:0; border-radius:inherit;
+    background:none; box-shadow:none;
+    &:hover:not(:disabled) { background:none; }
+    &:is(:focus-visible,[aria-expanded=true]) { outline:2px solid var(--theme-focus); outline-offset:-2px; }
+  }
+  & .challenge-opt-result .event-full-team .tw-card-meta > span {
+    padding:0; background:none;
+    filter:drop-shadow(0 1px 2px color-mix(in srgb,var(--theme-media-shade) 75%,transparent));
+    & img { filter:none; object-position:center; }
+  }
+  & .challenge-opt-result .event-full-team:not([data-mobile-layout=list]) .tw-card-view[data-corners=true] {
+    container-type:inline-size;
+    & .tw-card-art { aspect-ratio:1; }
+    &[data-kind=support] .tw-card-art { aspect-ratio:1.42; }
+    & .tw-card-meta { display:contents; }
+    & .tw-card-meta > span { position:absolute; inset:4px auto auto 4px; }
+    & .tw-card-meta .tw-card-rarity { left:auto; right:4px; }
+    & .tw-card-meta img { min-width:20px; min-height:20px; }
+    & .tw-card-rarity img { min-width:30px; }
+    & .tw-card-growth {
+      position:absolute; inset:auto 0 0; display:flex; align-items:center; justify-content:space-between;
+      padding:14px 4px 3px; font-weight:700; font-variant-numeric:tabular-nums;
+      background:linear-gradient(transparent,color-mix(in srgb,var(--theme-media-shade) 74%,transparent) 56%,var(--theme-media-shade));
+      text-shadow:0 1px 2px var(--theme-media-shade);
+    }
+    & .tw-card-stat:is([data-field=level],[data-field=rank],[data-field=awake]) {
+      position:static; display:inline-flex; padding:0; gap:1px; background:none; line-height:1.3;
+    }
+    & .tw-card-stat[data-field=awake] .tw-card-stat-label { color:color-mix(in srgb,var(--theme-warning) 35%,var(--theme-media-text)); }
+    & .tw-card-stat:is([data-field=skillLevel],[data-field=gekisouSkillLevel]) { display:none; }
+    @container (max-width:89px) {
+      & .tw-card-art { aspect-ratio:3/4; min-height:88px; }
+      &[data-kind=support] .tw-card-art { aspect-ratio:1; min-height:70px; }
+      & .tw-card-meta > span { top:2px; left:2px; }
+      & .tw-card-meta .tw-card-rarity { right:2px; }
+      & .tw-card-meta img { min-width:15px; min-height:15px; }
+      & .tw-card-rarity img { min-width:22px; }
+      & .tw-card-growth { padding:12px 2px 2px; gap:0 3px; justify-content:center; }
+      & .tw-card-stat[data-field=level] { flex-basis:100%; justify-content:center; max-width:none; }
+    }
+  }
   & .challenge-opt-result > skill-activation {
     margin:8px 0 0; border-top:1px solid var(--theme-border-soft);
     @media(max-width:979px) { padding-inline-end:28px; }
@@ -246,6 +293,10 @@ html[data-shell] .task-studio.tool-design-system[data-tool-kind=event-efficiency
       & .event-details { order:2; }
     }
   }
+}
+body:has(.task-challenge-result:not([hidden])) .card-skill-popover {
+  & :is(.card-growth-note,.card-skill-label,.card-skill p) { font-size:12px; }
+  & .card-growth-note { white-space:pre-line; }
 }
 .arena-studio arena-team-workbench {
   & form:has(+ .arena-run [data-arena-save-slot] button) .arena-settings:not([open]) { display:none; }

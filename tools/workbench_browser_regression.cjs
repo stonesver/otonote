@@ -243,12 +243,20 @@ async function checkDesktopEventResults(browser,base){
   const checkCombined=async()=>{
     await order.waitFor();
     assert.equal(await selected.locator('.score-pair:visible').count(),5);
+    for(const field of ['.tw-card-attribute','.tw-card-rarity','.tw-card-stat[data-field=level]','.tw-card-stat[data-field=rank]']){
+      assert.equal(await selected.locator(`.score-pair ${field}:visible`).count(),10,field);
+    }
+    assert.equal(await selected.locator('.score-face--member .tw-card-stat[data-field=awake]:visible').count(),5);
     assert.equal(await order.locator('li:visible').count(),5);
     assert.ok(await replay.isVisible());
     assert.ok(await selected.getByRole('button',{name:'应用队伍'}).isVisible());
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   };
   await checkCombined();
+  const skills=page.getByRole('dialog',{name:'卡片技能详情'});
+  await selected.locator('.score-face--member .card-skill-trigger').first().hover();
+  assert.match(await skills.locator('.card-growth-note').innerText(),/养成未记录.*\n等级 —/);
+  await page.keyboard.press('Escape');
   await replay.click();
   const dialog=page.getByRole('dialog',{name:'查看技能发动'});
   await dialog.locator('.activation-console').waitFor();
@@ -258,6 +266,19 @@ async function checkDesktopEventResults(browser,base){
   await page.setViewportSize({width:390,height:844});
   await rush.locator('.challenge-opt-tabs button').first().click();
   await checkCombined();
+  await page.getByRole('button',{name:'修改条件',exact:true}).click();
+  await page.locator('[data-challenge-opt-scope]').selectOption('reference',{force:true});
+  await page.locator('[data-challenge-opt-run]').click();
+  await page.locator('.event-action-dock.tc-finished').waitFor({timeout:90000});
+  await checkCombined();
+  const support=selected.locator('.score-face--support').first();
+  const level=await support.locator('[data-field=level] .tw-card-stat-value').innerText();
+  assert.match(level,/^Lv\.\d+$/);
+  await support.locator('.card-skill-trigger').click();
+  const growth=await skills.locator('.card-growth-note').innerText();
+  assert.match(growth,/参考养成.*\n等级 \d+ · 突破 \d+/);
+  assert.ok(growth.includes('等级 '+level.slice(3)));
+  await skills.getByRole('button',{name:'关闭技能详情'}).click();
   assert.deepEqual(errors,[]);
   await page.close();
   console.log('PASS event results: chart selection, breakdown, phase, combined rush teams and replay');

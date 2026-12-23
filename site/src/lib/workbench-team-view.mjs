@@ -1,6 +1,6 @@
 import {createTeamCardView,resolveTeamCardGrowth} from './team-card-view.mjs';
 import {teamCardFacets,teamCardFilterOptions} from './team-card-filters.mjs';
-import {attachCardSkillHover} from './calculator-card-ui.mjs';
+import {attachCardSkillHover,skillPeek} from './calculator-card-ui.mjs';
 import {cardSkillRows} from './calculator-card-model.mjs';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;};
 export function resultSong(data,draft){
@@ -20,7 +20,20 @@ export function pairingRelations(member,support) {
   if(a.band.some(v=>b.band.includes(v)))out.push({kind:'band',label:'同乐队',description:'成员与留影属于同一乐队；实际加成以计算明细为准。'});
   return out;
 }
-export function createWorkbenchTeamView(tool,draft,{showGrowthNote=true}={}) {
+function attachCardDetails(tool,card,view,options){
+  const art=view.querySelector('.tw-card-art');
+  const titles=selector=>[...art.querySelectorAll(selector)].map(node=>node.title);
+  const source=view.querySelector('.tw-card-source').textContent;
+  const facts=[source,...titles('.tw-card-meta > span,.tw-card-band')].join(' · ');
+  const growth=titles('.tw-card-stat:is([data-field=level],[data-field=rank],[data-field=awake])').join(' · ');
+  const peek=skillPeek(tool,card,{...options,growthNote:`${facts}\n${growth}`});
+  peek.textContent='';
+  peek.setAttribute('aria-label',`查看 ${card.displayName} 的养成与技能`);
+  view.removeAttribute('title');
+  art.append(peek);
+}
+
+export function createWorkbenchTeamView(tool,draft,{showGrowthNote=true,cardDetails=false}={}) {
   const data=tool.data??tool,rules=data.formalRules??data.rules,root=el('div',null,'score-lineup task-pairing');root.setAttribute('aria-label','五组成员与留影');
   const cards=(kind,id)=>data[`${kind}Cards`]?.find(c=>c.id===id);
   const music=rules?.tables.LiveMusic.find(m=>`music-${m._id}`===draft.selectedSongId),missions=[music?._gekisouMission1,music?._gekisouMission2,music?._gekisouMission3];
@@ -36,7 +49,12 @@ export function createWorkbenchTeamView(tool,draft,{showGrowthNote=true}={}) {
           name.title=card.displayName;
           face.append(name);
         }
-        if(rules)attachCardSkillHover(tool,card,view.querySelector('.tw-card-art'),{growth:state.growth,leader:index===2});}
+        if(rules){
+          const options={growth:state.growth,leader:index===2};
+          if(cardDetails)attachCardDetails(tool,card,view,options);
+          else attachCardSkillHover(tool,card,view.querySelector('.tw-card-art'),options);
+        }
+      }
       else {const choose=el('button',kind==='member'?'选择成员':'选择留影','task-empty-card');choose.type='button';choose.dataset.openTeamWorkspace='teams';face.append(choose);}pair.append(face);
       if(kind==='member') {
         const links=el('div',null,'task-pair-links');

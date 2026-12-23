@@ -23,6 +23,44 @@ export function trainingVerdict(current,maximum,target,proven){
   return proven?`满养成仍差 ${trainingScore(target-maximum)} 分`:'暂未找到达标方案';
 }
 
+function trainingDetails(data,changed){
+  if(!changed.length)return el('small','这支队伍已满养成','challenge-training-complete');
+  const details=el('details',null,'challenge-training-details'),summary=el('summary','养成明细');
+  const tables=el('div'),counts=[];
+  // Rank is awakening for members and breakthrough for supports.
+  for(const [kind,label,columns] of [
+    ['member','成员',{level:'等级',rank:'觉醒',awake:'突破',skillLevel:'技能'}],
+    ['support','留影',{level:'等级',rank:'突破'}]
+  ]){
+    const rows=changed.filter(row=>row.kind===kind);
+    if(!rows.length)continue;
+    counts.push(`${label} × ${rows.length}`);
+    const table=el('table'),head=table.createTHead().insertRow(),body=table.createTBody();
+    table.setAttribute('aria-label',label+'养成');
+    for(const title of [label,...Object.values(columns)])head.append(el('th',title));
+    for(const {id,changes} of rows){
+      const card=data[kind+'Cards'].find(item=>item.id===id),row=body.insertRow(),name=el('th');
+      row.className='challenge-card-training';
+      name.scope='row';name.title=card.displayName;
+      if(card.imageUrl){
+        const portrait=el('img');portrait.alt='';portrait.loading='lazy';portrait.src=card.imageUrl;
+        name.append(portrait);
+      }
+      name.append(el('span',card.displayName.split('｜')[0]));
+      row.append(name);
+      for(const field of Object.keys(columns)){
+        const change=changes.find(item=>item.field===field),cell=row.insertCell();
+        if(change)cell.append(el('span',change.from),el('span','→'),el('b',change.to));
+        else cell.textContent='—';
+      }
+    }
+    tables.append(table);
+  }
+  summary.append(el('span',counts.join(' · ')));
+  details.append(summary,tables);
+  return details;
+}
+
 export function setupChallengeOptimizer(tool){
   const root=tool.q('challenge-optimizer'),q=s=>tool.querySelector(`[data-challenge-opt-${s}]`);
   const feedback=createCalculationProgress(q('status'),'challenge');
@@ -48,13 +86,21 @@ export function setupChallengeOptimizer(tool){
     q('target').setCustomValidity(error);
     if(results?.trainingCurrent){
       const current=results.trainingCurrent.results[0]?.value,maximum=results.results[0]?.value;
-      q('verdict').textContent=error||trainingVerdict(current,maximum,target,provedBoth());
+      const verdict=q('verdict'),meter=q('meter');
+      verdict.textContent=error||trainingVerdict(current,maximum,target,provedBoth());
+      verdict.dataset.met=String(!invalid&&target>0&&(current>=target||maximum>=target));
+      const goal=invalid?0:target,scale=Math.max(current,maximum,goal);
+      meter.style.setProperty('--current',100*current/scale+'%');
+      meter.style.setProperty('--maximum',100*maximum/scale+'%');
+      meter.style.setProperty('--goal',100*goal/scale+'%');
+      meter.firstElementChild.hidden=!goal;
     }
     return !invalid;
   }
   for(const field of [q('target'),q('result-target')]){
     field.addEventListener('input',()=>{
-      q('target').value=q('result-target').value=field.value;
+      const other=field===q('target')?q('result-target'):q('target');
+      other.value=field.value;
       updateTarget();
     });
     field.addEventListener('change',event=>event.stopPropagation());
@@ -65,7 +111,6 @@ export function setupChallengeOptimizer(tool){
   function renderForecast(){
     const current=results.trainingCurrent;
     if(!current)return;
-    q('result-target').value=q('target').value;
     q('forecast').hidden=false;
     for(const [name,score,label] of [['current',current,'当前养成'],['maximum',results,'满养成']]){
       const button=q(name);
@@ -76,7 +121,7 @@ export function setupChallengeOptimizer(tool){
       button.setAttribute('aria-pressed',String(showCurrent===(name==='current')));
     }
     const gain=results.results[0]?.value-current.results[0]?.value;
-    q('gain-label').textContent=provedBoth()?'可提升空间':'暂估分差';
+    q('gain-label').textContent=provedBoth()?'可提升':'暂估分差';
     q('gain').textContent=gain>=0?`+${trainingScore(gain)}`:'—';
     updateTarget();
   }
@@ -134,10 +179,11 @@ export function setupChallengeOptimizer(tool){
       if(!reuse||cached.title!==title)heading.textContent=`${title}\n${fmt(row.value)}`;
       let tab=tabCache.get(id);if(!tab){tab=el('button');tab.type='button';tab.dataset.challengeTeamKey=id;tab.addEventListener('click',()=>{selectedTeam=id;render();});}
       if(tab.textContent!==label)tab.textContent=label;
-      tab.dataset.score=fmt(row.value);
+      tab.dataset.score=results.trainingCurrent?trainingScore(row.value):fmt(row.value);
+      if(results.trainingCurrent)tab.setAttribute('aria-label',`${label}，${tab.dataset.score} 分`);
       tab.setAttribute('aria-pressed',String(row===selected));buttons.push(tab);nextTabs.set(id,tab);
       if(!reuse){
-        card.append(heading);
+        if(!results.trainingCurrent)card.append(heading);
         const chips=el('div',null,'challenge-opt-metrics');
         const chip=(k,v,tone)=>{const s=el('span',null,'event-summary-chip');if(tone)s.dataset.tone=tone;s.append(el('span',k),el('b',v));return s;};
         if(row.apTimingPlan){
@@ -152,7 +198,7 @@ export function setupChallengeOptimizer(tool){
         if(!reference&&row.delta!=null){
           chips.append(chip('较当前',`${row.delta>=0?'+':'−'}${fmt(Math.abs(row.delta))}`,row.delta>=0?'good':'warn'));
         }
-        card.append(chips);
+        if(!results.trainingCurrent||row.minimumScore!==row.maximumScore||row.apTimingPlan||row.delta!=null)card.append(chips);
         const song=resultSong(tool.data,tool.draft);
         if(song)card.append(song);
         card.append(createEventTeamView(tool,row.draft,{mode:'challenge',eventId:Number(tool.q('event').value),summary:row}));
@@ -166,6 +212,7 @@ export function setupChallengeOptimizer(tool){
         actions.append(apply,eventTeamSaveButton(row.draft,'挑战出分队伍'));
         card.append(actions);
       }
+      if(projected&&!reuse)card.append(trainingDetails(tool.data,row.draft.modifiers.planningResult.changedCards));
       nextArticles.set(id,{signature,card,heading,title});view.push(card);
     }
     reconcileCalculationView(tabs,buttons);reconcileCalculationView(q('results'),view);
@@ -189,6 +236,7 @@ export function setupChallengeOptimizer(tool){
       // Retain explicit scenario/account overrides while filling saved account values.
       draft.modifiers={...profile?.account,...draft.modifiers};
       resetResults();
+      if(predicting())q('result-target').value=q('target').value;
       worker=new Worker(new URL('./challenge-optimizer-worker.mjs',import.meta.url),{type:'module'});
       feedback.update({label:'准备冲榜配队',detail:'正在读取谱面与实际养成'});
       const active=worker;q('cancel').hidden=false;q('run').disabled=true;root.setAttribute('aria-busy','true');q('status').textContent='正在载入谱面与实际养成…';

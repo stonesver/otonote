@@ -143,9 +143,11 @@ const attributeFilters = catalog.cardTaxonomy.attributes.filter(a => a.code >= 1
      <section data-challenge-opt-forecast hidden aria-label="养成潜力">
       <div class="challenge-training-scores">
        <button type="button" data-challenge-opt-current><span>当前养成</span><strong></strong></button>
+       <svg aria-hidden="true" width="24" height="18" viewBox="0 0 24 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9h19m-6-6 6 6-6 6"/></svg>
        <button type="button" data-challenge-opt-maximum><span>满养成</span><strong></strong></button>
-       <div><span data-challenge-opt-gain-label>可提升空间</span><strong data-challenge-opt-gain></strong></div>
+       <div class="challenge-training-gain"><span data-challenge-opt-gain-label>可提升空间</span><strong data-challenge-opt-gain></strong></div>
       </div>
+      <div class="challenge-training-meter" data-challenge-opt-meter aria-hidden="true"><i></i></div>
       <div class="challenge-training-goal">
        <label class="challenge-target">目标分数<input class="ui-input" type="text" inputmode="numeric" placeholder="选填，如 7000000" data-challenge-opt-result-target /></label>
        <output data-challenge-opt-verdict></output>

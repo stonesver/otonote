@@ -1,4 +1,3 @@
-import {cardGrowthLabel} from './card-growth-labels.mjs';
 import {createTeamCardView,resolveTeamCardGrowth} from './team-card-view.mjs';
 import {teamCardFacets,teamCardFilterOptions} from './team-card-filters.mjs';
 import {attachCardSkillHover} from './calculator-card-ui.mjs';
@@ -32,20 +31,6 @@ export function createWorkbenchTeamView(tool,draft,{showGrowthNote=true}={}) {
     for(const [kind,card] of [['member',member],['support',support]]) {
       const face=el('div',null,`score-face score-face--${kind}`);
       if(card){const state=resolveTeamCardGrowth({card,draft,rules,inventory:tool.inventory??tool.teamWorkspaceContext?.inventory});const view=createTeamCardView(card,{...state,kind,locale:data.locale,data,corners:true});face.append(view);
-        const training=draft.modifiers?.planningResult?.changedCards;
-        if(training&&state.source==='training'&&tool.localName==='event-efficiency-tool'){
-          const changes=training.find(row=>row.id===card.id)?.changes??[];
-          const note=el('small',changes.length?null:'已练满','challenge-card-training');
-          for(const {field,from,to} of changes){
-            const label=cardGrowthLabel(field,kind).split('（')[0];
-            const item=el('span'),key=el('span',label==='演出技能'?'技能':label);
-            key.dataset.short=field==='level'?'级':key.textContent[0];
-            item.title=`${label} ${from}→${to}`;
-            item.append(key,el('span',`${from}→${to}`));
-            note.append(item);
-          }
-          face.append(note);
-        }
         if(kind==='member' && tool.closest?.('.tool-studio')) {
           const name=el('small',card.displayName.split('｜')[0],'tc-member-name');
           name.title=card.displayName;

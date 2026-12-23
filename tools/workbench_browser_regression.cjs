@@ -220,6 +220,15 @@ async function checkChallengeTraining(browser,base){
   const actions=page.locator('.challenge-opt-result:visible .event-result-actions');
   assert.ok(await actions.isHidden());
   assert.equal(await cards.count(),10);
+  const details=page.locator('.challenge-opt-result:visible .challenge-training-details');
+  assert.ok(await cards.first().isHidden());
+  await details.locator('summary').click();
+  assert.ok(await cards.first().isVisible());
+  const members=details.getByRole('table',{name:'成员养成'}),supports=details.getByRole('table',{name:'留影养成'});
+  assert.match(await members.locator('thead').innerText(),/等级.*觉醒.*突破.*技能/);
+  assert.match(await members.locator('tbody tr').first().textContent(),/1→/);
+  assert.match(await supports.locator('thead').innerText(),/等级.*突破/);
+  assert.ok((await members.boundingBox()).x<(await supports.boundingBox()).x);
   await opt('current').click();
   assert.equal(await cards.count(),0);
   assert.ok(await actions.isVisible());
@@ -229,6 +238,8 @@ async function checkChallengeTraining(browser,base){
   await opt('result-target').fill('');
   assert.equal(await opt('verdict').textContent(),'');
   await page.setViewportSize({width:320,height:810});
+  await details.locator('summary').click();
+  assert.ok((await members.boundingBox()).y<(await supports.boundingBox()).y);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.equal(await host.evaluate(tool=>tool.personalGrowthStore.checkpoint()),before);
   assert.deepEqual(errors,[]);

@@ -241,6 +241,9 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  const footer=el('footer',null,'tc-event-footer');
  footer.append(eventInfo,collapseBtn);
  setup.append(columns,footer);
+ const training=q('[data-challenge-opt-training-settings]');
+ rushPoolField.after(training);
+ const predicting=host.challengeOptimizer.predicting;
  adjust.remove();
 
  // Frosted bottom floating calculation dock
@@ -308,18 +311,6 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
    }
    activeSave()?.click();
  });
- const rushTabs=el('nav',null,'tc-result-nav');
- const rushOverview=button('推荐方案'),rushAnalysis=button('详细分析');
- rushTabs.append(rushOverview,rushAnalysis);
- const rushResults=q('[data-challenge-opt-results]');
- rushResults.before(rushTabs);
- function setRushPage(details){
-   rushResults.toggleAttribute('data-analysis',details);
-   rushOverview.setAttribute('aria-pressed',String(!details));
-   rushAnalysis.setAttribute('aria-pressed',String(details));
- }
- on(rushOverview,'click',()=>setRushPage(false));
- on(rushAnalysis,'click',()=>setRushPage(true));
  const pending=createTeamSearchPlaceholder();resultTitle.before(pending.element);
 
  const tabs=q('.task-subtabs'),quickAction=q('[data-event-task="quick"]');
@@ -449,6 +440,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   const segs=[selectedOptionText(eventSelect)];
   if(isRush){
    segs.push(selectedOptionText(q('[data-challenge-opt-scope]')),selectedOptionText(q('[data-challenge-opt-objective]')));
+   if(predicting())segs.push('养成预测');
   }else{
    segs.push(
     `${selectedOptionText(q('[data-pool]'))} · ${ordinary?`${q('[data-yield-budget]').value} 火`:`${q('[data-cost]').value} 挑战 pt`}`,
@@ -483,7 +475,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   setup.hidden=!isQuick&&collapsed;
   if(!hasResults || isRush){delete yieldResults.dataset.page;set(save,saveLabel);}
   const finished=state==='results'&&collapsed;
-  save.hidden=!finished;
+  save.hidden=!finished||isRush&&predicting()&&!activeSave();
   const parent=finished?actions:summary;
   if(modify.parentElement!==parent)parent.insertBefore(modify,finished?save:null);
   dockCopy.hidden=finished;
@@ -509,6 +501,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   lineup.hidden=isQuick;
   poolField.hidden=isQuick||isRush;
   rushPoolField.hidden=!isRush;
+  training.hidden=!isRush||q('[data-challenge-opt-scope]').value!=='owned';
   colRight.hidden=singleCol;
   columns.dataset.singleCol=String(singleCol);
   filters.hidden=isQuick||isRush||!ordinary||q('[data-yield-songs]').value==='selected';
@@ -524,7 +517,9 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   set(cardBandSummary.querySelector('small'),bandCount?`已筛选 ${bandCount} 项`:'不限');
   set(continuationSummary.querySelector('small'),[selectedOptionText(q('[data-yield-basis]')),trial||!ordinary?'':selectedOptionText(q('[data-yield-stages]')),showCont&&Number(q('[data-yield-starting]').value)?q('[data-yield-starting]').value+' pt':''].filter(Boolean).join(' · '));
   const rewards=q(isRush?'[data-challenge-opt-rewards]':'[data-yield-rewards]');
-  set(growthNote,[bandCount?'已筛选 '+bandCount+' 项':'',rewards?.checked?'已纳入奖励卡':''].filter(Boolean).join(' · ')||'限制、账号与奖励卡');
+  const trainingActive=isRush&&predicting();
+  if(isRush)rewards.closest('.task-event-reward-options').hidden=trainingActive;
+  set(growthNote,[bandCount?'已筛选 '+bandCount+' 项':'',trainingActive?'仅已持有卡':rewards?.checked?'已纳入奖励卡':''].filter(Boolean).join(' · ')||'限制、账号与奖励卡');
 
   if(isRush&&accountButton&&!rushExtrasRow.contains(accountButton))challengeNotes.before(accountButton);
   else if(!isRush&&accountButton&&!yieldExtras.contains(accountButton))advHelp?advHelp.before(accountButton):yieldExtras.append(accountButton);
@@ -557,8 +552,6 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   poolWarn.title=needCards?(hasTeam?'可切换当前队伍':'卡库不足 5 成员/5 留影，请完善养成或切全卡库'):'';
 
   resultTitle.hidden=desktop.matches||isQuick||isRush||!hasResults;
-  rushTabs.hidden=!isRush||!hasResults;
-  if(rushTabs.hidden)setRushPage(false);
   q('.task-challenge-result').hidden=!isRush||!hasResults;
   if(finished)updateSave();
   for(const slot of feedbackSlots)slot.hidden=slot.dataset.progressTask!==(isRush?'challenge':'yield');

@@ -21,6 +21,26 @@ test('complete roster preserves five ordered pairs and defers replay without a d
  for(let i=0;i<5;i++)assert.deepEqual(all(pairs[i]).filter(n=>n.className==='tw-card-name').map(n=>n.textContent),[`成员 ${i}`,`留影 ${i}`]);
  assert.deepEqual(draft,before);assert.equal(nodes.filter(n=>n.className==='tw-card-view').length,10);assert.equal(nodes.some(n=>n.className==='recommendation-roster-details'),false);assert.ok(root.children.some(n=>n.tagName==='skill-activation'));
 });
+test('free play and event results switch a single roster between five columns and list details',t=>{
+ const {tool,draft}=fixture(t);tool.data.locale='en';
+ const free=createRecommendationTeamView(tool,draft,{summary:{power:12345}});
+ assert.equal(free.querySelectorAll('.result-team-power')[0].children[0].textContent,(12345).toLocaleString());
+ for(const root of [free,createEventTeamView(tool,draft)]){
+  const [header]=root.querySelectorAll('.result-team-header');
+  assert.equal(header.querySelectorAll('.task-team-source').length,1);
+  const [toggle]=header.querySelectorAll('.result-team-layout-toggle');
+  assert.equal(toggle.attrs['aria-label'],'Show list details');
+  const pairs=root.querySelectorAll('.score-pair');
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(root.dataset.mobileLayout,'list');
+  assert.equal(toggle.attrs['aria-pressed'],'true');
+  assert.equal(toggle.attrs['aria-label'],'Show five columns');
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(root.dataset.mobileLayout,'grid');
+  assert.equal(toggle.attrs['aria-pressed'],'false');
+  assert.deepEqual(root.querySelectorAll('.score-pair'),pairs);
+ }
+});
 test('mixed reference and missing growth retain per-card evidence',t=>{
  const {tool,draft}=fixture(t);delete draft.modifiers.growth['member-card-0'];draft.modifiers.planningResult={referenceCardIds:['support-card-0']};
  const nodes=all(createRecommendationTeamView(tool,draft)),cards=nodes.filter(n=>n.className==='tw-card-view');

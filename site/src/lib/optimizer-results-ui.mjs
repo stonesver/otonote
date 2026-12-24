@@ -32,7 +32,7 @@ export function renderOptimizerResults(workbench,results,{mode,objective,live=fa
     mountRecommendationOverview(workbench,root,row,{result,mode,objective,live,index:i,
       scenarioLabel:recommendationScenarioLabel(result),locale:document.documentElement.lang,
       trainingDescriptions:(planning?.trainingChanges??[]).map(change=>trainingDescription(change,workbench)),
-      createTeamView:()=>createRecommendationTeamView(workbench,result.draft,{hideGrowthNote:true,mode,scenario:result.scenario,conditionsOnly:objective==='formation_power',summary:result})});
+      createTeamView:()=>createRecommendationTeamView(workbench,result.draft,{mode,scenario:result.scenario,conditionsOnly:objective==='formation_power',summary:result,timingSummaryTarget:target?undefined:row})});
 
     if(!target && objective!=='formation_power'){
       const song=resultSong(workbench.data,result.draft);

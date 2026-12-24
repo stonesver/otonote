@@ -32,7 +32,7 @@ const data=JSON.stringify({formalRules,memberCards,supportCards,skillFilterFacet
   {available ? <personal-growth-workbench class="team-workbench personal-growth-workbench">
    <script is:inline type="application/json" data-personal-growth-data set:html={data}></script>
    <section class="personal-growth-summary" aria-label="当前养成档案"><div><span data-profile-server>当前区服</span><h2>个人养成档案</h2><p data-profile-summary role="status">正在读取已保存的养成…</p></div><p>保存在当前浏览器。更换设备或清理浏览器前，请导出 JSON 备份。</p></section>
-   <nav class="personal-growth-tools" aria-label="使用我的养成"><a href={href('/tools/team/')}>配队中心</a></nav>
+   <nav class="personal-growth-tools" aria-label="使用我的养成"><a href={href('/tools/event-efficiency/')}>配队中心</a></nav>
    <AccountGrowthImport standalone />
    <InventoryEditor standalone rarities={catalog.cardTaxonomy.rarities.map(r=>({value:r.code,label:r.label}))} />
    <section class="personal-account" aria-labelledby="personal-account-title"><h2 id="personal-account-title">账号养成</h2><p>空白表示未记录；乐器等级 0 表示未拥有。修改后保存，供各工具使用。</p>

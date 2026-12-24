@@ -346,16 +346,7 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
   }
   & :is([data-event-calculation-scope],.tc-follow-playlist) button:disabled { display:none; }
 
-  /* Rush Conditions in Right Column */
-  & .event-rush-options { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; margin:0; padding:0; border:0; background:transparent; }
-  & .event-rush-options > * { grid-column:auto; grid-row:auto; }
-  & .event-rush-options > h3 { display:none; }
-  & .event-rush-options .task-account-entry {
-    width:fit-content; min-height:30px; padding:3px 10px; margin:0;
-    border:1px solid var(--theme-border); border-radius:var(--ds-radius-sm,8px);
-    background:var(--theme-surface); color:var(--tool-ink); display:inline-flex; align-items:center; gap:6px;
-  }
-  & .event-rush-options .task-event-advanced { margin:0; padding:0; border:0; font-size:12px; }
+  /* Reward cards */
   & .task-event-reward-options { margin:0; padding:0; border:0; font-size:12px; display:grid; gap:4px; }
   & .task-event-reward-options > .task-reward-toggle { display:inline-flex; align-items:center; gap:7px; font-size:12px; font-weight:600; color:var(--tool-ink); margin:0; cursor:pointer; }
   & .task-event-reward-options .task-reward-count { font-size:12px; padding:0 6px; min-height:20px; }
@@ -627,9 +618,8 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
   & .event-alternatives .event-baseline-head > strong { font-size:13px; font-weight:700; color:var(--tool-ink); }
   & .event-alternatives .event-baseline-metrics { display:flex; flex-wrap:wrap; gap:6px 14px; font-size:12px; font-variant-numeric:tabular-nums; }
   & .event-alternatives .event-baseline-metrics b { color:var(--tool-ink); font-weight:700; }
-  & .event-team-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 10px; margin:2px 0 8px; }
-  & .event-team-header .event-metric-list.event-team-stats { margin:0; }
-  & .event-team-layout-toggle { display:none; }
+  & .result-team-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 10px; margin:2px 0 8px; }
+  & .result-team-header .event-metric-list.event-team-stats { margin:0; }
   & .event-footnote.ui-tip-disclosure { margin:8px 0 0; align-self:flex-end; }
   & .event-footnote.ui-tip-disclosure > summary { min-height:26px; padding:0 10px; font-size:12px; }
   & .event-result-filter-panel legend { font-size:12px; }
@@ -802,7 +792,156 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
   & .event-plan-route p { margin:0; font-size:12px; }
   & .event-result-actions { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
   & .task-challenge-result { padding:12px 16px; border:1px solid var(--theme-border-soft); border-radius:var(--ds-radius-md,12px); background:var(--theme-surface); }
-  & .task-challenge-result > :not([data-challenge-opt-results]) { display:none; }
+  & .task-challenge-result > :not([data-challenge-opt-results],[data-challenge-opt-forecast]) { display:none; }
+  & [data-challenge-opt-training-settings] { display:grid; gap:8px; margin-top:10px; }
+  & [data-challenge-opt-training-settings] > label, & .challenge-target {
+    display:flex; align-items:center; gap:8px; margin:0; font-size:13px; font-weight:600;
+  }
+  & [data-challenge-opt-training-settings] > label { cursor:pointer; width:fit-content; }
+  & [data-challenge-opt-training-settings] p { margin:6px 0 0; font-size:12px; color:var(--tool-muted); }
+  & .challenge-target input { width:160px; min-width:0; font-size:13px; font-variant-numeric:tabular-nums; }
+  & [data-challenge-opt-forecast] {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; gap:14px 32px; align-items:center;
+    padding:8px 4px 20px; font-variant-numeric:tabular-nums;
+  }
+  & .challenge-training-scores { display:flex; flex-wrap:wrap; align-items:center; gap:clamp(14px,2.5vw,36px); }
+  & .challenge-training-scores > svg { color:var(--theme-muted); flex:none; }
+  & .challenge-training-scores > :is(button,div) {
+    display:grid; justify-items:start; gap:3px; padding:0; border:0; background:none;
+    font-size:13px; font-weight:500; line-height:1.4; color:var(--theme-muted);
+  }
+  & .challenge-training-scores > button {
+    cursor:pointer;
+    & span { display:flex; align-items:center; gap:5px; }
+    & span::before { content:''; width:10px; height:10px; border-radius:50%; border:1px solid var(--theme-border); }
+    &[aria-pressed=true] span::before { background:currentColor; border-color:currentColor; box-shadow:inset 0 0 0 2px var(--theme-surface); }
+  }
+  & .challenge-training-scores strong { color:var(--tool-ink); font-size:24px; font-weight:700; letter-spacing:-.02em; }
+  & .challenge-training-scores button:is(:hover,[aria-pressed=true]) {
+    color:var(--theme-accent);
+    & strong { color:inherit; }
+  }
+  & .challenge-training-scores > .challenge-training-gain {
+    margin-left:auto; justify-items:end;
+    & strong { color:var(--theme-success-ink); font-size:20px; }
+  }
+  & .challenge-training-meter {
+    position:relative; height:7px; border-radius:var(--ds-radius-xs);
+    background:linear-gradient(to right,var(--theme-accent) var(--current),
+      color-mix(in srgb,var(--theme-accent) 35%,var(--theme-surface)) var(--current) var(--maximum),
+      var(--theme-surface-deep) var(--maximum));
+    & i {
+      position:absolute; top:50%; left:var(--goal); transform:translate(-50%,-50%) rotate(45deg);
+      width:12px; height:12px; border:2px solid var(--theme-surface); background:var(--theme-text); border-radius:2px;
+    }
+  }
+  & .challenge-training-goal {
+    grid-area:1/2/3/3; display:grid; gap:8px; align-content:center; min-width:255px;
+    padding-left:26px; border-left:1px solid var(--theme-border-soft); font-size:13px;
+    & .challenge-target { gap:8px; }
+    & .challenge-target::before { content:''; width:8px; height:8px; transform:rotate(45deg); background:var(--theme-text); border-radius:1px; }
+    & input { margin-left:auto; }
+    & output:empty { display:none; }
+    & output[data-met=true] { color:var(--theme-success-ink); font-weight:600; }
+    & output[data-met=true]::before { content:'✓'; margin-right:6px; }
+  }
+  & .challenge-training-preferences, & .challenge-training-plan {
+    grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px;
+    border-top:1px solid var(--theme-border-soft); padding-top:12px; color:var(--tool-muted); font-size:13px;
+    & label { display:flex; align-items:center; gap:8px; margin:0; color:var(--tool-ink); font-size:13px; font-weight:500; }
+    & select { width:auto; min-width:0; font-size:13px; }
+    & strong { color:var(--theme-success-ink); font-size:15px; font-weight:600; }
+    & :is(strong,span):empty { display:none; }
+    & button { margin-left:auto; }
+  }
+  & .challenge-training-plan { border:0; padding:0; }
+  & .challenge-training-cost {
+    display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 18px;
+    margin-top:10px; font-size:12px; color:var(--tool-muted); font-variant-numeric:tabular-nums;
+    & b { font-weight:600; color:var(--tool-ink); }
+    & > span { overflow-wrap:anywhere; }
+    & > span b { white-space:nowrap; }
+  }
+  @media(max-width:540px) {
+    & .challenge-training-preferences {
+      display:grid; grid-template-columns:1fr auto; gap:8px;
+      & label { grid-column:1/-1; }
+      & select { flex:1; }
+      & button { grid-column:2; }
+    }
+  }
+  & [data-challenge-opt-forecast]:not([hidden]) ~ [data-challenge-opt-results] {
+    & .tc-song-recap { grid-row:1; border-top:0; padding:4px 0; }
+    & .challenge-opt-metrics { grid-row:3; }
+    & .challenge-opt-tabs { grid-row:2; align-self:start; }
+    & .challenge-opt-tabs > button { font-variant-numeric:tabular-nums; }
+    & .task-pairing > .task-team-source { display:none; }
+    &[data-analysis] :is(.challenge-training-details,.challenge-training-complete) { display:none; }
+    @media(min-width:980px) {
+      & .challenge-opt-tabs {
+        display:grid; grid-template-columns:1fr; gap:4px; margin-block:6px;
+        & > button {
+          display:flex; justify-content:space-between; align-items:center; padding:10px 12px;
+          border-radius:var(--ds-radius-sm); border-color:transparent; background:none; font-size:13px;
+        }
+        & > button::after { content:attr(data-score); font-size:15px; font-weight:600; }
+        & > button:hover { background:var(--theme-surface-tint); }
+        & > button[aria-pressed=true] { background:var(--theme-action-soft); color:var(--theme-accent); }
+      }
+    }
+    @media(max-width:979px) {
+      & .challenge-opt-tabs { display:flex; flex-wrap:nowrap; gap:4px; }
+      & .challenge-opt-tabs > button {
+        flex:1; min-width:0; display:grid; gap:2px; padding:6px 0; border-radius:var(--ds-radius-sm);
+        &::after { content:attr(data-score); font-size:13px; }
+      }
+    }
+  }
+  & .challenge-training-complete, & .challenge-training-details {
+    grid-column:1/-1; min-width:0; margin:4px 0 0; border-top:1px solid var(--theme-border-soft); font-size:13px;
+  }
+  & .challenge-training-details {
+    & > div:not(.challenge-training-cost) { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,375px),1fr)); gap:12px 32px; align-items:start; }
+    & summary { display:flex; align-items:center; gap:10px; color:var(--theme-accent); padding:12px 0 4px; cursor:pointer; font-weight:600; }
+    & summary::-webkit-details-marker { display:none; }
+    & summary span { color:var(--theme-muted); font-size:12px; font-weight:400; }
+    & summary::after { content:''; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); margin:0 4px 3px auto; }
+    &[open] summary::after { transform:rotate(225deg); margin-top:6px; }
+    & table { width:100%; border-collapse:collapse; table-layout:fixed; margin-top:6px; font-size:12px; font-variant-numeric:tabular-nums; }
+    & :is(th,td) { padding:5px 0; text-align:center; color:var(--theme-muted); font-weight:400; border:0; }
+    & tr { border-bottom:1px solid var(--theme-border-soft); }
+    & th:first-child { text-align:left; width:32%; }
+    & tr:has(> :last-child:nth-child(3)) th:first-child { width:48%; }
+    & tbody th { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; color:var(--theme-text); }
+    & tbody img { width:28px; height:28px; border-radius:var(--ds-radius-xs); object-fit:cover; vertical-align:middle; margin-right:6px; }
+    & td span + span { margin-inline:3px; }
+    & td b { color:var(--theme-text); font-weight:600; }
+    @media(max-width:440px) {
+      & th:first-child { width:28%; }
+      & tbody img { width:22px; height:22px; margin-right:3px; }
+      & td span + span { margin-inline:1px; }
+    }
+  }
+  @media(max-width:979px) {
+    & [data-challenge-opt-forecast] { grid-template-columns:minmax(0,1fr); gap:12px; padding:4px 0 12px; }
+    & .challenge-training-goal {
+      grid-area:auto; padding:0; border:0; display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px;
+      & .challenge-target { gap:8px; }
+      & input { width:138px; }
+    }
+  }
+  @media(max-width:540px) {
+    & .challenge-training-scores { gap:8px; justify-content:space-between; }
+    & .challenge-training-scores > :is(button,div) { font-size:12px; }
+    & .challenge-training-scores button span::before { width:8px; height:8px; }
+    & .challenge-training-scores > svg { width:14px; }
+    & .challenge-training-scores strong, & .challenge-training-scores > .challenge-training-gain strong { font-size:clamp(14px,4vw,20px); }
+  }
+  @media(max-width:369px) {
+    & .challenge-training-scores > .challenge-training-gain { flex:1 0 100%; display:flex; justify-content:center; align-items:center; gap:6px; }
+    & .challenge-training-scores button strong { font-size:16px; }
+    & .challenge-training-scores button:last-of-type { justify-items:end; }
+  }
   & .task-challenge-result skill-activation > .ap-timing-summary { display:none; }
   & .task-challenge-result .challenge-opt-tabs { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 10px; }
   & .task-challenge-result .challenge-opt-tabs > button {
@@ -1006,29 +1145,6 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
 .event-difficulty[data-difficulty=expert] { /* Game semantics: difficulty identity. */ --difficulty:#aa365b; }
 .event-song-band { width:30px; height:18px; object-fit:contain; }
 
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .task-pairing { grid-template-columns:repeat(5,minmax(0,1fr)); margin:12px 0; gap:8px; overflow:visible; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .score-pair { border:1px solid var(--theme-border-soft); border-radius:8px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .score-pair[data-leader=true] { border-color:var(--tool-accent); }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .score-position { white-space:nowrap; font-size:12px; padding:4px 6px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-name { font-size:12px; font-weight:600; color:var(--tool-ink); line-height:1.4; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team :is(.tw-card-relation,.tw-card-source) { font-size:12px; line-height:1.4; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-body { padding:6px; gap:2px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-art { height:140px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .score-face--support .tw-card-art { height:90px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-relation { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .task-pairing[data-uniform-source] .tw-card-source { display:none; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .event-team-source { display:block; font-size:12px; color:var(--tool-muted); }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-meta { background:transparent; padding:0; gap:3px; max-width:calc(100% - 40px); flex-wrap:wrap; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-meta > span { position:static; margin:0; padding:1px; background:color-mix(in srgb,var(--theme-surface) 94%,transparent); border-radius:3px; min-height:0; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-meta img { width:17px!important; height:17px!important; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-meta .tw-card-band img { width:20px!important; height:17px!important; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-stat { font-size:12px!important; line-height:1.3; padding:2px 4px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-stat :is(.tw-card-stat-label,.tw-card-stat-value) { font-size:inherit; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-view[data-kind=support] .tw-card-mission { font-size:12px; bottom:5px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-bands { position:absolute; display:flex; right:5px; bottom:28px; gap:3px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-bands .tw-card-band { position:static; display:flex; align-items:center; padding:2px; border-radius:4px; background:color-mix(in srgb,var(--theme-surface) 94%,transparent); }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-bands img { width:27px!important; height:18px!important; object-fit:contain; }
-
 @media(min-width:1101px) {
   html[data-shell="sidebar"] .task-studio.task-studio.tool-design-system[data-tool-kind="event-efficiency"][data-tool-kind] .task-workbench.event-simple-view .event-action-dock {
     left:calc(var(--sidebar-width, 224px) + 24px); right:24px; width:auto;
@@ -1085,7 +1201,7 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
       min-height:26px; height:26px; padding:0 8px; font-size:12px; white-space:nowrap;
     }
     & .event-condition-summary > button svg { width:13px; height:13px; flex:none; }
-    & .event-alternatives {
+    & [data-yield-results][data-page=songs] .event-alternatives {
       position:sticky; top:calc(var(--header-height, 56px) + env(safe-area-inset-top, 0px)); z-index:30;
       padding:3px 10px;
       background:color-mix(in srgb,var(--theme-surface) 95%,transparent);
@@ -1109,39 +1225,14 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
     & .event-alternatives .task-event-plan-choice .task-event-chart-label { padding:0 4px; }
     & .event-result-actions { gap:6px; margin:6px 0 2px; }
     & .event-result-actions > button { min-height:28px; height:28px; padding:0 10px; font-size:12px; }
-    & .event-team-header { flex-wrap:nowrap; align-items:center; gap:4px; margin:2px 0 6px; }
-    & .event-team-header .event-metric-list.event-team-stats {
+    & .result-team-header { flex-wrap:nowrap; align-items:center; gap:4px; margin:2px 0 6px; }
+    & .result-team-header .event-metric-list.event-team-stats {
       flex:1 1 0; min-width:0; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; gap:4px;
     }
-    & .event-team-header .event-metric-list.event-team-stats::-webkit-scrollbar { display:none; }
-    & .event-team-header .event-metric-list.event-team-stats > div { flex:0 0 auto; padding:2px 6px; gap:3px; }
-    & .event-team-layout-toggle {
-      display:inline-grid; place-items:center; flex:none; margin-left:0;
-      width:26px; min-width:26px; height:26px; min-height:26px; padding:0;
-      border:1px solid var(--theme-border); border-radius:7px;
-      background:var(--theme-surface); color:var(--theme-accent);
-    }
-    & .event-team-layout-toggle[aria-pressed="true"] {
-      border-color:var(--theme-accent); background:var(--theme-action-soft);
-    }
+    & .result-team-header .event-metric-list.event-team-stats::-webkit-scrollbar { display:none; }
+    & .result-team-header .event-metric-list.event-team-stats > div { flex:0 0 auto; padding:2px 6px; gap:3px; }
     & .task-event-plan-result { scroll-margin-top:96px; padding:10px 10px; }
     & .task-challenge-result { padding:10px 10px; }
-    & .event-full-team skill-activation.activation-with-order { margin-block:4px 0; }
-    & .event-full-team .activation-order {
-      display:flex; align-items:center; justify-content:space-between; flex-wrap:nowrap; gap:6px;
-      padding:4px 0; margin:0;
-    }
-    & .event-full-team .activation-order-title { font-size:12px; white-space:nowrap; flex:none; }
-    & .event-full-team .activation-order .activation-order-chain {
-      flex:1 1 0; min-width:0; justify-content:center; gap:6px; max-width:none;
-    }
-    & .event-full-team .activation-order-chain > li { flex:0 0 26px; width:26px; }
-    & .event-full-team .activation-order-art { width:26px; height:26px; border-width:1.5px; }
-    & .event-full-team .activation-order-chain > li + li:before { right:calc(100% + 1px); top:13px; width:4px; }
-    & .event-full-team .activation-order-chain > li > b { display:none; }
-    & .event-full-team .activation-order .activation-order-open {
-      flex:none; min-height:26px; height:26px; padding:0 8px; gap:4px; font-size:12px;
-    }
     & .task-event-total-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 10px; }
     & .task-event-total-grid .event-plan-facts-bar { grid-column:1/-1; justify-content:space-between; }
     & .task-event-total-grid .event-plan-facts { text-align:left; }
@@ -1156,62 +1247,6 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
     & .event-challenge-totals { gap:4px 10px; padding-bottom:6px; margin-bottom:6px; }
     & .event-challenge-totals .event-plan-facts { grid-column:1/-1; text-align:left; }
     & .event-challenge-totals strong { font-size:15px; }
-    /* Mobile Plan A: default 5-column compact formation grid; toggle to detailed list */
-    & .event-full-team:not([data-mobile-layout="list"]) .task-pairing {
-      grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; margin:6px 0 8px;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .score-pair {
-      display:flex; flex-direction:column; gap:0; padding:0;
-      border:1px solid var(--theme-border-soft); border-radius:7px; overflow:hidden; background:var(--theme-surface);
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .score-pair[data-leader=true] {
-      border-color:var(--tool-accent); box-shadow:0 0 0 1px color-mix(in srgb,var(--tool-accent) 28%,transparent);
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .score-position {
-      padding:2px 2px; text-align:center; font-size:12px; line-height:1.25;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-art {
-      height:auto; aspect-ratio:1; border-radius:0;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true][data-kind=support] .tw-card-art {
-      height:auto; aspect-ratio:3/2; border-radius:0;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] :is(.tw-card-body,.tw-card-bands),
-    & .event-full-team:not([data-mobile-layout="list"]) .task-pair-links {
-      display:none;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-attribute {
-      top:2px; left:2px; right:auto; bottom:auto;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-attribute img {
-      width:14px!important; height:14px!important;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-rarity {
-      top:auto; left:auto; right:2px; bottom:2px;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-rarity img {
-      width:18px!important; height:11px!important; object-fit:contain;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat[data-field=awake],
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat[data-field=skillLevel],
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat[data-field=gekisouSkillLevel],
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-mission {
-      display:none;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat {
-      padding:0 3px; gap:1px; font-size:12px!important; line-height:1.15; border-radius:3px;
-      background:color-mix(in srgb,var(--theme-media-shade) 84%,transparent);
-      color:var(--theme-media-text);
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat[data-field=level] {
-      top:auto; right:auto; left:2px; bottom:2px;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat[data-field=rank] {
-      top:2px; right:2px; bottom:auto; left:auto;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat img {
-      width:10px!important; height:10px!important;
-    }
     & .task-event-rush-choices { grid-template-columns:minmax(0,1fr); gap:6px; }
     & .task-event-rush-song { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px 8px; padding:7px 9px; }
     & .task-quick-result .task-reward-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -1235,14 +1270,6 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
     & .event-dock-actions > .event-primary { flex:0 0 auto; padding-inline:14px; }
     & .event-dock-actions button { min-height:34px; font-size:12px; padding-inline:12px; }
   }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .task-pairing { grid-template-columns:minmax(0,1fr); gap:0; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .score-pair { display:grid; grid-template-columns:24px minmax(0,1fr) minmax(0,1fr); align-items:start; gap:6px 8px; padding:10px 0; border:0; border-bottom:1px solid var(--theme-border-soft); border-radius:0; background:none; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .score-position { grid-column:1; grid-row:1; padding:4px 0; background:none; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .score-face--member { grid-column:2; grid-row:1; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .score-face--support { grid-column:3; grid-row:1; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .task-pair-links { grid-column:2/-1; grid-row:2; justify-content:start; background:none; border:0; padding:0; min-height:0; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .tw-card-art { height:auto; aspect-ratio:4/3; border-radius:6px; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .score-face--support .tw-card-art { height:auto; aspect-ratio:3/2; }
 }
 
 @media(max-width:560px) {

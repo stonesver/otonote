@@ -21,10 +21,8 @@ export function setupEventWorkbenchView(host,{main,aside,conditionBody,current,c
  for(const s of ['[data-yield-hint]','[data-yield-goal-help]','[data-pool-hint]','[data-team-status]','[data-bonus]']){const n=q(s);if(n)advanced.append(n);}
  for(const n of [...planning.children])if(n!==planning.firstElementChild&&!n.contains(range)&&n!==songBasis&&!n.contains(q('[data-open-team-workspace="inventory"]')))advanced.append(n);
  planning.append(advanced);modalizeDetails(host,advanced);
- const challengeConditions=el('section',null,'task-condition-group task-challenge-conditions');challengeConditions.append(el('h3','冲榜配队条件'),q('[data-challenge-opt-scope]').closest('label'),q('[data-challenge-opt-objective]').closest('label'),el('p','活动能力加成计入出分；奖励加成不乘入歌曲分数。','task-input-note'));conditionBody.append(challengeConditions);
- challengeConditions.insertBefore(q('[data-challenge-opt-card-bands]'),q('[data-challenge-opt-objective]').closest('label'));
- const rushRewards=eventRewardOptions(host,'challengeOpt');challengeConditions.append(rushRewards.root);
- const challengeNotes=el('details',null,'task-event-advanced');challengeNotes.append(el('summary','冲榜计算范围与说明'));for(const n of [...challenge.children])if(n.tagName==='P'&&!n.hasAttribute('data-challenge-opt-song')&&!n.hasAttribute('data-challenge-opt-status'))challengeNotes.append(n);challengeConditions.append(challengeNotes);modalizeDetails(host,challengeNotes);
+ const rushRewards=eventRewardOptions(host,'challengeOpt');
+ const challengeNotes=el('details',null,'task-event-advanced');challengeNotes.append(el('summary','冲榜计算范围与说明'));for(const n of [...challenge.children])if(n.tagName==='P'&&!n.hasAttribute('data-challenge-opt-song')&&!n.hasAttribute('data-challenge-opt-status'))challengeNotes.append(n);modalizeDetails(host,challengeNotes);
  challenge.classList.add('task-challenge-result');main.append(challenge);challenge.querySelector('h3').textContent='活动曲冲榜';const challengeAction=q('[data-challenge-opt-run]').parentElement;challengeAction.classList.add('task-challenge-toolbar');main.insertBefore(challengeAction,tags);
  // The remaining song inputs are accessed through the standalone song picker.
  songInputs.hidden=true;
@@ -84,7 +82,7 @@ export function setupEventWorkbenchView(host,{main,aside,conditionBody,current,c
   }
   if(!rushChoices.children.length)rushChoices.append(el('p','本期活动曲暂不可用，请切换活动。'));
  }
- const presentation=setupEventPresentation(host,{main,aside,conditionBody,context,adjust,primary,manual,challengeConditions,rushSongs,reference,tags,empty,instant,continuation,updateRushSelection});
+ const presentation=setupEventPresentation(host,{main,aside,conditionBody,context,adjust,primary,manual,rushRewards:rushRewards.root,challengeNotes,rushSongs,reference,tags,empty,instant,continuation,updateRushSelection});
  function refresh(){
   const task=host.dataset.task,quick=task==='quick',rush=task==='challenge';
   yieldRewards.refresh();rushRewards.refresh();
@@ -98,8 +96,7 @@ export function setupEventWorkbenchView(host,{main,aside,conditionBody,current,c
   context.dataset.required=String(selectedOnly&&!track);songLabel.textContent=track?track.title:selectedOnly?'先选择要计算的谱面':'自动比较歌曲，寻找收益靠前的方案';difficulty.textContent=track?`${(host.draft.selectedDifficulty??'expert').toUpperCase()}${chart?.level?' · Lv.'+chart.level:''}`:'尚未选择单曲';difficulty.dataset.difficulty=host.draft.selectedDifficulty??'expert';difficulty.hidden=!track;songButton.textContent=track?'更换谱面':'选择谱面';
   if(!songRow.querySelector('.task-song-cover'))songRow.prepend(placeholder);else placeholder.remove();
   songHint.textContent=selectedOnly?'仅计算所选谱面':'按筛选范围自动比较';songHint.title=host.isTrial()?'': '在「歌曲」中筛选后续挑战曲，在「判档与后续挑战」中设置判档依据。';
-  primary.hidden=quick||rush;planning.hidden=quick||rush;manual.hidden=!quick;challengeConditions.hidden=!rush;summary.hidden=!quick;instant.hidden=!quick;const toolbar=q('.task-event-toolbar');if(toolbar)toolbar.hidden=quick||rush;challengeAction.hidden=!rush;
-  if(!host.classList.contains('event-simple-view')){if(rush&&accountButton.parentElement!==challengeConditions)challengeConditions.append(accountButton);else if(!rush&&accountButton.parentElement!==primary)primary.append(accountButton);}
+  primary.hidden=quick||rush;planning.hidden=quick||rush;manual.hidden=!quick;summary.hidden=!quick;instant.hidden=!quick;const toolbar=q('.task-event-toolbar');if(toolbar)toolbar.hidden=quick||rush;challengeAction.hidden=!rush;
   q('[data-yield-status]').hidden=quick||rush;q('[data-yield-results]').hidden=quick||rush;empty.hidden=quick||rush||!!q('[data-yield-results]').children.length;challenge.hidden=!rush;
   // These inputs retain their values across tasks; the rush task fixes the phase.
   q('[data-mode]').closest('label').hidden=rush;for(const s of ['[data-boost-wrap]','[data-cost-wrap]'])q(s).classList.toggle('task-rush-hidden',rush);

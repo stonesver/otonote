@@ -40,7 +40,7 @@ export function updateEventSummary(container,icon,labels) {
 }
 
 /** Unified collapsible two-column paper setup card + frosted floating dock; controllers own values. */
-export function setupEventPresentation(host,{main,aside,conditionBody,context,adjust,primary,manual,challengeConditions,rushSongs,reference,tags,empty,instant,continuation,updateRushSelection}) {
+export function setupEventPresentation(host,{main,aside,conditionBody,context,adjust,primary,manual,rushRewards,challengeNotes,rushSongs,reference,tags,empty,instant,continuation,updateRushSelection}) {
  const q=s=>host.querySelector(s), el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;};
  const svgIcon=(d,viewBox='0 0 16 16',circles=[])=>{const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox',viewBox);svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.6');svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');svg.setAttribute('aria-hidden','true');const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',d);svg.append(p);for(const [cx,cy,r] of circles){const c=document.createElementNS('http://www.w3.org/2000/svg','circle');c.setAttribute('cx',String(cx));c.setAttribute('cy',String(cy));c.setAttribute('r',String(r));svg.append(c);}return svg;};
  const button=(text,cls)=>{const n=el('button',text,cls);n.type='button';return n;};
@@ -136,11 +136,9 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  if(advHelp)yieldExtras.append(advHelp);
  teamExtra.append(cardBandFold,yieldExtras);
 
- const rushRewardsEl=challengeConditions.querySelector('.task-event-reward-options'),rushAdvHelp=challengeConditions.querySelector('.task-event-advanced');
  const rushExtras=el('div',null,'event-rush-extra'),rushExtrasRow=el('div',null,'event-extras-row');
- if(rushRewardsEl)rushExtrasRow.append(rushRewardsEl);
- if(rushAdvHelp)rushExtrasRow.append(rushAdvHelp);
- rushExtras.append(rushExtrasRow);
+ rushExtrasRow.append(rushRewards,challengeNotes);
+ rushExtras.append(rushExtrasRow,q('[data-challenge-opt-card-bands]'));
 
  const quickError=el('p',null,'event-input-error');quickError.setAttribute('role','status');
  const planHeader=el('header',null,'tc-plan-heading'),goalTitle=heading('goal','刷取计划');
@@ -160,7 +158,6 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  continuationSummary.append(el('span','判档与后续挑战'),el('small'),phaseAction);
  continuationFold.append(continuationSummary,phaseFields,continuation);
  colLeft.append(continuationFold);
- challengeConditions.classList.add('event-rush-options');
  context.querySelector('header h2').replaceWith(heading('song','歌曲'));
  rushSongs.querySelector('h2').replaceWith(heading('song','本期活动曲'));
  const challengeSongs=el('section',null,'tc-follow-songs');
@@ -237,13 +234,16 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
  if(sharedScope)context.querySelector('header').after(sharedScope.parentElement);
  const lineup=el('section',null,'tc-event-team'),lineupHeader=el('header',null,'tc-plan-heading');
  const growth=el('details',null,'tc-event-growth'),growthLabel=el('summary','编成与培养'),growthNote=el('span');
- growthLabel.append(growthNote);growth.append(growthLabel,teamExtra,rushExtras,challengeConditions);
+ growthLabel.append(growthNote);growth.append(growthLabel,teamExtra,rushExtras);
  lineupHeader.append(heading('team','队伍'),poolRow);
  lineup.append(lineupHeader,poolField,rushPoolField,reference,growth);
  columns.append(colLeft,colRight,lineup);
  const footer=el('footer',null,'tc-event-footer');
  footer.append(eventInfo,collapseBtn);
  setup.append(columns,footer);
+ const training=q('[data-challenge-opt-training-settings]');
+ rushPoolField.after(training);
+ const predicting=host.challengeOptimizer.predicting;
  adjust.remove();
 
  // Frosted bottom floating calculation dock
@@ -311,18 +311,6 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
    }
    activeSave()?.click();
  });
- const rushTabs=el('nav',null,'tc-result-nav');
- const rushOverview=button('推荐方案'),rushAnalysis=button('详细分析');
- rushTabs.append(rushOverview,rushAnalysis);
- const rushResults=q('[data-challenge-opt-results]');
- rushResults.before(rushTabs);
- function setRushPage(details){
-   rushResults.toggleAttribute('data-analysis',details);
-   rushOverview.setAttribute('aria-pressed',String(!details));
-   rushAnalysis.setAttribute('aria-pressed',String(details));
- }
- on(rushOverview,'click',()=>setRushPage(false));
- on(rushAnalysis,'click',()=>setRushPage(true));
  const pending=createTeamSearchPlaceholder();resultTitle.before(pending.element);
 
  const tabs=q('.task-subtabs'),quickAction=q('[data-event-task="quick"]');
@@ -452,6 +440,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   const segs=[selectedOptionText(eventSelect)];
   if(isRush){
    segs.push(selectedOptionText(q('[data-challenge-opt-scope]')),selectedOptionText(q('[data-challenge-opt-objective]')));
+   if(predicting())segs.push('养成预测');
   }else{
    segs.push(
     `${selectedOptionText(q('[data-pool]'))} · ${ordinary?`${q('[data-yield-budget]').value} 火`:`${q('[data-cost]').value} 挑战 pt`}`,
@@ -486,7 +475,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   setup.hidden=!isQuick&&collapsed;
   if(!hasResults || isRush){delete yieldResults.dataset.page;set(save,saveLabel);}
   const finished=state==='results'&&collapsed;
-  save.hidden=!finished;
+  save.hidden=!finished||isRush&&predicting()&&!activeSave();
   const parent=finished?actions:summary;
   if(modify.parentElement!==parent)parent.insertBefore(modify,finished?save:null);
   dockCopy.hidden=finished;
@@ -512,6 +501,7 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   lineup.hidden=isQuick;
   poolField.hidden=isQuick||isRush;
   rushPoolField.hidden=!isRush;
+  training.hidden=!isRush||q('[data-challenge-opt-scope]').value!=='owned';
   colRight.hidden=singleCol;
   columns.dataset.singleCol=String(singleCol);
   filters.hidden=isQuick||isRush||!ordinary||q('[data-yield-songs]').value==='selected';
@@ -527,9 +517,11 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   set(cardBandSummary.querySelector('small'),bandCount?`已筛选 ${bandCount} 项`:'不限');
   set(continuationSummary.querySelector('small'),[selectedOptionText(q('[data-yield-basis]')),trial||!ordinary?'':selectedOptionText(q('[data-yield-stages]')),showCont&&Number(q('[data-yield-starting]').value)?q('[data-yield-starting]').value+' pt':''].filter(Boolean).join(' · '));
   const rewards=q(isRush?'[data-challenge-opt-rewards]':'[data-yield-rewards]');
-  set(growthNote,[bandCount?'已筛选 '+bandCount+' 项':'',rewards?.checked?'已纳入奖励卡':''].filter(Boolean).join(' · ')||'限制、账号与奖励卡');
+  const trainingActive=isRush&&predicting();
+  if(isRush)rewards.closest('.task-event-reward-options').hidden=trainingActive;
+  set(growthNote,[bandCount?'已筛选 '+bandCount+' 项':'',trainingActive?'仅已持有卡':rewards?.checked?'已纳入奖励卡':''].filter(Boolean).join(' · ')||'限制、账号与奖励卡');
 
-  if(isRush&&accountButton&&!rushExtrasRow.contains(accountButton))rushAdvHelp?rushAdvHelp.before(accountButton):rushExtrasRow.append(accountButton);
+  if(isRush&&accountButton&&!rushExtrasRow.contains(accountButton))challengeNotes.before(accountButton);
   else if(!isRush&&accountButton&&!yieldExtras.contains(accountButton))advHelp?advHelp.before(accountButton):yieldExtras.append(accountButton);
 
   // Move shared calculation scope note cleanly alongside song card or right column in team mode
@@ -560,8 +552,6 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   poolWarn.title=needCards?(hasTeam?'可切换当前队伍':'卡库不足 5 成员/5 留影，请完善养成或切全卡库'):'';
 
   resultTitle.hidden=desktop.matches||isQuick||isRush||!hasResults;
-  rushTabs.hidden=!isRush||!hasResults;
-  if(rushTabs.hidden)setRushPage(false);
   q('.task-challenge-result').hidden=!isRush||!hasResults;
   if(finished)updateSave();
   for(const slot of feedbackSlots)slot.hidden=slot.dataset.progressTask!==(isRush?'challenge':'yield');

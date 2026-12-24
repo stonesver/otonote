@@ -6,7 +6,8 @@ import {hasApTimingInstructions} from './ap-timing-presentation.mjs';
 import {readCardBandConstraints,cardBandFilterSummary} from './card-band-constraints.mjs';
 import {scopeSummary,selectedChartScope} from './calculation-scope.mjs';
 import {eventRewardGrowthNote} from './event-reward-options.mjs';
-import {currentEventDraft,eventTeamSaveButton,createEventTeamView} from './event-team-view.mjs';
+import {currentEventDraft,eventTeamSaveButton,createEventTeamRoster} from './event-team-view.mjs';
+import {skillActivation} from './skill-activation-view.mjs';
 import {assertToolTeamCompatible} from './shared-team-context.mjs';
 import {createCalculationProgress} from './calculation-progress.mjs';
 import {createCalculationLiveUpdates,reconcileCalculationView} from './calculation-live-updates.mjs';
@@ -322,7 +323,6 @@ export function setupChallengeOptimizer(tool){
         if(!results.trainingCurrent||row.minimumScore!==row.maximumScore||row.apTimingPlan||row.delta!=null)card.append(chips);
         const song=resultSong(tool.data,tool.draft);
         if(song)card.append(song);
-        card.append(createEventTeamView(tool,row.draft,{mode:'challenge',eventId:Number(tool.q('event').value),summary:row}));
         const apply=el('button','应用队伍','ui-btn-soft');apply.type='button';apply.addEventListener('click',()=>{
           tool.teamWorkspaceContext.applyDraft(row.draft);tool.q('bonus-source').value='team';
           tool.q('team-status').textContent='已应用挑战出分候选（含队长、配对与养成）；奖励加成已按新队伍重算。稳定评分仍请按实打填写。';
@@ -331,7 +331,8 @@ export function setupChallengeOptimizer(tool){
         const actions=el('div',null,'event-result-actions');
         actions.hidden=projected;
         actions.append(apply,eventTeamSaveButton(row.draft,'挑战出分队伍'));
-        card.append(actions);
+        card.append(createEventTeamRoster(tool,row.draft,row,actions),
+          skillActivation(tool,row.draft,{mode:'challenge',eventId:Number(tool.q('event').value),summary:row}));
       }
       if(projected&&!reuse){
         const changed=row.draft.modifiers.planningResult.changedCards;

@@ -140,7 +140,6 @@ export function renderSkillActivation(root,result,data={}){
 if(typeof HTMLElement!=='undefined'&&typeof customElements!=='undefined'&&!customElements.get('skill-activation')){
 class SkillActivation extends HTMLElement {
   connectedCallback(){if(this.initialized)return;this.initialized=true;
-    if(hasApTimingInstructions(this.summaryResult?.apTimingPlan))this.append(apTimingSummary(this.summaryResult.apTimingPlan));
     const order=skillOrderSummary(this.data??{},this.payload?.draft,this.summaryResult);if(order)this.append(order);
     const details=el('details',null,'skill-activation');const summary=el('summary'),mark=el('span',null,'activation-mark');mark.setAttribute('aria-hidden','true');for(let i=0;i<5;i++)mark.append(el('i'));
     const summaryText=el('span',null,'activation-summary-text');summaryText.append(el('strong',say('查看技能发动','View skill activations')),el('small',say('发动顺序、技能条件与音符覆盖','Order, conditions and note coverage')));summary.append(mark,summaryText,el('span','⌄','activation-chevron'));details.append(summary);const body=el('div',null,'activation-body');details.append(body);this.append(details);
@@ -177,5 +176,7 @@ export function skillActivation(tool,draft,options={}){
   const chart=options.chart??data.charts?.find(c=>c.trackId===copy?.selectedSongId&&c.difficulty===copy?.selectedDifficulty);
   view.payload={rules:data.formalRules??data.rules,draft:copy,chart:options.conditionsOnly?null:chart,mode:options.mode??'ordinary',scenario:options.scenario,eventId:options.eventId,ranking:options.ranking,conditionsOnly:options.conditionsOnly};
   view.data.rangePayload=view.payload;
+  const timing=options.summary?.apTimingPlan;
+  if(hasApTimingInstructions(timing))(options.timingSummaryTarget??view).append(apTimingSummary(timing));
   view.result=options.result;view.summaryResult=options.summary;return view;
 }

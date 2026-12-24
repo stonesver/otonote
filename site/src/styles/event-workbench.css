@@ -627,9 +627,8 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
   & .event-alternatives .event-baseline-head > strong { font-size:13px; font-weight:700; color:var(--tool-ink); }
   & .event-alternatives .event-baseline-metrics { display:flex; flex-wrap:wrap; gap:6px 14px; font-size:12px; font-variant-numeric:tabular-nums; }
   & .event-alternatives .event-baseline-metrics b { color:var(--tool-ink); font-weight:700; }
-  & .event-team-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 10px; margin:2px 0 8px; }
-  & .event-team-header .event-metric-list.event-team-stats { margin:0; }
-  & .event-team-layout-toggle { display:none; }
+  & .result-team-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 10px; margin:2px 0 8px; }
+  & .result-team-header .event-metric-list.event-team-stats { margin:0; }
   & .event-footnote.ui-tip-disclosure { margin:8px 0 0; align-self:flex-end; }
   & .event-footnote.ui-tip-disclosure > summary { min-height:26px; padding:0 10px; font-size:12px; }
   & .event-result-filter-panel legend { font-size:12px; }
@@ -1155,29 +1154,6 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
 .event-difficulty[data-difficulty=expert] { /* Game semantics: difficulty identity. */ --difficulty:#aa365b; }
 .event-song-band { width:30px; height:18px; object-fit:contain; }
 
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .task-pairing { grid-template-columns:repeat(5,minmax(0,1fr)); margin:12px 0; gap:8px; overflow:visible; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .score-pair { border:1px solid var(--theme-border-soft); border-radius:8px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .score-pair[data-leader=true] { border-color:var(--tool-accent); }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .score-position { white-space:nowrap; font-size:12px; padding:4px 6px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-name { font-size:12px; font-weight:600; color:var(--tool-ink); line-height:1.4; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team :is(.tw-card-relation,.tw-card-source) { font-size:12px; line-height:1.4; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-body { padding:6px; gap:2px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-art { height:140px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .score-face--support .tw-card-art { height:90px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-relation { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .task-pairing[data-uniform-source] .tw-card-source { display:none; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .event-team-source { display:block; font-size:12px; color:var(--tool-muted); }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-meta { background:transparent; padding:0; gap:3px; max-width:calc(100% - 40px); flex-wrap:wrap; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-meta > span { position:static; margin:0; padding:1px; background:color-mix(in srgb,var(--theme-surface) 94%,transparent); border-radius:3px; min-height:0; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-meta img { width:17px!important; height:17px!important; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-meta .tw-card-band img { width:20px!important; height:17px!important; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-stat { font-size:12px!important; line-height:1.3; padding:2px 4px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-stat :is(.tw-card-stat-label,.tw-card-stat-value) { font-size:inherit; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-view[data-kind=support] .tw-card-mission { font-size:12px; bottom:5px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-bands { position:absolute; display:flex; right:5px; bottom:28px; gap:3px; }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-bands .tw-card-band { position:static; display:flex; align-items:center; padding:2px; border-radius:4px; background:color-mix(in srgb,var(--theme-surface) 94%,transparent); }
-.task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team .tw-card-bands img { width:27px!important; height:18px!important; object-fit:contain; }
-
 @media(min-width:1101px) {
   html[data-shell="sidebar"] .task-studio.task-studio.tool-design-system[data-tool-kind="event-efficiency"][data-tool-kind] .task-workbench.event-simple-view .event-action-dock {
     left:calc(var(--sidebar-width, 224px) + 24px); right:24px; width:auto;
@@ -1234,7 +1210,7 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
       min-height:26px; height:26px; padding:0 8px; font-size:12px; white-space:nowrap;
     }
     & .event-condition-summary > button svg { width:13px; height:13px; flex:none; }
-    & .event-alternatives {
+    & [data-yield-results][data-page=songs] .event-alternatives {
       position:sticky; top:calc(var(--header-height, 56px) + env(safe-area-inset-top, 0px)); z-index:30;
       padding:3px 10px;
       background:color-mix(in srgb,var(--theme-surface) 95%,transparent);
@@ -1258,39 +1234,14 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
     & .event-alternatives .task-event-plan-choice .task-event-chart-label { padding:0 4px; }
     & .event-result-actions { gap:6px; margin:6px 0 2px; }
     & .event-result-actions > button { min-height:28px; height:28px; padding:0 10px; font-size:12px; }
-    & .event-team-header { flex-wrap:nowrap; align-items:center; gap:4px; margin:2px 0 6px; }
-    & .event-team-header .event-metric-list.event-team-stats {
+    & .result-team-header { flex-wrap:nowrap; align-items:center; gap:4px; margin:2px 0 6px; }
+    & .result-team-header .event-metric-list.event-team-stats {
       flex:1 1 0; min-width:0; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; gap:4px;
     }
-    & .event-team-header .event-metric-list.event-team-stats::-webkit-scrollbar { display:none; }
-    & .event-team-header .event-metric-list.event-team-stats > div { flex:0 0 auto; padding:2px 6px; gap:3px; }
-    & .event-team-layout-toggle {
-      display:inline-grid; place-items:center; flex:none; margin-left:0;
-      width:26px; min-width:26px; height:26px; min-height:26px; padding:0;
-      border:1px solid var(--theme-border); border-radius:7px;
-      background:var(--theme-surface); color:var(--theme-accent);
-    }
-    & .event-team-layout-toggle[aria-pressed="true"] {
-      border-color:var(--theme-accent); background:var(--theme-action-soft);
-    }
+    & .result-team-header .event-metric-list.event-team-stats::-webkit-scrollbar { display:none; }
+    & .result-team-header .event-metric-list.event-team-stats > div { flex:0 0 auto; padding:2px 6px; gap:3px; }
     & .task-event-plan-result { scroll-margin-top:96px; padding:10px 10px; }
     & .task-challenge-result { padding:10px 10px; }
-    & .event-full-team skill-activation.activation-with-order { margin-block:4px 0; }
-    & .event-full-team .activation-order {
-      display:flex; align-items:center; justify-content:space-between; flex-wrap:nowrap; gap:6px;
-      padding:4px 0; margin:0;
-    }
-    & .event-full-team .activation-order-title { font-size:12px; white-space:nowrap; flex:none; }
-    & .event-full-team .activation-order .activation-order-chain {
-      flex:1 1 0; min-width:0; justify-content:center; gap:6px; max-width:none;
-    }
-    & .event-full-team .activation-order-chain > li { flex:0 0 26px; width:26px; }
-    & .event-full-team .activation-order-art { width:26px; height:26px; border-width:1.5px; }
-    & .event-full-team .activation-order-chain > li + li:before { right:calc(100% + 1px); top:13px; width:4px; }
-    & .event-full-team .activation-order-chain > li > b { display:none; }
-    & .event-full-team .activation-order .activation-order-open {
-      flex:none; min-height:26px; height:26px; padding:0 8px; gap:4px; font-size:12px;
-    }
     & .task-event-total-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 10px; }
     & .task-event-total-grid .event-plan-facts-bar { grid-column:1/-1; justify-content:space-between; }
     & .task-event-total-grid .event-plan-facts { text-align:left; }
@@ -1305,62 +1256,6 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
     & .event-challenge-totals { gap:4px 10px; padding-bottom:6px; margin-bottom:6px; }
     & .event-challenge-totals .event-plan-facts { grid-column:1/-1; text-align:left; }
     & .event-challenge-totals strong { font-size:15px; }
-    /* Mobile Plan A: default 5-column compact formation grid; toggle to detailed list */
-    & .event-full-team:not([data-mobile-layout="list"]) .task-pairing {
-      grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; margin:6px 0 8px;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .score-pair {
-      display:flex; flex-direction:column; gap:0; padding:0;
-      border:1px solid var(--theme-border-soft); border-radius:7px; overflow:hidden; background:var(--theme-surface);
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .score-pair[data-leader=true] {
-      border-color:var(--tool-accent); box-shadow:0 0 0 1px color-mix(in srgb,var(--tool-accent) 28%,transparent);
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .score-position {
-      padding:2px 2px; text-align:center; font-size:12px; line-height:1.25;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-art {
-      height:auto; aspect-ratio:1; border-radius:0;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true][data-kind=support] .tw-card-art {
-      height:auto; aspect-ratio:3/2; border-radius:0;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] :is(.tw-card-body,.tw-card-bands),
-    & .event-full-team:not([data-mobile-layout="list"]) .task-pair-links {
-      display:none;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-attribute {
-      top:2px; left:2px; right:auto; bottom:auto;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-attribute img {
-      width:14px!important; height:14px!important;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-rarity {
-      top:auto; left:auto; right:2px; bottom:2px;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-rarity img {
-      width:18px!important; height:11px!important; object-fit:contain;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat[data-field=awake],
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat[data-field=skillLevel],
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat[data-field=gekisouSkillLevel],
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-mission {
-      display:none;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat {
-      padding:0 3px; gap:1px; font-size:12px!important; line-height:1.15; border-radius:3px;
-      background:color-mix(in srgb,var(--theme-media-shade) 84%,transparent);
-      color:var(--theme-media-text);
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat[data-field=level] {
-      top:auto; right:auto; left:2px; bottom:2px;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat[data-field=rank] {
-      top:2px; right:2px; bottom:auto; left:auto;
-    }
-    & .event-full-team:not([data-mobile-layout="list"]) .tw-card-view[data-corners=true] .tw-card-stat img {
-      width:10px!important; height:10px!important;
-    }
     & .task-event-rush-choices { grid-template-columns:minmax(0,1fr); gap:6px; }
     & .task-event-rush-song { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px 8px; padding:7px 9px; }
     & .task-quick-result .task-reward-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -1384,14 +1279,6 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
     & .event-dock-actions > .event-primary { flex:0 0 auto; padding-inline:14px; }
     & .event-dock-actions button { min-height:34px; font-size:12px; padding-inline:12px; }
   }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .task-pairing { grid-template-columns:minmax(0,1fr); gap:0; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .score-pair { display:grid; grid-template-columns:24px minmax(0,1fr) minmax(0,1fr); align-items:start; gap:6px 8px; padding:10px 0; border:0; border-bottom:1px solid var(--theme-border-soft); border-radius:0; background:none; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .score-position { grid-column:1; grid-row:1; padding:4px 0; background:none; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .score-face--member { grid-column:2; grid-row:1; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .score-face--support { grid-column:3; grid-row:1; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .task-pair-links { grid-column:2/-1; grid-row:2; justify-content:start; background:none; border:0; padding:0; min-height:0; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .tw-card-art { height:auto; aspect-ratio:4/3; border-radius:6px; }
-  .task-studio.task-studio[data-tool-kind="event-efficiency"][data-tool-kind] .event-full-team[data-mobile-layout="list"] .score-face--support .tw-card-art { height:auto; aspect-ratio:3/2; }
 }
 
 @media(max-width:560px) {

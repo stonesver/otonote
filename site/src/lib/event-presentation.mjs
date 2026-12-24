@@ -314,18 +314,6 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
    }
    activeSave()?.click();
  });
- const rushTabs=el('nav',null,'tc-result-nav');
- const rushOverview=button('推荐方案'),rushAnalysis=button('详细分析');
- rushTabs.append(rushOverview,rushAnalysis);
- const rushResults=q('[data-challenge-opt-results]');
- rushResults.before(rushTabs);
- function setRushPage(details){
-   rushResults.toggleAttribute('data-analysis',details);
-   rushOverview.setAttribute('aria-pressed',String(!details));
-   rushAnalysis.setAttribute('aria-pressed',String(details));
- }
- on(rushOverview,'click',()=>setRushPage(false));
- on(rushAnalysis,'click',()=>setRushPage(true));
  const pending=createTeamSearchPlaceholder();resultTitle.before(pending.element);
 
  const tabs=q('.task-subtabs'),quickAction=q('[data-event-task="quick"]');
@@ -567,8 +555,6 @@ export function setupEventPresentation(host,{main,aside,conditionBody,context,ad
   poolWarn.title=needCards?(hasTeam?'可切换当前队伍':'卡库不足 5 成员/5 留影，请完善养成或切全卡库'):'';
 
   resultTitle.hidden=desktop.matches||isQuick||isRush||!hasResults;
-  rushTabs.hidden=!isRush||!hasResults;
-  if(rushTabs.hidden)setRushPage(false);
   q('.task-challenge-result').hidden=!isRush||!hasResults;
   if(finished)updateSave();
   for(const slot of feedbackSlots)slot.hidden=slot.dataset.progressTask!==(isRush?'challenge':'yield');

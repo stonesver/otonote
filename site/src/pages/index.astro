@@ -24,7 +24,7 @@ const href = (path: string) => import.meta.env.BASE_URL === "/" ? path : siteHre
 const entries = [
   { href: "/catalog/", title: en ? "Characters & cards" : "角色与卡牌", text: en ? "Members, snaps & growth" : "成员、留影与养成", count: `${catalog.characters.length} / ${catalog.memberCards.length + catalog.supportCards.length}`, toolKind: "" },
   { href: "/music/", title: en ? "Music & charts" : "歌曲与谱面", text: en ? "Songs, difficulty & charts" : "曲目、难度与谱面", count: String(catalog.musicTracks.length), toolKind: "" },
-  { href: "/tools/team/", title: en ? "Team Center" : "配队中心", text: en ? "Events, free play & arena" : "活动、自由演出与舞台", count: "", toolKind: "deck-builder" },
+  { href: "/tools/event-efficiency/", title: en ? "Team Center" : "配队中心", text: en ? "Events, free play & arena" : "活动、自由演出与舞台", count: "", toolKind: "deck-builder" },
   { href: "/tools/", title: en ? "Scoring tools" : "计分与攻略", text: en ? "Calculators & score analysis" : "分数估算、攻略工具", count: "", toolKind: "song-calculator" }
 ];
 const now = Date.now();

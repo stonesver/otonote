@@ -16,7 +16,7 @@ test('the cold entry contains usable navigation, styles, skeletons and retry bef
   assert.match(html, /<header[\s>]/);
   assert.match(html, /nav-my-tools/);
   assert.match(html, /配队中心/);
-  assert.equal((html.match(/data-loading-route="\/tools\/team\/"/g) ?? []).length, 1);
+  assert.equal((html.match(/data-loading-route="\/tools\/event-efficiency\/"/g) ?? []).length, 1);
   assert.match(html, /class="nav-primary nav-tool"[^>]*data-loading-route="\/tools\/song-ranking\/"/);
   assert.equal((html.match(/data-loading-route="\/tools\/song-ranking\/"/g) ?? []).length, 1);
   assert.doesNotMatch(html, /data-nav-workspace|data-playlist-workspace-open|data-account-hub-open/);

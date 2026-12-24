@@ -38,8 +38,8 @@ export const NAVIGATION_GROUPS = Object.freeze([
   { id: "tools", labelKey: "navTools", href: "/tools/", matchPrefixes: ["/tools/"],
     children: [
       { labelKey: "live2dWorkbench", href: "/tools/live2d/" },
-      { labelKey: "teamCenter", href: "/tools/team/", aliases: [
-        "/tools/deck-builder/", "/tools/song-calculator/", "/tools/event-efficiency/", "/tools/arena/", "/tools/ap-grade/"
+      { labelKey: "teamCenter", href: "/tools/event-efficiency/", aliases: [
+        "/tools/deck-builder/", "/tools/song-calculator/", "/tools/team/", "/tools/arena/", "/tools/ap-grade/"
       ] },
       { labelKey: "songRanking", href: "/tools/song-ranking/" },
       { labelKey: "gachaHistory", href: "/tools/gacha-history/" },

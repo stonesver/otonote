@@ -128,6 +128,12 @@ async function checkEventSettings(page, width) {
   await clickPinnedEventTab(page,'[data-event-task=challenge]');
   assert.ok(await follow.isHidden());
   assert.ok(await page.locator('.task-event-rush-songs').isVisible());
+  const growth=page.locator('.tc-event-growth');
+  if (!desktop) await growth.locator('summary').first().click();
+  const extras=await growth.locator('.event-extras-row:visible').boundingBox();
+  const bands=await growth.locator('[data-challenge-opt-card-bands]').boundingBox();
+  assert.ok(bands.y-extras.y-extras.height>=8,'leave space between reward settings and band filters');
+  if (!desktop) await growth.locator('summary').first().click();
   await page.locator('[data-event-task=team]').click();
 }
 
@@ -411,9 +417,12 @@ async function checkDesktopEventResults(browser,base){
   await page.locator('[data-challenge-opt-scope]').selectOption('selected',{force:true});
   await page.locator('[data-challenge-opt-objective]').selectOption('maximum_song_score',{force:true});
   await page.locator('[data-challenge-opt-run]').click();
+  // Live search can publish a single leader before the alternatives arrive.
+  await page.locator('[data-challenge-optimizer][aria-busy=false]').waitFor({timeout:90000});
   await page.locator('.event-action-dock.tc-finished').waitFor({timeout:90000});
   const choice=page.locator('.challenge-opt-tabs button').last();
   await choice.click();
+  assert.equal(await choice.getAttribute('aria-pressed'),'true');
   const rush=page.locator('.task-challenge-result');
   const selected=rush.locator('.challenge-opt-result:not([hidden])');
   assert.ok((await selected.locator('.challenge-opt-heading').innerText()).includes(await choice.getAttribute('data-score')));

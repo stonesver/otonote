@@ -391,7 +391,7 @@ body:has(.task-studio) .task-pairing .tw-card-stat[data-field=awake] :is(.tw-car
 .task-studio.task-studio .task-condition-group .event-context{display:flex;flex-direction:column;gap:12px;align-items:stretch}
 .task-studio.task-studio .task-condition-group .event-context label{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin:0;min-width:0;width:100%}
 .task-studio.task-studio .task-condition-group .event-context .tool-options{width:100%}
-.task-studio.task-studio .task-event-primary>label,.task-studio.task-studio .task-challenge-conditions>label,.task-studio.task-studio .task-event-planning-group>label{display:flex;flex-direction:column;gap:6px;margin-bottom:12px;align-items:stretch}
+.task-studio.task-studio .task-event-primary>label,.task-studio.task-studio .task-event-planning-group>label{display:flex;flex-direction:column;gap:6px;margin-bottom:12px;align-items:stretch}
 .task-studio.task-studio .task-event-toolbar{justify-content:space-between}
 .task-studio.task-studio .task-event-toolbar .event-primary,.task-studio.task-studio .task-challenge-toolbar .event-primary{background:var(--studio-accent);border-color:var(--studio-accent);color:var(--theme-on-accent);min-height:36px;padding:7px 12px}
 .task-studio.task-studio .task-condition-body [data-open-team-workspace=inventory]{background:transparent;border:0;padding:0;font-size:10px;min-height:24px;margin:8px 0}

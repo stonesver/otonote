@@ -15,7 +15,7 @@ OtoNote 是 BanG Dream! Our Notes 的非官方玩家资料站，提供角色与�
 | 找角色和卡牌 | [角色档案](https://ournotes.stonebg.cn/global/zh-CN/characters/) | 从角色进入相关资料，查看成员卡、留影和技能信息；也可使用站内搜索。 |
 | 找歌曲和谱面 | [音乐](https://ournotes.stonebg.cn/global/zh-CN/music/) | 查看曲目与难度，使用页面提供的音频或谱面预览；未提供的媒体不代表游戏中不存在。 |
 | 阅读剧情 | [剧情](https://ournotes.stonebg.cn/global/zh-CN/stories/) | 选择故事和章节；支持的章节可选取台词生成分享长图。 |
-| 配队与估分 | [配队中心](https://ournotes.stonebg.cn/global/zh-CN/tools/team/) | 按目标推荐编成，或用已有队伍比较谱面。 |
+| 配队与估分 | [配队中心](https://ournotes.stonebg.cn/global/zh-CN/tools/event-efficiency/) | 默认打开活动配队，可切换到自由演出或激奏舞台。 |
 | 查看歌曲排行 | [歌曲排行榜](https://ournotes.stonebg.cn/global/zh-CN/tools/song-ranking/) | 按统一基准比较歌曲，个人编成不会改变排行。 |
 | 查看抽卡记录 | [抽卡记录](https://ournotes.stonebg.cn/global/zh-CN/tools/gacha-history/) | 港澳台、EN、韩服 BHK 邮箱登录查询各池记录与出货图表，生成趣味分享图片。每次重新登录，不保存或积累历史；只包含官方本次返回的记录。 |
 | 核对资料版本 | [更新记录](https://ournotes.stonebg.cn/global/zh-CN/updates/) | 查看当前资料的游戏版本、生成时间与整理状态。 |

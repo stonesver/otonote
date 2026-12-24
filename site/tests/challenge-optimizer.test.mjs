@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {optimizeChallenge} from '../src/lib/challenge-optimizer.mjs';
 import {challengeTraining} from '../src/lib/challenge-training.mjs';
 import {findChallengeTrainingPlan} from '../src/lib/challenge-training-plan.mjs';
+import {trainingRequirements,trainingCost} from '../src/lib/challenge-training-cost.mjs';
 import {createEventEfficiency} from '../src/lib/scoring-rules/event-efficiency.mjs';
 import {createFormalSongCalculator} from '../src/lib/scoring-rules/formal-song-score.mjs';
 import {createFormationCalculator} from '../src/lib/scoring-rules/formation-power.mjs';
@@ -267,6 +268,70 @@ test('target search can replace a card, find a stronger intermediate rank and re
  assert.ok(result.plan.draft.slots.some(s=>s.supportCardId===id));
  const excluded=await findChallengeTrainingPlan({...input,target,teams:[result.plan.draft.slots],constraints:{excludedSupportIds:[id]}});
  assert.deepEqual(excluded,{plan:null,proven:true});
+});
+
+test('equal two-card plans prefer experience to an awakening even when both reach the line',async()=>{
+ const input=fixture(),{maximum}=challengeTraining(input);
+ const actual=input.inventory.growth=structuredClone(maximum.growth);
+ for(const id of ['member-card-1','member-card-2','member-card-3'])actual[id].level-=3;
+ actual['member-card-4'].rank=4;
+ const current=(await optimizeChallenge({...input,maxEvaluations:0})).results[0];
+ const target=current.value+45000;
+ const alternative=structuredClone(input.inventory);
+ for(const id of ['member-card-1','member-card-4'])alternative.growth[id]=maximum.growth[id];
+ assert.ok((await optimizeChallenge({...input,inventory:alternative,maxEvaluations:0})).results[0].value>=target);
+ const {plan,proven}=await findChallengeTrainingPlan({...input,target,currentBest:current.value,teams:[current.draft.slots]});
+ assert.equal(proven,true);
+ assert.equal(plan.draft.modifiers.planningResult.trainedCardCount,2);
+ assert.ok(plan.draft.modifiers.planningResult.changedCards.every(c=>c.changes.every(change=>change.field==='level')));
+ assert.ok(plan.trainingCost.exp.member>0);
+ assert.ok(plan.value>=target);
+});
+
+test('ticket and level preferences change the chosen upgrades without spending arena materials',async()=>{
+ const input=fixture(),id='member-card-2';
+ input.inventory.growth=challengeTraining(input).maximum.growth;
+ input.inventory.growth[id].rank=4;input.inventory.growth[id].skillLevel=4;
+ const before=structuredClone(input.inventory);
+ const current=(await optimizeChallenge({...input,maxEvaluations:0})).results[0];
+ const live=[{itemId:'ticket',amount:35,stage:4,usageKind:'skill_level'},
+  {itemId:'ticket',amount:40,stage:5,usageKind:'skill_level'},{itemId:'item-3',amount:40000,stage:5,usageKind:'skill_level'}];
+ const arena=[{itemId:'arena',amount:10,stage:5,usageKind:'skill_level'}];
+ const materials=trainingRequirements([{cardId:id,skillRefs:[{slot:'live',materialRequirements:live},{slot:'gekisou',materialRequirements:arena}],
+  materialSummary:[{itemId:'stars',stage:5,usageKind:'member_rank',amount:240},...arena,...live]}]);
+ const run=preference=>findChallengeTrainingPlan({...input,target:current.value+1,teams:[current.draft.slots],currentBest:current.value,preference,materials});
+ const normal=await run('materials'),save=await run('tickets');
+ assert.deepEqual(normal.plan.trainingCost.items,{ticket:40,'item-3':40000});
+ assert.deepEqual(save.plan.trainingCost.items,{stars:240});
+ assert.deepEqual(await run('levels'),{plan:null,proven:true});
+ assert.deepEqual(input.inventory,before);
+});
+
+test('material totals use the current level, separate support experience and add only new stages',()=>{
+ const {rules}=fixture(),formation=createFormationCalculator(rules);
+ const changes=[{field:'level',from:2,to:4},{field:'rank',from:1,to:3}];
+ const cost=trainingCost(rules,formation,[{id:'member-card-1',kind:'member',changes:[{field:'awake',from:2,to:3}]},
+  {id:'support-card-1',kind:'support',changes}],{
+  'member-card-1':[{field:'awake',stage:2,itemId:'item-3',amount:10000},{field:'awake',stage:3,itemId:'item-3',amount:20000}],
+  'support-card-1':[2,3,4].map(stage=>({field:'rank',stage,itemId:'support',amount:1}))});
+ assert.deepEqual(cost.exp,{member:0,support:350});
+ assert.deepEqual(cost.items,{'item-3':20000,support:2});
+});
+
+test('all-order target uses the lowest of the 120 scores and never exceeds the current level cap',async()=>{
+ const input=fixture();
+ const current=(await optimizeChallenge({...input,maxEvaluations:0})).results[0];
+ const target=current.maximumScore+1;
+ const {plan,proven}=await findChallengeTrainingPlan({...input,objective:'minimum_song_score',preference:'levels',target,
+  currentBest:current.value,teams:[current.draft.slots]});
+ assert.equal(proven,true);
+ assert.equal(plan.value,plan.minimumScore);
+ assert.ok(plan.scoreDistribution.outcomes.every(row=>row.score>=target));
+ assert.equal(plan.scoreDistribution.count,120);
+ assert.ok(plan.draft.modifiers.planningResult.changedCards.every(c=>c.changes.every(x=>x.field==='level')));
+ const full=(await optimizeChallenge({...input,inventory:challengeTraining(input).maximum,maxEvaluations:0})).results[0];
+ const impossible=await findChallengeTrainingPlan({...input,preference:'levels',target:full.value});
+ assert.deepEqual(impossible,{plan:null,proven:true});
 });
 
 test('challenge training reoptimizes only owned cards at their caps and retains real growth for comparison',async()=>{

@@ -1,4 +1,6 @@
 import {resultSong} from './workbench-team-view.mjs';
+import {artifact} from '../runtime/content.mjs';
+import {scoreThresholdProbability} from './scoring-rules/score-distribution.mjs';
 import {eventScoreSongs} from './scoring-rules/event-efficiency.mjs';
 import {hasApTimingInstructions} from './ap-timing-presentation.mjs';
 import {readCardBandConstraints,cardBandFilterSummary} from './card-band-constraints.mjs';
@@ -23,7 +25,28 @@ export function trainingVerdict(current,maximum,target,proven){
   return proven?`满养成仍差 ${trainingScore(target-maximum)} 分`:'暂未找到达标方案';
 }
 
-function trainingDetails(data,changed){
+export function trainingThreshold(target,reserve){
+  return reserve==='all'?target:target+Math.ceil(target*Number(reserve)/100);
+}
+
+function materialSummary({exp,items}){
+  const list=el('div',null,'challenge-training-cost');
+  const add=(name,n)=>{
+    const row=el('span'),label=el('span',name);
+    row.append(label,el('b',' × '+fmt(n)));list.append(row);
+    return label;
+  };
+  list.append(el('b','预计消耗'));
+  if(exp.member)add('成员经验',exp.member);
+  if(exp.support)add('留影经验',exp.support);
+  const labels=new Map(Object.entries(items).map(([id,n])=>[id,add(id,n)]));
+  if(labels.size)artifact('projection/database-shards/items-index.json').then(({records})=>{
+    for(const item of records)if(labels.has(item.id))labels.get(item.id).textContent=item.name;
+  }).catch(()=>list.append(el('span','道具名称加载失败，已显示编号')));
+  return list;
+}
+
+function trainingDetails(data,changed,cost){
   if(!changed.length)return el('small','这支队伍已满养成','challenge-training-complete');
   const details=el('details',null,'challenge-training-details'),summary=el('summary','养成明细');
   const tables=el('div'),counts=[];
@@ -58,6 +81,7 @@ function trainingDetails(data,changed){
   }
   summary.append(el('span',counts.join(' · ')));
   details.append(summary,tables);
+  if(cost)details.append(materialSummary(cost));
   return details;
 }
 
@@ -74,10 +98,10 @@ export function setupChallengeOptimizer(tool){
     return draft;};
   const predicting=()=>q('scope').value==='owned'&&q('training').checked;
   const provedBoth=()=>results.certifiedSearch?.bestProven&&results.trainingCurrent.certifiedSearch?.bestProven;
-  let showCurrent=false,showPlan=false,searchInput=null,planWorker=null,plan=null,planState='',planProgress='';
+  let showCurrent=false,showPlan=false,searchInput=null,planWorker=null,plan=null,planState='',planProgress='',minimumKnown=false;
   function clearPlan(){
     planWorker?.terminate();planWorker=null;plan=null;planState='';planProgress='';showPlan=false;
-    q('plan-panel').hidden=true;
+    minimumKnown=false;q('plan-panel').hidden=true;
   }
   function resetResults(){
     clearPlan();searchInput=null;
@@ -92,11 +116,18 @@ export function setupChallengeOptimizer(tool){
     q('plan-panel').hidden=!planState;
     q('plan-view').hidden=!plan||showPlan;
     const n=plan?.draft.modifiers.planningResult.trainedCardCount;
-    q('plan-count').textContent=plan?(n===0?'无需培养':(planState==='proven'?'最少培养 ':'培养 ')+n+' 张即可达标'):'';
+    q('plan-count').textContent=plan?(n===0?'无需培养':(minimumKnown?'最少培养 ':'培养 ')+n+' 张即可达标'):'';
+    const coverage=[],dist=plan?.scoreDistribution;
+    if(n&&!plan.trainingCost.stages&&!plan.trainingCost.skills)coverage.push('只需升级');
+    if(dist?.complete&&dist.kind==='skill_orders'){
+      const hits=Math.round(scoreThresholdProbability(dist,Number(q('target').value))*dist.count);
+      coverage.push(`技能顺序 ${hits} / ${dist.count} ${Number(q('reserve').value)>0?'达到原目标':'达标'}`);
+    }
+    q('plan-coverage').textContent=coverage.join(' · ');
     q('plan-status').textContent=({
-      running:planProgress||(plan?'正在查找更少张数的方案…':'正在逐张复算养成需求…'),
-      pausing:'正在暂停…',paused:plan?'已暂停，尚未确认最少张数':'已暂停，暂未找到达标方案',
-      proven:plan?'':'所选卡库在当前条件下无法达标',
+      running:minimumKnown?'正在比较同张数的材料消耗…':planProgress||(plan?'正在查找更少张数的方案…':'正在逐张复算养成需求…'),
+      pausing:'正在暂停…',paused:minimumKnown?'材料比较已暂停':plan?'已暂停，尚未确认最少张数':'已暂停，暂未找到达标方案',
+      proven:plan?'':q('preference').value==='levels'?'只升等级无法满足要求，可改为优先省材料':'所选卡库在当前条件下无法达标',
       finished:plan?'尚未确认最少张数':'暂未找到达标方案',
       error:planProgress
     })[planState]??'';
@@ -109,23 +140,40 @@ export function setupChallengeOptimizer(tool){
     if(results?.trainingCurrent){
       const current=results.trainingCurrent.results[0]?.value,maximum=results.results[0]?.value;
       const verdict=q('verdict'),meter=q('meter');
+      const timing=q('objective').value==='ap_timing';
+      q('all-orders').hidden=timing;
+      if(timing&&q('reserve').value==='all')q('reserve').value='0';
+      const reserve=q('reserve').value,all=reserve==='all';
+      const goal=invalid?0:target,threshold=trainingThreshold(goal,reserve);
+      const needPlan=all?results.trainingCurrent.results[0]?.minimumScore<goal:current<threshold;
+      q('plan-options').hidden=!goal||!Number.isFinite(maximum);
+      q('plan-threshold').textContent=all?'按正拍最低分判断':threshold>goal?`需达 ${fmt(threshold)} 分`:'';
       const extra=plan?.value-target;
-      verdict.textContent=error||(showPlan&&current<target
-        ?(extra>0?`方案超出目标 ${trainingScore(extra)} 分`:'方案刚好达标')
-        :trainingVerdict(current,maximum,target,provedBoth()));
-      verdict.dataset.met=String(!invalid&&target>0&&(current>=target||maximum>=target||showPlan));
-      const goal=invalid?0:target,scale=Math.max(current,maximum,goal);
+      if(goal&&showPlan&&needPlan)verdict.textContent=extra>0?`方案超出目标 ${trainingScore(extra)} 分`:'方案刚好达标';
+      else if(goal&&all)verdict.textContent=needPlan?'当前队伍部分顺序未达标':'当前队伍全部顺序均达标';
+      else if(goal&&threshold>goal)verdict.textContent=needPlan?`当前距预留线差 ${trainingScore(threshold-current)} 分`:'当前养成已满足预留分数';
+      else if(goal&&needPlan&&q('preference').value==='levels')verdict.textContent=`当前距目标差 ${trainingScore(goal-current)} 分`;
+      else verdict.textContent=error||trainingVerdict(current,maximum,target,provedBoth());
+      verdict.dataset.met=String(!!goal&&(!needPlan||showPlan||(!all&&maximum>=target&&threshold===target&&q('preference').value!=='levels')));
+      const scale=Math.max(current,maximum,goal);
       meter.style.setProperty('--current',100*current/scale+'%');
       meter.style.setProperty('--maximum',100*maximum/scale+'%');
       meter.style.setProperty('--goal',100*goal/scale+'%');
       meter.firstElementChild.hidden=!goal;
-      if(goal&&current<goal&&Number.isFinite(maximum))planControls();
+      if(goal&&needPlan&&Number.isFinite(maximum))planControls();
       else{
         if(planState)clearPlan();
         q('plan-run').hidden=true;
       }
     }
     return !invalid;
+  }
+  for(const field of [q('preference'),q('reserve')]){
+    field.addEventListener('change',event=>{
+      event.stopPropagation();
+      clearPlan();
+      if(results?.trainingCurrent)render();
+    });
   }
   for(const field of [q('target'),q('result-target')]){
     field.addEventListener('input',()=>{
@@ -167,13 +215,17 @@ export function setupChallengeOptimizer(tool){
         if(first||showPlan)viewPlan();else planControls();
         return;
       }
-      if(data.type==='plan-result'){finish(data.result.proven?'proven':'finished');return;}
+      if(data.type==='plan-minimum')minimumKnown=true;
+      if(data.type==='plan-result'){minimumKnown=data.result.proven;finish(data.result.proven?'proven':'finished');return;}
       if(data.type==='plan-paused')planState='paused';
       if(data.type==='plan-progress')planProgress=data.size
         ?`正在验证培养 ${data.size} 张的组合 · 已检查 ${fmt(data.checked)} 种`:'正在检查能否仅靠换队达标…';
       planControls();
     });
-    active.postMessage({...searchInput,type:'training-plan',target:Number(q('target').value),
+    const reserve=q('reserve').value;
+    active.postMessage({...searchInput,type:'training-plan',target:trainingThreshold(Number(q('target').value),reserve),
+      objective:reserve==='all'?'minimum_song_score':searchInput.objective,
+      preference:q('preference').value,materials:tool.data.trainingMaterials,
       currentBest:current.certifiedSearch?.bestProven?current.results[0].value:null,
       teams:[current.results[0],...results.results,...current.results.slice(1)].map(row=>row.draft.slots)});
   });
@@ -242,7 +294,7 @@ export function setupChallengeOptimizer(tool){
       const id=identity(row),signature=JSON.stringify([showPlan,row]),cached=articleCache.get(id),reuse=cached?.signature===signature;
       const card=reuse?cached.card:el('article',null,'challenge-opt-result task-event-plan-enter');
       const heading=reuse?cached.heading:el('h4',null,'challenge-opt-heading');
-      const label=showPlan?'达标方案':index===0?(visible.certifiedSearch?.bestProven?'最佳配队':'当前最佳候选'):`备选 ${index}`;
+      const label=showPlan?(q('reserve').value==='all'?'方案最低分':'达标方案'):index===0?(visible.certifiedSearch?.bestProven?'最佳配队':'当前最佳候选'):`备选 ${index}`;
       card.hidden=row!==selected;
       const title=`${label} · ${row.apTimingPlan?(hasApTimingInstructions(row.apTimingPlan)?'微操预计分':'正拍预计分'):maximum?'最高估计分':'平均估计分'}`;
       if(!reuse||cached.title!==title)heading.textContent=`${title}\n${fmt(row.value)}`;
@@ -284,7 +336,7 @@ export function setupChallengeOptimizer(tool){
       if(projected&&!reuse){
         const changed=row.draft.modifiers.planningResult.changedCards;
         if(changed.length||!showPlan){
-          const details=trainingDetails(tool.data,changed);
+          const details=trainingDetails(tool.data,changed,showPlan?row.trainingCost:null);
           if(showPlan)details.open=true;
           card.append(details);
         }

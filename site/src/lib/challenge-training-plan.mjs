@@ -1,4 +1,5 @@
 import {challengeTraining,projectTrainingRow} from './challenge-training.mjs';
+import {trainingCost,compareTrainingPlans} from './challenge-training-cost.mjs';
 import {prepareEventSearchInput} from './event-search-input.mjs';
 import {searchEventFormations} from './event-formation-search.mjs';
 import {createCandidateEvaluator} from './formation-candidate-evaluator.mjs';
@@ -54,9 +55,9 @@ function* combinations(ids,variants,index=0,changes={},allMax=true){
 }
 
 export async function findChallengeTrainingPlan({rules,eventId,draft,chart,inventory,constraints={},objective='maximum_song_score',
- target,teams=[],currentBest,yieldControl=async()=>{},onPlan=()=>{},onProgress=()=>{}}){
+ target,teams=[],currentBest,materials={},preference='materials',yieldControl=async()=>{},onPlan=()=>{},onProgress=()=>{},onMinimum=()=>{}}){
  const scope='owned',actual=inventory.growth;
- const {maximum:{growth:caps}}=challengeTraining({rules,draft,inventory});
+ const {maximum:{growth:full}}=challengeTraining({rules,draft,inventory});
  ({draft}=prepareEventSearchInput({rules,draft,scope,inventory}));
  draft.modifiers.event={id:eventId,sourceReleaseId:rules.sourceReleaseId};
  delete draft.modifiers.apTimingPlan;
@@ -65,9 +66,25 @@ export async function findChallengeTrainingPlan({rules,eventId,draft,chart,inven
  const eventAdapters=[model.challengeAdapter(rules)],performanceScenario=draft.modifiers.performanceScenario;
  const formation=createFormationCalculator(rules,{eventAdapters});
  const scorer=createCandidateEvaluator({rules,chart,objective,eventAdapters,performanceScenario},{calculator:formation});
+ const levels={},preferred={};
+ for(const kind of ['member','support'])for(const id of pool[kind+'CardIds']){
+  const member=kind==='member',card=formation.card(id,kind);
+  const {level}=formation.resolveGrowth(card,member?'Member':'Support',{...actual[id],level:undefined});
+  levels[id]={...actual[id],level};
+  preferred[id]=preference==='tickets'
+   ?{...full[id],...(member?{skillLevel:actual[id].skillLevel}:{})}
+   :{...levels[id],...(member?{skillLevel:full[id].skillLevel}:{})};
+ }
+ const caps=preference==='levels'?levels:full;
+ const tiers=preference==='levels'?[levels]:[levels,preferred,full];
  const ids=[...pool.memberCardIds,...pool.supportCardIds].filter(id=>increased(actual[id],caps[id]));
  const eligible=new Set([...pool.memberCardIds,...pool.supportCardIds]);
  const candidate=(slots,growth)=>({...draft,slots,modifiers:{...draft.modifiers,growth}});
+ const search=(growth,required=constraints)=>searchEventFormations({
+  rules,chart,scope,inventory:pool,constraints:required,objective,eventAdapters,
+  draft:candidate(draft.slots,growth),targetScore:target,topN:1,maxEvaluations:0,partitionCards:true,
+  scoreBoundOptions:{jointPowerBound:true},yieldControl
+ });
  let best=null;
  // A fast witness for the player. Power only orders the trials. Every accepted
  // change has to pass a full song replay, including a fresh AP timing plan.
@@ -87,17 +104,21 @@ export async function findChallengeTrainingPlan({rules,eventId,draft,chart,inven
   })).sort((a,b)=>b.power-a.power);
   for(const {id} of changes)await tryChange(id,actual[id]);
   const remaining=selected.filter(id=>increased(actual[id],growth[id]));
-  if(best&&remaining.length>=count(best))return;
-  for(const id of remaining){
+  if(best&&remaining.length>count(best))return;
+  // Try saving scarce materials across the entire team while levels can
+  // still compensate. Trimming levels card by card first can force a rank-up.
+  const fields=preference==='tickets'?['skillLevel','awake','rank']:['awake','rank','skillLevel'];
+  for(const field of fields)for(const id of remaining){
+   if(growth[id][field]===actual[id][field])continue;
    const member=actual[id].awake!=null,card=formation.card(id,member?'member':'support');
-   for(const field of member?['awake','rank','skillLevel']:['rank']){
-    for(let n=actual[id][field];n<growth[id][field];n++){
-     const next={...growth[id],[field]:n};
-     const limit=formation.resolveGrowth(card,member?'Member':'Support',{...next,level:undefined}).level;
-     next.level=Math.min(next.level,limit);
-     if(await tryChange(id,next))break;
-    }
+   for(let n=actual[id][field];n<growth[id][field];n++){
+    const next={...growth[id],[field]:n};
+    const limit=formation.resolveGrowth(card,member?'Member':'Support',{...next,level:undefined}).level;
+    next.level=Math.min(next.level,limit);
+    if(await tryChange(id,next))break;
    }
+  }
+  for(const id of remaining){
    let lo=actual[id].level;
    while(lo<growth[id].level){
     const level=Math.floor((lo+growth[id].level)/2);
@@ -109,7 +130,10 @@ export async function findChallengeTrainingPlan({rules,eventId,draft,chart,inven
   },plan:{mode:'target',targets:growth}});
   const result=candidate(slots,growth);
   if(score.apTimingPlan)result.modifiers.apTimingPlan=score.apTimingPlan;
-  best=projectTrainingRow(rules,scenario,{...score,draft:result});
+  const row=projectTrainingRow(rules,scenario,{...score,draft:result});
+  row.trainingCost=trainingCost(rules,formation,row.draft.modifiers.planningResult.changedCards,materials);
+  if(best&&compareTrainingPlans(row,best,preference)>=0)return;
+  best=row;
   onPlan(best);
  }
 
@@ -118,8 +142,11 @@ export async function findChallengeTrainingPlan({rules,eventId,draft,chart,inven
   const selected=teamIds(slots),signature=selected.join('|');
   if(seen.has(signature)||!selected.every(id=>eligible.has(id)))continue;
   seen.add(signature);
-  await refine(slots,caps);
-  if(best&&count(best)<=1)break;
+  for(const tier of tiers){
+   await refine(slots,tier);
+   if(best&&count(best)===1&&!best.trainingCost.stages&&!best.trainingCost.skills)break;
+  }
+  if(best&&count(best)===0)return {plan:best,proven:true};
  }
  // Check smaller card counts across the whole filtered inventory, including
  // leaders, cards and pairings absent from both initial recommendations.
@@ -129,12 +156,27 @@ export async function findChallengeTrainingPlan({rules,eventId,draft,chart,inven
   if(!alternatives.has(id))alternatives.set(id,[...cardTargets(formation,id,actual[id],caps[id],false)]);
   return alternatives.get(id);
  }
+ // With fixed skills and ranks the level cap can bound the entire collection.
+ // Check dominance before using that shortcut to reject a level-only request.
+ if(!best&&preference==='levels'&&!performanceScenario&&ids.every(id=>variants(id).length===1)){
+  const atCap=await search(levels);
+  if(atCap.targetExcluded)return {plan:null,proven:true};
+  if(atCap.results.length)await refine(atCap.results[0].draft.slots,levels);
+ }
  let checked=0;
  const firstSize=currentBest!=null&&currentBest<target?1:0;
- for(let size=firstSize;size<=(best?count(best)-1:Math.min(ids.length,10));size++){
-  for(const maxOnly of [true,false]){
-   if(!size&&!maxOnly)break;
-   for(const subset of subsets(ids,size)){
+ for(let size=firstSize;size<=(best?count(best):Math.min(ids.length,10));size++){
+  // A full sweep of the lower cardinalities proves the count. At the winning
+  // count continue comparing the inexpensive tiers, without claiming a global
+  // optimum for every possible allocation of materials.
+  if(best&&count(best)===size)onMinimum();
+  for(const tier of size?[...tiers,null]:[caps]){
+   if(best&&count(best)===size){
+    if(!tier||tier!==levels&&!best.trainingCost.stages&&!best.trainingCost.skills)break;
+   }
+   const trainable=tier?ids.filter(id=>increased(actual[id],tier[id])):ids;
+   for(const subset of subsets(trainable,size)){
+    if(size&&tier&&tier!==levels&&subset.every(id=>!increased(levels[id],tier[id])))continue;
     // All smaller cardinalities have already failed. Every upgraded card
     // must be on the team, so exclude partitions which omit any of them.
     const members=new Set([...(constraints.requiredMemberIds??[]),...subset.filter(id=>actual[id].awake!=null)]);
@@ -143,20 +185,22 @@ export async function findChallengeTrainingPlan({rules,eventId,draft,chart,inven
     if(constraints.leaderId)members.add(constraints.leaderId);
     if(members.size>5||supports.size>5||new Set([...members].map(id=>formation.card(id,'member')._characterID)).size!==members.size)continue;
     const required={...constraints,requiredMemberIds:[...members],requiredSupportIds:[...supports]};
-    const options=maxOnly?[Object.fromEntries(subset.map(id=>[id,caps[id]]))]:combinations(subset,variants);
+    const options=tier?[Object.fromEntries(subset.map(id=>[id,tier[id]]))]:combinations(subset,variants);
     for(const changes of options){
-     onProgress({size,checked});
+     if(!best||count(best)>size)onProgress({size,checked});
      await yieldControl();
      const growth={...actual,...changes};
-     const result=await searchEventFormations({rules,chart,scope,inventory:pool,constraints:required,objective,eventAdapters,
-      draft:candidate(draft.slots,growth),targetScore:target,topN:1,maxEvaluations:0,partitionCards:true,
-      scoreBoundOptions:{jointPowerBound:true},yieldControl});
+     const result=await search(growth,required);
      checked++;
      if(result.results.length){
+      const wasLarger=!best||count(best)>size;
       await refine(result.results[0].draft.slots,growth);
-      return {plan:best,proven:Boolean(best&&count(best)<=size)};
+      if(!best||count(best)>size)return {plan:best,proven:false};
+      if(!size||!tier)return {plan:best,proven:true};
+      if(wasLarger)onMinimum();
+      continue;
      }
-     if(!result.targetExcluded)return {plan:best,proven:false};
+     if(!result.targetExcluded)return {plan:best,proven:Boolean(best&&count(best)===size)};
     }
    }
   }

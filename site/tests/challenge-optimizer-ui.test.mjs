@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {setupChallengeOptimizer,trainingVerdict} from '../src/lib/challenge-optimizer-ui.mjs';
+import {setupChallengeOptimizer,trainingVerdict,trainingThreshold} from '../src/lib/challenge-optimizer-ui.mjs';
 import {installProgressDom} from './helpers/progress-dom.mjs';
+
+test('training reserve rounds up to whole points and preserves the original goal for all orders',()=>{
+ assert.equal(trainingThreshold(7000000,'0'),7000000);
+ assert.equal(trainingThreshold(7000000,'1'),7070000);
+ assert.equal(trainingThreshold(352926,'3'),363514);
+ assert.equal(trainingThreshold(101,'5'),107);
+ assert.equal(trainingThreshold(12345,'all'),12345);
+});
 
 test('challenge controls remain functional after moving outside the result panel',t=>{
  const nodes=new Map(),node=key=>{if(!nodes.has(key))nodes.set(key,{value:'',listeners:{},hidden:false,textContent:'',children:[],addEventListener(type,fn){this.listeners[type]=fn;},setAttribute(){},append(...children){this.children.push(...children);},prepend(...children){this.children.unshift(...children);},removeChild(n){this.children.splice(this.children.indexOf(n),1);},insertBefore(n,anchor){if(this.children.includes(n))this.removeChild(n);this.children.splice(anchor?this.children.indexOf(anchor):this.children.length,0,n);},replaceChildren(...children){this.children=children;}});return nodes.get(key);};

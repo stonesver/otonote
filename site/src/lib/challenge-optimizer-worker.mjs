@@ -11,6 +11,7 @@ async function runPlan(input){
  let lastUpdate=-Infinity,deadline=startedAt+6000;
  const result=await findChallengeTrainingPlan({...input,
   onPlan:plan=>self.postMessage({type:'plan',plan}),
+  onMinimum:()=>self.postMessage({type:'plan-minimum'}),
   onProgress:progress=>{
    if(performance.now()-lastUpdate<250)return;
    lastUpdate=performance.now();

@@ -854,6 +854,14 @@ html[data-shell] .task-studio.task-studio.tool-design-system[data-tool-kind="eve
     & output:empty { display:none; }
     & output[data-met=true] { color:var(--theme-success-ink); font-weight:600; }
     & output[data-met=true]::before { content:'✓'; margin-right:6px; }
+    & button { justify-self:start; }
+  }
+  & .challenge-training-plan {
+    grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px;
+    border-top:1px solid var(--theme-border-soft); padding-top:12px; color:var(--tool-muted); font-size:13px;
+    & strong { color:var(--theme-success-ink); font-size:15px; font-weight:600; }
+    & :is(strong,span):empty { display:none; }
+    & button { margin-left:auto; }
   }
   & [data-challenge-opt-forecast]:not([hidden]) ~ [data-challenge-opt-results] {
     & .tc-song-recap { grid-row:1; border-top:0; padding:4px 0; }

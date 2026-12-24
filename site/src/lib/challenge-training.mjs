@@ -1,5 +1,10 @@
 import {resolveGrowthScenario,prepareGrowthCandidate} from './scoring-rules/growth-scenarios.mjs';
 
+export function projectTrainingRow(rules,scenario,row){
+ const {targetDraft}=prepareGrowthCandidate(rules,scenario,row.draft);
+ return {...row,draft:targetDraft,delta:null,comparison:null};
+}
+
 // Both searches use the saved collection, never a previous team's growth or
 // temporary reward cards. The arena skill has no effect on challenge songs.
 export function challengeTraining({rules,draft,inventory}){
@@ -14,10 +19,7 @@ export function challengeTraining({rules,draft,inventory}){
   current:{...scenario.inventory,growth:inventory.growth},
   maximum:{...scenario.inventory,growth:targets},
   project(result){
-   return {...result,results:result.results.map(row=>{
-    const {targetDraft}=prepareGrowthCandidate(rules,scenario,row.draft);
-    return {...row,draft:targetDraft,delta:null,comparison:null};
-   })};
+   return {...result,results:result.results.map(row=>projectTrainingRow(rules,scenario,row))};
   }
  };
 }

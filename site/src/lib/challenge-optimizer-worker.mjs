@@ -1,8 +1,33 @@
 import {createChallengeSearchSession} from './challenge-optimizer.mjs';
 import {challengeTraining} from './challenge-training.mjs';
+import {findChallengeTrainingPlan} from './challenge-training-plan.mjs';
 import {createCalculationScheduler} from './calculation-scheduler.mjs';
 let jobs=[],running=false,paused=false,startedAt=0;
-let yieldControl;
+let yieldControl,resumePlan;
+
+// A separate worker owns the target query. Keep its search position while the
+// player reviews the first feasible team or switches between score views.
+async function runPlan(input){
+ let lastUpdate=-Infinity,deadline=startedAt+6000;
+ const result=await findChallengeTrainingPlan({...input,
+  onPlan:plan=>self.postMessage({type:'plan',plan}),
+  onProgress:progress=>{
+   if(performance.now()-lastUpdate<250)return;
+   lastUpdate=performance.now();
+   self.postMessage({type:'plan-progress',...progress});
+  },
+  async yieldControl(){
+   await yieldControl();
+   if(!paused&&performance.now()<deadline)return;
+   await new Promise(resolve=>{
+    resumePlan=resolve;
+    self.postMessage({type:'plan-paused'});
+   });
+   deadline=Infinity;
+  }
+ });
+ self.postMessage({type:'plan-result',result});
+}
 
 function publish(type){
  const [primary,current]=jobs;
@@ -63,6 +88,7 @@ function createJob(input,label='',project=result=>result){
 }
 
 self.addEventListener('message',async({data})=>{
+ if(data.type==='resume-plan'){paused=false;resumePlan?.();resumePlan=null;return;}
  if(data.type==='pause'){paused=true;return;}
  if(data.type==='resume'){paused=false;await run();return;}
  if(running)return;
@@ -74,6 +100,7 @@ self.addEventListener('message',async({data})=>{
   input.chart=await response.json();
   yieldControl=createCalculationScheduler();
   startedAt=performance.now();
+  if(data.type==='training-plan'){await runPlan(input);return;}
   if(training&&input.scope==='owned'){
    const {current,maximum,project}=challengeTraining(input);
    jobs=[createJob({...input,inventory:maximum,rewardCards:[]},'满养成',project),

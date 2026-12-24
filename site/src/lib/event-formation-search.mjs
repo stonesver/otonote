@@ -17,7 +17,7 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
   compareCandidates = (a,b) => b.value-a.value, rankCandidates = compareCandidates, maxEvaluations = 24, topN = 3,
   signal, yieldControl = async () => {}, onProgress = () => {}, scoreCache,
   pairCache, pairCacheKey, modelCache, scoreCounters, baselineResult, bonusCeiling, scoreBoundOptions = {}, proofCount = topN, includeTieScoreBound = true,
-  shouldPause = () => false, onContinuation, partitionCards = false }) {
+  shouldPause = () => false, onContinuation, partitionCards = false, targetScore }) {
   if (!Number.isInteger(maxEvaluations) || maxEvaluations < 0) throw new Error('Invalid event search budget');
   if (!Number.isInteger(topN) || topN < 1 || topN > 100) throw new Error('Invalid event result limit');
   if (!Number.isInteger(proofCount) || proofCount < 1 || proofCount > topN) throw new Error('Invalid event proof count');
@@ -209,6 +209,9 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
   const run = async () => {
     const startedExpanded=expanded;
     while (queue.length && !signal?.aborted && !shouldPause() && (!maxEvaluations || expanded-startedExpanded < maxEvaluations)) {
+      // A training feasibility query needs one witness, not a ranking.
+      // Equality must survive even for an unrounded expected score.
+      if (targetScore != null && remaining().value < targetScore) { clear(); break; }
       const retained = best(), worst = retained[proofCount-1];
       if (worst && compareCandidates(remaining(), worst) >= 0) { clear(); break; }
       const state = queue.pop();
@@ -249,6 +252,7 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
         for (const key of results.keys()) if (!keep.has(key)) results.delete(key);
       }
       expanded++;
+      if (targetScore != null && best()[0]?.value >= targetScore) break;
       const cutoff=!bonusFor && scoreBoundOptions.jointPowerBound ? best()[proofCount-1]?.value??-Infinity : -Infinity;
       // Include/exclude splits are disjoint and cover the complete parent
       // domain. Resolve card sets before enumerating their support pairings:
@@ -276,6 +280,10 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
       await yieldControl();
     }
     const retained=best();
+    if (targetScore != null) {
+      const met = retained[0]?.value >= targetScore;
+      return { results:met ? retained : [], targetExcluded:!met && !queue.length, evaluated, expanded };
+    }
     if (queue.length && retained[proofCount-1] && compareCandidates(remaining(), retained[proofCount-1]) >= 0) clear();
     const complete=!queue.length;
     const upper=remaining();

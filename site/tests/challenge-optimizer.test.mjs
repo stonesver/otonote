@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {optimizeChallenge} from '../src/lib/challenge-optimizer.mjs';
 import {challengeTraining} from '../src/lib/challenge-training.mjs';
+import {findChallengeTrainingPlan} from '../src/lib/challenge-training-plan.mjs';
 import {createEventEfficiency} from '../src/lib/scoring-rules/event-efficiency.mjs';
 import {createFormalSongCalculator} from '../src/lib/scoring-rules/formal-song-score.mjs';
 import {createFormationCalculator} from '../src/lib/scoring-rules/formation-power.mjs';
@@ -203,6 +204,69 @@ test('trial song search scores the current team with the trial attribute and eve
   const result=await optimizeChallenge({...input,scope:'selected'});
   assert.ok(result.results[0].value>0);
   assert.equal(result.results[0].draft.modifiers.event.id,1);
+});
+
+test('target planning replays the unrounded average and reduces a single card to the needed level',async()=>{
+ const input={...fixture(),objective:'expected_song_score'};
+ input.draft.modifiers.tgwCardRank=2;
+ const before=structuredClone({draft:input.draft,inventory:input.inventory});
+ const current=(await optimizeChallenge({...input,maxEvaluations:0})).results[0];
+ const target=Math.floor(current.value)+1;
+ const {plan,proven}=await findChallengeTrainingPlan({...input,target,teams:[current.draft.slots],currentBest:current.value});
+ assert.equal(proven,true);
+ assert.equal(plan.orderCount,120);
+ assert.ok(plan.value>=target);
+ const {changedCards}=plan.draft.modifiers.planningResult;
+ assert.equal(changedCards.length,1);
+ assert.deepEqual(changedCards[0].changes,[{field:'level',from:1,to:2}]);
+ const model=createEventEfficiency({tables:input.rules.tables,sourceReleaseId:input.rules.sourceReleaseId,eventId:1});
+ const song=createFormalSongCalculator(input.rules,input.chart,{eventAdapters:[model.challengeAdapter(input.rules)]});
+ assert.equal(song.calculate(plan.draft).expectedScore,plan.value);
+ assert.equal(plan.draft.modifiers.tgwCardRank,2);
+ assert.deepEqual({draft:input.draft,inventory:input.inventory},before);
+});
+
+test('minimum count excludes smaller subsets, accepts equality and checks zero changes without a certificate',async()=>{
+ const input=fixture();
+ const {maximum}=challengeTraining(input);
+ const full=(await optimizeChallenge({...input,inventory:maximum,maxEvaluations:0})).results[0];
+ input.inventory.growth=structuredClone(maximum.growth);
+ for(const id of ['member-card-1','member-card-2'])input.inventory.growth[id].level-=3;
+ const sizes=new Set();
+ const {plan,proven}=await findChallengeTrainingPlan({...input,target:full.value,teams:[full.draft.slots],onProgress:p=>sizes.add(p.size)});
+ assert.deepEqual([...sizes],[0,1]);
+ assert.equal(proven,true);
+ assert.equal(plan.value,full.value);
+ assert.equal(plan.draft.modifiers.planningResult.trainedCardCount,2);
+ const current=(await optimizeChallenge({...input,maxEvaluations:0})).results[0];
+ const zero=await findChallengeTrainingPlan({...input,target:current.value});
+ assert.equal(zero.proven,true);
+ assert.deepEqual(zero.plan.draft.modifiers.planningResult.changedCards,[]);
+});
+
+test('target search can replace a card, find a stronger intermediate rank and respect the selected pool',async()=>{
+ const input=fixture(),id='support-card-6';
+ input.inventory.supportCardIds.push(id);
+ input.inventory.growth[id]={level:1,rank:1};
+ const {maximum}=challengeTraining(input);
+ const bonus=input.rules.tables.EventEffect[1];
+ bonus._supportCardId=6;
+ bonus._rank3EffectValue=90000;
+ input.inventory.growth={...maximum.growth,[id]:{level:1,rank:1}};
+ const formation=createFormationCalculator(input.rules);
+ const level=formation.resolveGrowth(formation.card(id,'support'),'Support',{rank:3}).level;
+ const partial={...maximum,growth:{...maximum.growth,[id]:{level,rank:3}}};
+ const target=(await optimizeChallenge({...input,inventory:partial,maxEvaluations:0})).results[0].value;
+ const full=(await optimizeChallenge({...input,inventory:maximum,maxEvaluations:0})).results[0];
+ assert.ok(full.value<target);
+ const result=await findChallengeTrainingPlan({...input,target,teams:[input.draft.slots]});
+ assert.equal(result.proven,true);
+ assert.equal(result.plan.value,target);
+ assert.equal(result.plan.draft.modifiers.planningResult.trainedCardCount,1);
+ assert.equal(result.plan.draft.modifiers.growth[id].rank,3);
+ assert.ok(result.plan.draft.slots.some(s=>s.supportCardId===id));
+ const excluded=await findChallengeTrainingPlan({...input,target,teams:[result.plan.draft.slots],constraints:{excludedSupportIds:[id]}});
+ assert.deepEqual(excluded,{plan:null,proven:true});
 });
 
 test('challenge training reoptimizes only owned cards at their caps and retains real growth for comparison',async()=>{

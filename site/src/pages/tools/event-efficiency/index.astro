@@ -151,6 +151,12 @@ const attributeFilters = catalog.cardTaxonomy.attributes.filter(a => a.code >= 1
       <div class="challenge-training-goal">
        <label class="challenge-target">目标分数<input class="ui-input" type="text" inputmode="numeric" placeholder="选填，如 7000000" data-challenge-opt-result-target /></label>
        <output data-challenge-opt-verdict></output>
+       <button type="button" class="ui-btn-soft" data-challenge-opt-plan-run hidden>计算达标方案</button>
+      </div>
+      <div class="challenge-training-plan" data-challenge-opt-plan-panel hidden>
+       <strong data-challenge-opt-plan-count></strong>
+       <span data-challenge-opt-plan-status role="status"></span>
+       <button type="button" class="ui-btn-soft" data-challenge-opt-plan-view hidden>查看达标方案</button>
       </div>
      </section>
      <div data-challenge-opt-results></div>

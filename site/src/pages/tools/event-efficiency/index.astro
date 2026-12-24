@@ -15,6 +15,8 @@ import {validatedEvents} from '../../../lib/event-content.mjs';
 import {globalSystems} from '../../../lib/global-systems';
 import {sharedTeamPresentation} from "../../../lib/shared-team-presentation.mjs";
 import {memberCards,supportCards} from "../../../lib/inventory-catalog";
+import {cardDetailProjections} from "../../../lib/game-card-data";
+import {trainingRequirements} from "../../../lib/challenge-training-cost.mjs";
 import {bandItemDatabase} from "../../../lib/band-items";
 import "../../../styles/task-workbench.css";
 import "../../../styles/task-prototype-theme.css";
@@ -30,6 +32,7 @@ import "../../../styles/trial-tasks.css";
 const available=scoringRulesAvailable(formalRules,catalog.release.id);
 const tables=formalRules.tables as Record<string,Array<Record<string,any>>>;
 const href=(path:string)=>siteHref(path,activeReleaseContext);
+const trainingMaterials=trainingRequirements([...cardDetailProjections.memberCards,...cardDetailProjections.supportCards]);
 // Keep the underlying inventory identical across play types.
 const cardVisuals=Object.fromEntries([...memberCards,...supportCards].map(c=>[c.id,{
   relationLabel:c.characterIds.map(id=>getCharacter(id)?.displayName).filter(Boolean).join('、'),
@@ -59,7 +62,7 @@ const eventVisuals=Object.fromEntries(events.map(e=>{
  const art=resolveEventArtwork(record,{background:record.assets?.background?assetByPath.get(`Assets/AddressableResources/Image/Event/${record.assets.background}.png`):undefined,logo:record.assets?.logo?assetByPath.get(`Assets/AddressableResources/Image/Event/${record.assets.logo}.png`):undefined,cards:eventCards[record.id]??[],supportArtworks});
  return [e._id,{cover:art.cover??null,logo:art.logo??null,bands,attributes,characters:chars}];
 }));
-const data=events.length ? teamToolJson(Astro.locals, {...sharedTeamPresentation(),eventRewardCards,eventVisuals,locale:catalog.release.locale,characters:catalog.characters.map(c=>({id:c.masterId,name:c.displayName})),bands:catalog.bands.map(b=>({id:b.masterId,name:b.displayName})),instruments:bandItemDatabase.items.map(i=>({id:i.masterId,name:i.name})),rules:formalRules,vipRanks:globalSystems.sourceReleaseId===catalog.release.id?globalSystems.vipRanks:[],memberCards,supportCards,cardVisuals,tracks:catalog.musicTracks.map(track=>({...track,jacketUrl:getAsset(track.jacketAssetId)?.previewUrl,bandVisuals:track.bandIds.map(id=>({label:catalog.bands.find(b=>b.id===id)?.displayName,icon:filterVisual('band',id).icon}))})),charts}) : '';
+const data=events.length ? teamToolJson(Astro.locals, {...sharedTeamPresentation(),trainingMaterials,eventRewardCards,eventVisuals,locale:catalog.release.locale,characters:catalog.characters.map(c=>({id:c.masterId,name:c.displayName})),bands:catalog.bands.map(b=>({id:b.masterId,name:b.displayName})),instruments:bandItemDatabase.items.map(i=>({id:i.masterId,name:i.name})),rules:formalRules,vipRanks:globalSystems.sourceReleaseId===catalog.release.id?globalSystems.vipRanks:[],memberCards,supportCards,cardVisuals,tracks:catalog.musicTracks.map(track=>({...track,jacketUrl:getAsset(track.jacketAssetId)?.previewUrl,bandVisuals:track.bandIds.map(id=>({label:catalog.bands.find(b=>b.id===id)?.displayName,icon:filterVisual('band',id).icon}))})),charts}) : '';
 const rankLabels=['D','C','B','A','S','SS'];
 const attributeFilters = catalog.cardTaxonomy.attributes.filter(a => a.code >= 1 && a.code <= 5).map(a => ({...a, visual: filterVisual('attribute', String(a.code))}));
 ---
@@ -126,13 +129,56 @@ const attributeFilters = catalog.cardTaxonomy.attributes.filter(a => a.code >= 1
      <h3 id="challenge-optimizer-title">挑战冲榜配队</h3><p data-challenge-opt-song class="event-feedback"></p>
      <p>针对这首挑战歌曲比较成员、留影配对与队长。挑战的卡片能力加成已计入；道具和活动 pt 加成不直接乘入歌曲分数。</p>
      <div class="event-controls event-option-row"><label>搜索范围<select class="ui-select" data-quick-native data-challenge-opt-scope><option value="reference" data-short-label="全卡库">全卡库参考</option><option value="owned">我的卡库</option><option value="selected">当前队伍</option></select></label><label>出分目标<select class="ui-select" data-quick-native data-challenge-opt-objective><option value="ap_timing">AP 微操</option><option value="maximum_song_score" data-short-label="最高分">正拍最高分</option><option value="expected_song_score" data-short-label="平均分">正拍平均分</option></select></label></div>
+     <div data-challenge-opt-training-settings hidden>
+      <label><input class="ui-switch" type="checkbox" role="switch" data-challenge-opt-training />养成预测</label>
+      <div data-challenge-opt-training-options hidden>
+       <label class="challenge-target">目标分数<input class="ui-input" type="text" inputmode="numeric" placeholder="选填，如 7000000" data-challenge-opt-target /></label>
+       <p>只用已持有的卡重新配队。账号加成不变，不修改卡库。</p>
+      </div>
+     </div>
      <div data-challenge-opt-card-bands>
       <label>成员乐队<select data-challenge-opt-member-band multiple data-quick data-quick-all=""><option value="" selected>不限</option>{catalog.bands.map(b=>{const visual=bandCircleIcon(b.masterId);return <option value={b.masterId} data-icon={visual.icon} data-fallback-icon={visual.fallbackIcon} data-icon-only={visual.iconOnly} data-round={visual.round}>{b.displayName}</option>;})}</select></label>
       <label>留影关联乐队<select data-challenge-opt-support-band multiple data-quick data-quick-all=""><option value="" selected>不限</option>{catalog.bands.map(b=>{const visual=bandCircleIcon(b.masterId);return <option value={b.masterId} data-icon={visual.icon} data-fallback-icon={visual.fallbackIcon} data-icon-only={visual.iconOnly} data-round={visual.round}>{b.displayName}</option>;})}</select></label>
       <p class="event-hint">成员与留影分别筛选；留影包含所选乐队任一角色即可入选。</p>
      </div>
      <p class="event-hint">微操优先推荐 60 / 120 帧通用、容错较大的操作，额外加分见回放。微操停止后保留结果，重启会重新比较；正拍可暂停续算。未填写养成的卡片沿用默认值。</p>
-     <div class="event-controls"><button type="button" class="event-primary" data-challenge-opt-run>推荐挑战出分队伍</button><button type="button" data-challenge-opt-cancel hidden>暂停配队搜索</button></div><p data-challenge-opt-status role="status"></p><div data-challenge-opt-results></div>
+     <div class="event-controls"><button type="button" class="event-primary" data-challenge-opt-run>推荐挑战出分队伍</button><button type="button" data-challenge-opt-cancel hidden>暂停配队搜索</button></div><p data-challenge-opt-status role="status"></p>
+     <section data-challenge-opt-forecast hidden aria-label="养成潜力">
+      <div class="challenge-training-scores">
+       <button type="button" data-challenge-opt-current><span>当前养成</span><strong></strong></button>
+       <svg aria-hidden="true" width="24" height="18" viewBox="0 0 24 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9h19m-6-6 6 6-6 6"/></svg>
+       <button type="button" data-challenge-opt-maximum><span>满养成</span><strong></strong></button>
+       <div class="challenge-training-gain"><span data-challenge-opt-gain-label>可提升空间</span><strong data-challenge-opt-gain></strong></div>
+      </div>
+      <div class="challenge-training-meter" data-challenge-opt-meter aria-hidden="true"><i></i></div>
+      <div class="challenge-training-goal">
+       <label class="challenge-target">目标分数<input class="ui-input" type="text" inputmode="numeric" placeholder="选填，如 7000000" data-challenge-opt-result-target /></label>
+       <output data-challenge-opt-verdict></output>
+      </div>
+      <div class="challenge-training-preferences" data-challenge-opt-plan-options hidden>
+       <label>培养偏好<select class="ui-select" data-quick-native data-challenge-opt-preference>
+        <option value="materials">优先省材料</option>
+        <option value="levels">只升等级</option>
+        <option value="tickets">优先省技能券</option>
+       </select></label>
+       <label>达标要求<select class="ui-select" data-quick-native data-challenge-opt-reserve>
+        <option value="0">达到目标</option>
+        <option value="1">预留 1%</option>
+        <option value="3">预留 3%</option>
+        <option value="5">预留 5%</option>
+        <option value="all" data-challenge-opt-all-orders>全部技能顺序达标</option>
+       </select></label>
+       <span data-challenge-opt-plan-threshold></span>
+       <button type="button" class="ui-btn-soft" data-challenge-opt-plan-run hidden>计算达标方案</button>
+      </div>
+      <div class="challenge-training-plan" data-challenge-opt-plan-panel hidden>
+       <strong data-challenge-opt-plan-count></strong>
+       <span data-challenge-opt-plan-coverage></span>
+       <span data-challenge-opt-plan-status role="status"></span>
+       <button type="button" class="ui-btn-soft" data-challenge-opt-plan-view hidden>查看达标方案</button>
+      </div>
+     </section>
+     <div data-challenge-opt-results></div>
     </section>
 
     <div class="event-links"><a data-score-link hidden href={href('/tools/song-calculator/')}>用这支队伍估算歌曲分数</a><a href={href('/tools/song-ranking/')}>查看歌曲排行榜</a></div>

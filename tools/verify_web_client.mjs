@@ -5,6 +5,8 @@ import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {scoringRulesAvailable} from '../packages/scoring/scoring-release-gate.mjs';
 import {catalogIdentity,stableContent} from '../site/src/lib/edition-library.mjs';
+import {currentRankingData} from '../site/src/lib/song-ranking-skill-data.mjs';
+import {editionArtifact} from '../site/src/runtime/content.mjs';
 const [codePath,storePath,locale='zh-CN',reportPath,region='global'] = process.argv.slice(2);
 if(!['global','jp'].includes(region)) throw Error('Unknown edition');
 const code=resolve(codePath),store=resolve(storePath);
@@ -75,9 +77,11 @@ for(const route of app.routes) {
           const p = JSON.parse(await readFile(join(store,edition==='global'?'current.json':'jp/current.json'),'utf8'));
           const m = JSON.parse(await readFile(join(store,p.manifest.slice('/content/'.length)),'utf8'));
           const record = m.locales[locale].files['supplemental/song-rankings.json'];
-          const data = JSON.parse(await readFile(join(store,m.root.slice('/content/'.length),record.path),'utf8'));
+          const published = JSON.parse(await readFile(join(store,m.root.slice('/content/'.length),record.path),'utf8'));
           const catalogRecord=m.locales[locale].files['projection/catalog.json'];
           const catalog=JSON.parse(await readFile(join(store,m.root.slice('/content/'.length),catalogRecord.path),'utf8'));
+          const editionRules = await editionArtifact(edition,'supplemental/formal-scoring-rules.json',{optional:true});
+          const data = await currentRankingData(edition,catalog,editionRules,published,locale);
           const identities=new Map(catalog.musicCharts.map(chart=>{
             const track=catalog.musicTracks.find(t=>t.id===chart.trackId);
             const song=track && catalogIdentity('musicTracks',track,catalog);
@@ -89,7 +93,7 @@ for(const route of app.routes) {
           if (data.unavailable || data.sourceReleaseId !== rankings.releases[edition] ||
               !data[mode].some(source => source.expectedScore === row.expectedScore &&
                 (source.chartFingerprint === row.chartFingerprint || row.chartIdentity && identities.get(source.id)===row.chartIdentity)))
-            throw Error('Shared ranking does not match its published source result');
+            throw Error('Shared ranking does not match its snapshot and scoring model');
         }
       }
     }

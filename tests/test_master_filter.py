@@ -58,6 +58,11 @@ class MasterFilterTests(unittest.TestCase):
                     'Mission': [{'_id': n, '_musicId': n} for n in (1, 99)],
                     'Event': [{'_id': n} for n in (1, 200)],
                     'EventEffect': [{'_eventId': 1, '_memberCardId': 88}],
+                    'TryMusic': [{'_id': n, '_eventId': e, '_liveMusicId': m}
+                                 for n, e, m in [(1, 1, 1), (2, 1, 99), (3, 200, 1)]],
+                    'TryMission': [{'_id': n, '_eventId': n} for n in (1, 200)],
+                    'TryLevelReward': [{'_id': n, '_eventId': n} for n in (1, 200)],
+                    'TryMusicTotalScoreReward': [{'_id': n, '_eventId': n} for n in (1, 200)],
                     'StoryChapter': [{'_id': 1}, {'_id': 2}],
                     'StoryEpisode': [{'_id': 3, '_chapterId': 1}, {'_id': 4, '_chapterId': 2}],
                     'StoryFriendshipEpisode': [{'_id': 3}],
@@ -92,6 +97,10 @@ class MasterFilterTests(unittest.TestCase):
                 'Mission': [1],
                 'LimitedMission': [],
                 'EventEffect': [],
+                'TryMusic': [1],
+                'TryMission': [1],
+                'TryLevelReward': [1],
+                'TryMusicTotalScoreReward': [1],
                 'StoryChapter': [1],
                 'StoryFriendshipEpisode': [],
             }.items():

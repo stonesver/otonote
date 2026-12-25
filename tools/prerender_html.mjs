@@ -1,4 +1,4 @@
-import {parse, parseFragment, serialize} from '../site/node_modules/parse5/dist/index.js';
+import {parse, parseFragment, serialize, serializeOuter} from '../site/node_modules/parse5/dist/index.js';
 import {createHash} from 'node:crypto';
 import {loadingPresentation, fallbackLoadingArt} from '../site/src/runtime/loading-presentation.mjs';
 import {toolTags, toolPendingStyle} from '../site/src/runtime/tool-startup.mjs';
@@ -26,7 +26,7 @@ export function redirectHtml(href, locale, {preserveLocation = false, storyDirec
   return `<!doctype html><html lang="${locale}" data-prerendered="true"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${escaped}"><title>OtoNote</title></head><body><a href="${escaped}">Continue / 继续</a><script>${redirect}</script></body></html>`;
 }
 
-export function prepareHtml(html, {app, codeRoot, contentRoot, base, pointer, bootstrap, navigationScript = '', loadingArt = fallbackLoadingArt(codeRoot), css, stylesheet, locale, route, derivedRoot}) {
+export function prepareHtml(html, {app, codeRoot, contentRoot, base, pointer, bootstrap, navigationScript = '', loadingArt = fallbackLoadingArt(codeRoot), css, stylesheet, locale, route, derivedRoot,stageData}) {
   const doc = parse(html), all = [];
   walk(doc, node => all.push(node));
   const head = all.find(n => n.tagName === 'head');
@@ -54,20 +54,33 @@ export function prepareHtml(html, {app, codeRoot, contentRoot, base, pointer, bo
     }
   }
   const payloads = [];
-  const addPayload = bytes => {
+  const addPayload = (bytes, preload = true) => {
     const hash = createHash('sha256').update(bytes).digest('hex');
     if (!payloads.some(p => p.name === hash + '.json')) {
       payloads.push({name:hash + '.json', bytes});
       // Match checkedJson so its integrity-checked read consumes this preload.
-      append(head,fragment(`<link rel="preload" as="fetch" crossorigin="anonymous" href="${derivedRoot}payloads/${hash}.json" fetchpriority="high">`)[0]);
+      if (preload) append(head,fragment(`<link rel="preload" as="fetch" crossorigin="anonymous" href="${derivedRoot}payloads/${hash}.json" fetchpriority="high">`)[0]);
     }
     return { hash, url:derivedRoot + 'payloads/' + hash + '.json' };
   };
   const tool = (route.startsWith('tools/') || route === 'my-growth') && all.find(n => toolTags.includes(n.tagName));
+  const team = all.some(n=>n.tagName==='team-center-nav');
+  if (team && tool) walk(tool,node=>{
+    if (node.tagName==='img' && !attr(node,'loading')) set(node,'loading','lazy');
+  });
+  const panel = {css};
+  let panelData;
+  // Capture only the replaceable region and its two route-dependent header controls.
+  // Do this before adding the first-load gate and deferring scripts.
+  function capturePanel() {
+    const html = all.filter(node=>node.tagName==='main' || attr(node,'data-page-editions')!==undefined ||
+      attr(node,'class')?.split(' ').includes('context-switcher__panel')).map(node=>serializeOuter(node)).join('');
+    const scripts = all.filter(n=>n.tagName==='script' && attr(n,'type')==='module' && attr(n,'src')?.startsWith(codeRoot))
+      .map(n=>attr(n,'src').slice(codeRoot.length));
+    panel.hash = addPayload(Buffer.from(JSON.stringify({html,scripts,data:panelData})),false).hash;
+  }
+  if (team && !tool) capturePanel();
   if (tool) {
-    set(tool, 'inert', ''); set(tool, 'data-tool-pending', ''); set(tool, 'aria-busy', 'true');
-    set(tool, 'hidden', '');
-    append(head, fragment(`<style data-tool-visibility-style>${toolPendingStyle}</style>`)[0]);
     walk(tool, node => {
       if (node.tagName !== 'script' || attr(node, 'type') !== 'application/json') return;
       let bytes = Buffer.from(node.childNodes.map(n => n.value ?? '').join(''));
@@ -79,13 +92,36 @@ export function prepareHtml(html, {app, codeRoot, contentRoot, base, pointer, bo
         const rules = addPayload(Buffer.from(safeJson(value[field])));
         set(node, 'data-deferred-rules', rules.url);
         set(node, 'data-rules-sha256', rules.hash); set(node, 'data-rules-field', field);
-        delete value[field]; bytes = Buffer.from(safeJson(value));
+        delete value[field];
+        if (stageData) value.stageData=stageData;
+        if (team) {
+          const {memberCards,supportCards,...rest}=value;
+          panelData=rest;
+          panel.cards=addPayload(Buffer.from(safeJson({memberCards,supportCards})),false).hash;
+          panel.rules=rules.hash;
+          panel.field=field;
+        }
+        // Both fixed-team screens use the same card catalog. Keep only IDs
+        // on the critical path when the visitor has no draft to restore.
+        if (['team-center','scoring-research-workbench'].includes(tool.tagName) && value.memberCards) {
+          const {memberCards, supportCards} = value;
+          const cards = addPayload(Buffer.from(safeJson({memberCards, supportCards})), false);
+          set(node, 'data-deferred-cards', cards.url);
+          set(node, 'data-cards-sha256', cards.hash);
+          value.memberCards = memberCards.map(({id})=>({id}));
+          value.supportCards = supportCards.map(({id})=>({id}));
+        }
+        bytes = Buffer.from(safeJson(value));
       }
       const {hash, url} = addPayload(bytes);
       node.childNodes = [];
       set(node, 'data-deferred-json', url);
       set(node, 'data-sha256', hash);
     });
+    if (team) capturePanel();
+    set(tool, 'inert', ''); set(tool, 'data-tool-pending', ''); set(tool, 'aria-busy', 'true');
+    set(tool, 'hidden', '');
+    append(head, fragment(`<style data-tool-visibility-style>${toolPendingStyle}</style>`)[0]);
     const en = locale === 'en';
     const scene = loadingPresentation('tool', locale);
     const gate = fragment(`<section data-tool-gate>
@@ -127,11 +163,13 @@ export function prepareHtml(html, {app, codeRoot, contentRoot, base, pointer, bo
       workspacePreloads: app.workspacePreloads ?? []
     }
   };
-  const initializer = fragment(`<script>globalThis[Symbol.for('ournotes.prerender.v1')]=${safeJson(config)};</script>`)[0];
+  const initialize = () => `globalThis[Symbol.for('ournotes.prerender.v1')]=${safeJson(config)};`;
+  const initializer = fragment(`<script>${initialize()}</script>`)[0];
   const runtimeScripts = [
     fragment(`<script defer src="${codeRoot}prerender/bootstrap.js"></script>`)[0],
     fragment(`<script defer src="${codeRoot}prerender/navigation.js"></script>`)[0]
   ];
+  if (team) for (const script of runtimeScripts) set(script,'fetchpriority','high');
   initializer.parentNode = head;
   for (const node of runtimeScripts) node.parentNode = head;
   head.childNodes.unshift(initializer, ...runtimeScripts);
@@ -160,7 +198,34 @@ export function prepareHtml(html, {app, codeRoot, contentRoot, base, pointer, bo
     fragment(`<link rel="stylesheet" href="${codeRoot + path}">`)[0]);
   for (const link of sharedStyles) link.parentNode = head;
   head.childNodes.unshift(...sharedStyles);
+  // A direct trial link already selects this lazy feature. Start its static
+  // imports together with initial CSS, without executing the trial UI early.
+  if (route==='tools/event-efficiency' && tool) {
+    const trial=app.scripts['site/src/lib/trial-tasks-ui.mjs'];
+    const paths=app.modulePreloads?.[trial]?.filter(path=>!preloaded.has(path)) ?? [];
+    if (paths.length) {
+      const preload=fragment(`<script>if(new URLSearchParams(location.search).get('eventTask')==='trial'){
+        for(const href of ${safeJson(paths.map(path=>codeRoot+path))}){
+          const link=document.createElement('link');link.rel='modulepreload';link.href=href;document.head.append(link);
+        }
+      }</script>`)[0];
+      preload.parentNode=head;
+      head.childNodes.unshift(preload);
+    }
+  }
   const htmlNode = all.find(n => n.tagName === 'html');
   set(htmlNode, 'data-prerendered', 'true');
+  if (team) {
+    // The five pages are rendered independently. Finalize their small index together
+    // so a click needs neither a manifest request nor a browser-side Astro renderer.
+    return {payloads, panel:{...panel,modules:[...preloaded]}, withPanels(entries) {
+      const panels=Object.fromEntries(entries.map(([path,item])=>[path,{
+        ...item, modules:item.modules.filter(path=>!preloaded.has(path))
+      }]));
+      config.team={root:derivedRoot+'payloads/',panels};
+      initializer.childNodes[0].value=initialize();
+      return serialize(doc);
+    }};
+  }
   return {html:serialize(doc), payloads, deferred:!!tool};
 }

@@ -51,3 +51,61 @@ test('pause and resume retain one worker session across timed slices',async t=>{
  await h.send({type:'resume'});assert.equal(created,1);assert.equal(runs,2);assert.equal(input.shouldPause(),false);
  assert.equal(h.messages.at(-1).result.status,'completed');
 });
+
+test('ordinary full scores publish before the first proof chunk, without repeating the same leader',async t=>{
+ const {send,messages}=await harness(t,()=>({onProgress})=>({async run(){
+  for(const [i,[id,value]] of [['a',101],['a',101],['b',102]].entries()){
+   onProgress({phase:'practical-result',completed:i+1,bestCandidate:{id,value,orderCount:120,delta:3,comparison:{scoreDelta:3}}});
+  }
+  return {status:'completed',results:[{id:'b',value:102}]};
+ }}));
+ await send({analysisDataUrl:'/chart.json',scope:'reference',objective:'expected_song_score'});
+ assert.deepEqual(messages.map(m=>m.type),['snapshot','snapshot','result']);
+ assert.deepEqual(messages.map(m=>m.result.results[0].value),[101,102,102]);
+ assert.deepEqual(messages.slice(0,2).map(m=>m.result.practical.finalists),[1,3]);
+ for(const {result} of messages.slice(0,2)){
+  assert.equal(result.status,'running');
+  assert.equal(result.objective,'expected_song_score');
+  assert.equal(result.results[0].delta,null);
+  assert.equal(result.results[0].comparison,null);
+  assert.equal(result.certifiedSearch,undefined);
+ }
+});
+
+test('paired challenge searches share conditions, exclude bonus cards and resume only unfinished work',async t=>{
+ const rules=JSON.parse(await readFile(new URL('../../packages/scoring/data/formal-scoring-rules.json',import.meta.url)));
+ const draft={slots:[1,2,3,4,5].map(i=>({memberCardId:'member-card-'+i,supportCardId:'support-card-'+i}))};
+ const inventory={memberCardIds:[],supportCardIds:[],growth:{}};
+ for(const {memberCardId,supportCardId} of draft.slots){
+  inventory.memberCardIds.push(memberCardId);inventory.supportCardIds.push(supportCardId);
+  inventory.growth[memberCardId]={level:1,rank:1,awake:1,skillLevel:1,gekisouSkillLevel:1};
+  inventory.growth[supportCardId]={level:1,rank:1};
+ }
+ const runs={current:0,maximum:0},sessions=[];
+ const h=await harness(t,()=>input=>{
+  sessions.push(input);
+  const key=input.inventory.growth['member-card-1'].level===1?'current':'maximum';
+  return {async run(){
+   runs[key]++;
+   const pause=key==='current'&&runs.current===1;
+   if(pause)await h.send({type:'pause'});
+   return {status:pause?'paused':'completed',results:[{value:key==='current'?100:200,draft}]};
+  }};
+ });
+ await h.send({analysisDataUrl:'/chart.json',training:true,rules,draft,inventory,scope:'owned',
+  constraints:{supportBandId:[2]},rewardCards:[{resourceType:2,resourceId:6}]});
+ const paused=h.messages.at(-1).result;
+ assert.equal(paused.status,'paused');
+ assert.equal(paused.trainingCurrent.results[0].value,100);
+ assert.equal(paused.results[0].value,200);
+ assert.equal(paused.results[0].draft.modifiers.planningResult.changedCards.length,10);
+ await h.send({type:'resume'});
+ assert.equal(h.messages.at(-1).result.status,'completed');
+ assert.deepEqual(runs,{current:2,maximum:1});
+ assert.equal(sessions.length,2);
+ for(const input of sessions){
+  assert.deepEqual(input.constraints,{supportBandId:[2]});
+  assert.deepEqual(input.rewardCards,[]);
+  assert.deepEqual(input.inventory.memberCardIds,inventory.memberCardIds);
+ }
+});

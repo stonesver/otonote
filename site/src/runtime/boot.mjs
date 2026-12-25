@@ -1,14 +1,15 @@
 import {currentServerContext, GAME_SERVERS} from '../lib/game-servers.mjs';
 import {restoreServerLabels} from '../lib/server-label.mjs';
+import {needsTeamCards} from '../lib/fixed-team-inputs.mjs';
+import {preloadCardDetails} from '../lib/shared-team-loader.mjs';
 import { pageContext } from './content.mjs';
 import { renderToString, renderContext } from './astro.mjs';
-import { localizeHtmlWithStats } from '../lib/html-localizer.ts';
 import { routeParams } from './routes.mjs';
 import { resolvePageUrls } from './page-urls.mjs';
-import { renderPageResource } from './prerender-resource.mjs';
+import { renderPageResource, renderTeamPage } from './prerender-resource.mjs';
 import { startPageInputs } from './startup.mjs';
 import { loadStylesheet } from './page-readiness.mjs';
-import { stageClientTools } from './tool-startup.mjs';
+import { bindTeamInputs, stageClientTools } from './tool-startup.mjs';
 
 export { routeParams, renderToString, renderContext, renderPageResource };
 
@@ -19,10 +20,16 @@ async function start() {
   globalThis.__OURNOTES_BASE__ = context.base;
   const root = new URL('./', import.meta.url);
   globalThis[Symbol.for('ournotes.code-root.v1')] = root.href;
-  const {content, route: {app, page, params, sharedStylesheet, stylesheet}} = await startPageInputs(
-    globalThis[Symbol.for('ournotes.code-manifest.v1')], root.href);
+  const fixedTeam = /^\/tools\/(team|song-calculator)\/?$/.test(context.route);
+  const teamInputs = {initial:true, deferCards:fixedTeam && !needsTeamCards(new URL(location.href))};
+  const [{content, route: {app, page, params, sharedStylesheet, stylesheet}}, localizer] = await Promise.all([
+    startPageInputs(globalThis[Symbol.for('ournotes.code-manifest.v1')], root.href),
+    context.locale === 'en' && import('../lib/html-localizer.ts'),
+    fixedTeam && !teamInputs.deferCards && preloadCardDetails()
+  ]);
   globalThis[Symbol.for('ournotes.content-root.v1')] = content.root;
   globalThis[Symbol.for('ournotes.page-resource.v1')] = (url, options) => renderPageResource(url, app, context, options);
+  globalThis[Symbol.for('ournotes.team-page.v1')] = (url,options) => renderTeamPage(url, app, context, options);
   let props = {};
   if (page.getStaticPaths) {
     const entries = await page.getStaticPaths({});
@@ -30,18 +37,27 @@ async function start() {
     if (!entry) throw new Error('内容不存在 / Content not found');
     props = entry.props ?? {};
   }
-  let html = await renderToString(renderContext(new URL(location.href), params, app), page.default, props, {}, true);
+  let html = await renderToString(renderContext(new URL(location.href), params, app, {teamInputs}), page.default, props, {}, true);
   if (html instanceof Response) { location.replace(html.headers.get('location')); return; }
-  if (context.locale === 'en') html = localizeHtmlWithStats(html, 'en').html;
+  if (localizer) html = localizer.localizeHtmlWithStats(html, 'en').html;
   const documentNext = new DOMParser().parseFromString(html, 'text/html');
+  bindTeamInputs(documentNext, teamInputs);
   const revealTools = stageClientTools(documentNext, context.locale);
   restoreServerLabels(documentNext, GAME_SERVERS);
   resolvePageUrls(documentNext, context.base, root, content.root);
   // Download independent interaction modules together, preserving execution order.
   const preloads = [];
+  const modules = new Set();
+  const dependencies = documentNext.querySelector('team-center-nav') && app.modulePreloads;
   for (const script of documentNext.querySelectorAll('script[type="module"][src]')) {
+    // Match prerendered tools: fetch shared chunks once, without executing a second workbench.
+    const paths = dependencies && dependencies[script.src.slice(root.href.length)];
+    if (paths) for (const path of paths) modules.add(new URL(path, root).href);
+    else modules.add(script.src);
+  }
+  for (const href of modules) {
     const preload = document.createElement('link');
-    preload.rel = 'modulepreload'; preload.href = script.src;
+    preload.rel = 'modulepreload'; preload.href = href;
     document.head.append(preload);
     preloads.push(preload);
   }

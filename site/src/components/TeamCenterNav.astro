@@ -1,0 +1,51 @@
+---
+import {teamRoutes} from '../lib/team-center-navigation.mjs';
+import {siteHref} from '../lib/site-context';
+import {activeReleaseContext} from '../lib/release-context';
+import {catalog,getAsset} from '../lib/catalog';
+import '../styles/site-select.css';
+import '../styles/team-center.css';
+import '../styles/team-settings.css';
+import '../styles/team-activities.css';
+import '../styles/team-results.css';
+
+const say=(zh:string,en:string)=>activeReleaseContext.locale==='en'?en:zh;
+const {screen} = Astro.props;
+const link = (key:keyof typeof teamRoutes) => siteHref(teamRoutes[key],activeReleaseContext);
+const free=['auto','batch','single'].includes(screen);
+const cover=free?getAsset(catalog.supportCards.find(card=>card.masterId===61)?.primaryAssetId)?.previewUrl:null;
+const sections=[
+  {key:'event',href:link('event'),title:say('活动配队','Events'),path:'M4 6h16v15H4zM8 3v6m8-6v6M4 11h16M9 16h6'},
+  {key:'free',href:link('auto'),title:say('自由演出','Free play'),path:'M9 17V6l11-3v13M9 9l11-3M9 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 1 1 6 0'},
+  {key:'stage',href:link('stage'),title:say('激奏舞台','Arena'),path:'M7 4h10v5a5 5 0 0 1-10 0zM7 6H3q0 7 5 6m9-6h4q0 7-5 6m-4 2v5m-5 2h10'}
+];
+---
+<team-center-nav data-screen={screen}>
+  <nav class="tc-modes tc-primary-nav" aria-label={say('配队玩法','Play type')}>
+    {sections.map(item=><a href={item.href} data-section={item.key}>
+      <span class="tc-tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d={item.path} /></svg></span>
+      {item.title}
+    </a>)}
+    <span class="tc-switch-status" role="status"></span>
+  </nav>
+  {free && <div data-free-nav hidden>
+    <div class="tc-performance ui-sheet">
+      <div class="tc-banner">
+        {cover && <img src={cover} alt="" loading="lazy" />}
+        <span>{say('常驻玩法','Always available')}</span>
+        <h2>{say('自由演出','Free play')}</h2>
+        <p>{say('选一首歌找队伍，或用一支队伍挑歌。','Find a team for a song or compare songs with one team.')}</p>
+      </div>
+      <nav class="tc-modes" aria-label={say('演出模式','Performance')}>
+        <a data-performance="ordinary">{say('普通演出','Ordinary')}</a>
+        <a data-performance="gekisou">{say('激奏演出','Gekisou')}</a>
+      </nav>
+    </div>
+    <nav class="tc-modes tc-methods" aria-label={say('配队方式','Team selection')}>
+      <a data-method="auto">{say('自动配队','Auto')}</a>
+      <a data-method="single">{say('固定队伍','Fixed team')}</a>
+      <a data-method="compare">{say('队伍比较','Compare')}</a>
+    </nav>
+  </div>}
+</team-center-nav>
+<script>import '../lib/team-center-nav.mjs';</script>

@@ -252,7 +252,8 @@ const serverShortLabel = (id: string | null | undefined) => {
       <ol class="pr-rows" data-rank-rows aria-label={en ? 'Player rankings' : '玩家排名'}></ol>
       <div class="pr-empty" data-rank-empty hidden>
         <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>
-        <p>{en ? 'There are no results for this board yet. Try another song or server.' : '这个榜单暂时没有排名记录，可以切换歌曲或区服查看。'}</p>
+        <p data-ranked-empty>{en ? 'There are no results for this board yet. Try another song or server.' : '这个榜单暂时没有排名记录，可以切换歌曲或区服查看。'}</p>
+        <p data-unranked-empty>{en ? 'Choose a past event to view its rankings.' : '可在活动列表选择往期活动，查看历史榜单。'}</p>
       </div>
       <div class="pr-load-sentinel" data-rank-sentinel><span data-rank-load-note></span></div>
       <div class="pr-pagination">

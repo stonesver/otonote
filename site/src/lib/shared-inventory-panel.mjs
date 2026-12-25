@@ -1,3 +1,4 @@
+import {keepLocalTrialByDefault,retainTrialRecords,trialSummary} from './trial-progress.mjs';
 import {setupSharedInventoryBatch} from './shared-inventory-batch.mjs';
 import {cardGrowthLabel} from './card-growth-labels.mjs';
 import {createPersonalGrowthStore} from './personal-growth-store.mjs';
@@ -103,7 +104,8 @@ export function setupSharedInventoryPanel({root,data,onChange=()=>{},getRestrict
   const confirmImport=button(t('确认替换卡库与养成','Replace inventory and growth'),()=>act(()=>{
     if(!pendingImport)return;ensureStore();
     if(pendingImport.key!==store.key||pendingImport.before!==store.checkpoint())throw Error(t('预览后资料有变化，请重新预览再导入。','The profile changed since preview. Preview the backup again.'));
-    commit(pendingImport.profile,t('备份已导入。已存队伍保留，可撤销本次导入。','Backup imported. Saved teams are preserved. You can undo this import.'));
+    const {profile:incoming,keep}=pendingImport;
+    commit(keep?.checked?retainTrialRecords(incoming,store.read()):incoming,t('备份已导入。已存队伍保留，可撤销本次导入。','Backup imported. Saved teams are preserved. You can undo this import.'));
     pendingImport=null;confirmImport.disabled=true;paste.value='';importPreview.replaceChildren();accountDirty=false;closeEditor();renderAccount();
   }),'primary');confirmImport.disabled=true;
   const previewButton=button(t('预览导入','Preview import'),()=>act(prepareImport),'primary');
@@ -179,7 +181,15 @@ export function setupSharedInventoryPanel({root,data,onChange=()=>{},getRestrict
     for(const k of ['member','support']){const d=delta[k];importPreview.append(node('p',`${k==='member'?t('成员卡','Member cards'):t('留影','Support cards')}: ${d.count} · ${t('新增','add')} ${d.added} · ${t('移除','remove')} ${d.removed} · ${t('养成变化','growth changes')} ${d.changed}`));}
     importPreview.append(node('p',t('账号养成也将使用备份中的记录；空缺项保持未记录。','Account growth will also use the backup values; missing values remain unrecorded.')));
     if(raw.inventory?.sourceReleaseId&&raw.inventory.sourceReleaseId!==rules.sourceReleaseId)importPreview.append(node('p',t('备份来自另一内容版本，所有卡片和养成已重新校验。','This backup is from another content version. All cards and growth values have been revalidated.')));
-    pendingImport={profile:incoming,key:store.key,before};confirmImport.disabled=false;feedback(t('预览已准备好，请核对后确认导入。','Preview ready. Check the changes before confirming import.'));
+    const summary=trialSummary(incoming,previous,english);
+    if(summary)importPreview.append(node('p',summary));
+    let keep;
+    if(previous?.trialEvents?.length){
+      keep=node('input');keep.type='checkbox';keep.checked=keepLocalTrialByDefault(incoming,previous);
+      const label=node('label');label.append(keep,t('同一账号，保留本地试炼记录','Same account, keep local trial records'));
+      importPreview.append(label);
+    }
+    pendingImport={profile:incoming,key:store.key,before,keep};confirmImport.disabled=false;feedback(t('预览已准备好，请核对后确认导入。','Preview ready. Check the changes before confirming import.'));
   }
   function filteredCards(){
     const inventory=profile?.inventory??manager.empty();

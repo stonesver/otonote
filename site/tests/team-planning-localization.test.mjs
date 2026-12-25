@@ -15,6 +15,15 @@ test('all static text in the scenario form has an English translation',()=>{
     assert.notEqual(translateTeamPlanningText(text),text,`Missing translation: ${text}`);
   }
 });
+test('team center static settings and results have English labels',()=>{
+  const html=readFileSync(new URL('../src/pages/tools/team/index.astro',import.meta.url),'utf8');
+  for(const [,raw] of html.matchAll(/>([^<>{}]+)</g)){
+    const label=raw.trim();
+    if(/[\u4e00-\u9fff]/.test(label))assert.notEqual(translateTeamPlanningText(label),label,label);
+  }
+  assert.equal(translateTeamPlanningText('已停止 · 成功 25 / 97 张谱面 · 失败 0 张'),'Stopped · 25 / 97 scored · 0 failed');
+});
+
 test('build and dynamic scenario labels use the same English and preserve Chinese',()=>{
   const chinese='看看练好后怎么配';
   assert.equal(planningUiText(chinese,'zh-CN'),chinese);
@@ -72,7 +81,7 @@ test('bounded planning and cancellation never advertise resumable exhaustive sea
 });
 
 test('main journey controls and runtime readiness remain English after updates',()=>{
-  const controls=['帮我配一队','比较队伍 / 换卡','选择歌曲与难度','用哪些卡来配？','这次想打普通，还是激奏？','普通自由演出','激奏演出','账号加成：乐器、角色评级与 TGW','限定乐队、属性或调整目标（可选）','比较这首歌的出分','推荐编成','等待开始','搜索详情与计算条件','配队攻略与计算说明'];
+  const controls=['帮我配一队','比较队伍 / 换卡','选择歌曲与难度','用哪些卡来配？','这次想打普通，还是激奏？','普通自由演出','激奏演出','账号加成：乐器、角色评级与 TGW','限定乐队、属性或调整目标（可选）','比较这首歌的出分','推荐编成','等待开始','搜索详情与计算条件'];
   for(const label of controls)assert.doesNotMatch(planningUiText(label,'en'),/[\u4e00-\u9fff]/,label);
   const empty={slots:Array.from({length:5},()=>({}))};
   const waiting=optimizerReadiness({draft:empty,locale:'en'});assert.equal(waiting.ready,false);assert.match(waiting.message,/Choose a song/);

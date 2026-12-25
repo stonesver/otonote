@@ -11,3 +11,12 @@ export function applyArenaContext(rules, input) {
     ...Object.fromEntries(missions.map((mission, i) => [`_gekisouMission${i + 1}`, mission || song[`_gekisouMission${i + 1}`]]))
   })) } } };
 }
+
+/** Resolve after applying stage overrides, including sections inherited from each song. */
+export function arenaTeamMission(rules, trackId) {
+  const music = rules.tables.LiveMusic.find(m => `music-${m._id}` === trackId);
+  const mission = music?._gekisouMission1;
+  if (![1, 2, 3].includes(mission) || music._gekisouMission2 !== mission || music._gekisouMission3 !== mission)
+    throw Error('暂不支持混段，请选择三段任务相同的歌曲或场次');
+  return mission;
+}

@@ -6,7 +6,7 @@ export function partitionActivationEffects(skill,events=[]) {
   // IDs are local to the member/support tables. Their audited effect types
   // are disjoint; a member score trace must not override a support condition.
   const traced=events.find(e=>e.effectId===effect.id&&e.type===effect.type);
-  ((traced?.active??effect.active)?active:inactive).push({kind,effect,traced});
+  ((traced?.active??(!effect.guardAtMost&&effect.active))?active:inactive).push({kind,effect,traced});
  }
  return {active,inactive};
 }

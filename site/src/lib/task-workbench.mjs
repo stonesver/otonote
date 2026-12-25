@@ -1,4 +1,3 @@
-import {toolNavigationHref} from './tool-route.mjs';
 import {createAccountEditor} from './workbench-account-ui.mjs';
 import {createWorkbenchDialog,modalizeDetails,showWorkbenchToast,enhanceNumericInputs,expandWorkbenchSettings} from './workbench-dialog.mjs';
 import {createWorkbenchTeamView} from './workbench-team-view.mjs';
@@ -18,9 +17,6 @@ export function setupTaskWorkbench(host,kind) {
   host.classList.add('task-workbench');
   const studio=host.closest('.tool-studio');
   studio?.classList.add('task-studio','tool-design-system');
-  const navigation=document.querySelector('[data-site-nav]');
-  const carryNavigation=event=>{const link=event.target.closest?.('a.nav-tool');if(link)host.calculationScope?.carry(link);};
-  navigation?.addEventListener('click',carryNavigation);
   const context=el('section',null,'task-context-bar'),songButton=el('button','选择歌曲 / 谱面','task-song-entry'),accountButton=el('button','账号加成');songButton.type=accountButton.type='button';accountButton.className='task-account-entry';
   const songLabel=el('strong','未选谱面');const songHeading=el('header');songHeading.append(el('span','本次谱面'),el('small',kind==='team'?'用于比较推荐编成':kind==='score'?'用于计算当前队伍':'用于活动收益比较'));const songRow=el('div',null,'task-song-row');songRow.append(songLabel,songButton);context.append(songHeading,songRow);host.prepend(context);
   const shell=el('div',null,'task-workbench-shell'),aside=el('aside',null,'task-condition-panel'),main=el('div',null,'task-workbench-main');aside.setAttribute('aria-label','本次计算条件');shell.append(aside,main);context.after(shell);
@@ -99,12 +95,11 @@ export function setupTaskWorkbench(host,kind) {
   const designControls=setupWorkbenchControls(host);
   const conditionSelector='select,input:not([type=file]):not([type=search]),textarea',conditionFields=new Set([...conditionBody.querySelectorAll(conditionSelector),...(kind==='event'?[...context.querySelectorAll(conditionSelector),q('[data-yield-basis]')]:[])]);
   expandWorkbenchSettings(conditionBody);
-  for(const details of host.querySelectorAll('[data-performance-settings],[data-performance-panel] > details,[data-gekisou-scenario],[data-gekisou-settings],.tool-help,.scoring-snapshot-details,.team-help,.calculator-notes'))if(!conditionBody.contains(details))modalizeDetails(host,details);
+  for(const details of host.querySelectorAll('[data-performance-settings],[data-performance-panel] > details,[data-gekisou-scenario],[data-gekisou-settings],.tool-help,.scoring-snapshot-details,.calculator-notes'))if(!conditionBody.contains(details))modalizeDetails(host,details);
   enhanceNumericInputs(conditionBody);
   function refresh() {
     const draft=host.draft,track=host.data.tracks?.find(t=>t.id===draft.selectedSongId);songLabel.textContent=track?`${track.title} · ${draft.selectedDifficulty?.toUpperCase()??'未选难度'}`:'未选谱面';songButton.textContent=track?'更换谱面':'选择歌曲 / 谱面';songRow.querySelector('.task-song-cover')?.remove();const jacket=track&&picker?.querySelector(`[data-song-row="${track.id}"] .song-picker-jacket`);if(jacket){const cover=jacket.cloneNode();cover.className='task-song-cover';cover.alt='';songRow.prepend(cover);}
     view?.refresh();designControls.sync();
-    for(const link of (navigation?.querySelectorAll('a.nav-tool')??[])){const path=new URL(link.href).pathname.replace(/^\/(global|jp)\/(zh-CN|zh-TW|ja|en)/,'');link.href=toolNavigationHref(path,draft);}
     if(kind==='score')q('[data-score-team]')?.replaceChildren(createWorkbenchTeamView(host,draft));
     const growthNote=current.querySelector('.task-pairing > .task-team-source');
     if(growthNote){currentTitle.querySelector('.task-team-source')?.remove();currentTitle.append(growthNote);}
@@ -145,8 +140,8 @@ export function setupTaskWorkbench(host,kind) {
       if(field.matches('[data-score-performance-profile]')){name='发挥';if(field.value==='saved')value=({steady:'参考发挥',practice:'练习中的发挥',ideal:'理想发挥'})[savedPerformance?.profile]??(savedPerformance?'保存的发挥情景':'全 Perfect、满生命参考');}
       if(name){let group=field.matches('[data-gekisou-rank]')?'激奏名次':field.matches('[data-opponent-field],[data-opponent-enabled]')?'对手条件':field.matches('[data-gekisou-batches],[data-gekisou-seed],[data-gekisou-fps]')?'激奏抽样':field.matches('[data-performance-bias],[data-performance-spread],[data-performance-miss],[data-performance-start],[data-performance-end],[data-performance-explicit]')?'精细发挥':field.matches('[data-planning-variant-limit],[data-planning-window-limit]')?'搜索设置':field.closest('[data-planning-card-locks]')?'固定卡片':'';entries.push([name,value,group]);}
     }
-    const mods=draft.modifiers??{};const accountSummary=`乐器 ${Object.keys(mods.bandItems??{}).length} 件 · 评级 ${Object.keys(mods.characterRanks??{}).length} 位 · TGW ${mods.tgwCardRank??1}`;accountButton.replaceChildren(el('span','账号加成'),el('small',accountSummary));const server=document.querySelector('.context-switcher summary')?.textContent.trim().replace(/\s+/g,' ');if(server)entries.unshift(['区服与语言',server]);if(track&&(kind!=='score'||host.dataset.scoreView!=='songs')&&(kind!=='event'||host.dataset.task!=='quick'))entries.unshift(['歌曲',track.title],['谱面',draft.selectedDifficulty?.toUpperCase()??'未选难度']);if((kind!=='event'||host.dataset.task!=='quick')&&mods.planningScenario?.scope==='reference')entries.push(['养成','满养成参考']);if(kind!=='event'||host.dataset.task!=='quick')entries.push(['TGW',`Lv.${mods.tgwCardRank??1}`],['乐器',`${Object.keys(mods.bandItemTotals??{}).length? '总等级 / ':''}${Object.keys(mods.bandItems??{}).length} 件记录`],['角色评级',`${Object.keys(mods.characterRanks??{}).length} 位`]);
-    const mode=q('[data-pairing-mode],[data-scoring-mode]');if(mode)entries.unshift(['演出',kind==='score'&&host.dataset.scoreView==='songs'?'普通 · AP':mode.value==='gekisou'?'激奏':'普通']);
+    const mods=draft.modifiers??{};const accountSummary=`乐器 ${Object.keys(mods.bandItems??{}).length} 件 · 评级 ${Object.keys(mods.characterRanks??{}).length} 位 · TGW ${mods.tgwCardRank??1}`;accountButton.replaceChildren(el('span','账号加成'),el('small',accountSummary));const server=document.querySelector('.context-switcher summary')?.textContent.trim().replace(/\s+/g,' ');if(server)entries.unshift(['区服与语言',server]);if(track&&(kind!=='event'||host.dataset.task!=='quick'))entries.unshift(['歌曲',track.title],['谱面',draft.selectedDifficulty?.toUpperCase()??'未选难度']);if((kind!=='event'||host.dataset.task!=='quick')&&mods.planningScenario?.scope==='reference')entries.push(['养成','满养成参考']);if(kind!=='event'||host.dataset.task!=='quick')entries.push(['TGW',`Lv.${mods.tgwCardRank??1}`],['乐器',`${Object.keys(mods.bandItemTotals??{}).length? '总等级 / ':''}${Object.keys(mods.bandItems??{}).length} 件记录`],['角色评级',`${Object.keys(mods.characterRanks??{}).length} 位`]);
+    const mode=q('[data-pairing-mode],[data-scoring-mode]');if(mode)entries.unshift(['演出',mode.value==='gekisou'?'激奏':'普通']);
     const short=(value,max)=>String(value).length>max?String(value).slice(0,max-1)+'…':String(value);
     if(kind==='event'){
       const groups=new Map();
@@ -179,5 +174,5 @@ export function setupTaskWorkbench(host,kind) {
   const update=()=>refresh();host.addEventListener('change',update);host.addEventListener('optimizer-ui-state',update);const onDraft=e=>{if(e.detail.context?.host===host)refresh();};document.addEventListener('team-workspace:draft',onDraft);
   const readyObserver=new MutationObserver(refresh);readyObserver.observe(host,{attributes:true,attributeFilter:['hidden']});
   for(const part of host.querySelectorAll('[data-workbench-part="current"],[data-workbench-part="conditions"],[data-workbench-part="main"],[data-workbench-part="event-inputs"]'))part.remove();
-  refresh();host.taskWorkbench={refresh,destroy(){designControls.destroy();view?.destroy();navigation?.removeEventListener('click',carryNavigation);studio?.classList.remove('task-studio','tool-design-system');destroySkillPopover(host);statusObserver.disconnect();detailObserver.disconnect();readyObserver.disconnect();for(const entry of host.taskDetailPanels??[])entry.destroy();host.removeEventListener('change',update);host.removeEventListener('optimizer-ui-state',update);document.removeEventListener('team-workspace:draft',onDraft);}};return host.taskWorkbench;
+  refresh();host.taskWorkbench={refresh,destroy(){designControls.destroy();view?.destroy();studio?.classList.remove('task-studio','tool-design-system');destroySkillPopover(host);statusObserver.disconnect();detailObserver.disconnect();readyObserver.disconnect();for(const entry of host.taskDetailPanels??[])entry.destroy();host.removeEventListener('change',update);host.removeEventListener('optimizer-ui-state',update);document.removeEventListener('team-workspace:draft',onDraft);}};return host.taskWorkbench;
 }

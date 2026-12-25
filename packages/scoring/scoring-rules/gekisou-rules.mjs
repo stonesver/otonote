@@ -19,17 +19,30 @@ export function gekisouRankingBonus(rules, { missions, sectionIndex, rank, secti
   if(result>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('Gekisou ranking bonus overflow');
   return {additionalScore:Number(result),percent:row._scoreBonusPercent,pattern,rank,sectionIndex,sourceRowId:row._id};
 }
-export function gekisouComboFactor(rules,count) {
-  requireInteger(count,'Gekisou combo',0,Number.MAX_SAFE_INTEGER);
-  let cumulative=0;
-  for(const r of rules.tables.LiveComboScoreBonus.filter(r=>r._comboBonusType===1).sort((a,b)=>a._requiredComboCount-b._requiredComboCount)) {
-    if(r._requiredComboCount>count)break;
-    cumulative=Math.fround(cumulative+Math.fround(r._bonusFactor));
-  }
-  return Math.fround(1+Math.min(1,cumulative));
+export function createGekisouComboFactor(rules) {
+  // Keep float32 accumulation in threshold order, including equal thresholds.
+  let cumulative = 0;
+  const steps = rules.tables.LiveComboScoreBonus.filter(r => r._comboBonusType === 1)
+    .sort((a, b) => a._requiredComboCount - b._requiredComboCount).map(row => {
+      cumulative = Math.fround(cumulative + Math.fround(row._bonusFactor));
+      return { count: row._requiredComboCount, factor: Math.fround(1 + Math.min(1, cumulative)) };
+    });
+  return count => {
+    requireInteger(count, 'Gekisou combo', 0, Number.MAX_SAFE_INTEGER);
+    let lo = 0, hi = steps.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (steps[mid].count <= count) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo ? steps[lo - 1].factor : 1;
+  };
 }
-export function resolveGekisouSkills(rules,draft,{ missions = null } = {}) {
-  const calculator=createFormationCalculator(rules),t=rules.tables;
+export function gekisouComboFactor(rules, count) {
+  return createGekisouComboFactor(rules)(count);
+}
+export function resolveGekisouSkills(rules,draft,{ missions = null, calculator = createFormationCalculator(rules) } = {}) {
+  const t=rules.tables;
   function skill(kind,id,level,slotIndex,sourceCardId) {
     if(!id)return [];
     const name=kind==='member'?'GekisouSkill':'GekisouSupportSkill';

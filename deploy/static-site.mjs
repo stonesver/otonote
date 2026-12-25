@@ -1,4 +1,4 @@
-import {parseRevoked} from './revoked.mjs';
+import {parseRevoked, reviewControl} from './revoked.mjs';
 
 // Rendered release directories and their payloads belong to the region that produced the pair.
 const denied = (status = 404) => new Response(null, {status, headers: {'Cache-Control':'no-store'}});
@@ -10,11 +10,8 @@ const noStore = response => {
 
 // Short in-process cache for visibility reads, isolated per CONTENT binding and region.
 const VISIBILITY_TTL_MS = 5_000;
-const visibilityCache = new WeakMap();
 
 async function readPolicy(bucket, region) {
-  const cached = visibilityCache.get(bucket)?.get(region);
-  if (cached && cached.expires > Date.now()) return cached;
   const prefix = `content/reviews/${region}/`;
   const [revokedBlob, epochBlob] = await Promise.all([
     bucket.get(prefix + 'revoked.json'), bucket.get(prefix + 'visibility.json'),
@@ -22,15 +19,11 @@ async function readPolicy(bucket, region) {
   const revoked = revokedBlob ? parseRevoked(await revokedBlob.json(), region) : null;
   const epoch = epochBlob ? (await epochBlob.json()).epoch : null;
   if (epochBlob && (typeof epoch !== 'string' || !/^[a-f0-9]{24}$/.test(epoch))) throw Error('invalid epoch');
-  const policy = {epoch, releases: revoked?.releases, expires: Date.now() + VISIBILITY_TTL_MS};
-  const byRegion = visibilityCache.get(bucket) ?? new Map();
-  visibilityCache.set(bucket, byRegion);
-  byRegion.set(region, policy);
-  return policy;
+  return {epoch, releases: revoked?.releases};
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (!['GET','HEAD'].includes(request.method)) return denied(405);
     if (url.pathname.startsWith('/content/') || url.pathname === '/site-notices.json' ||
@@ -63,7 +56,8 @@ export default {
       }
       let stale;
       try {
-        const policies = await Promise.all(regions.map(region => readPolicy(env.CONTENT, region)));
+        const policies = await Promise.all(regions.map(region =>
+          reviewControl(env.CONTENT, region, VISIBILITY_TTL_MS, () => readPolicy(env.CONTENT, region), ctx)));
         stale = regions.some((region, i) => policies[i].releases?.has(env.RENDER_RELEASES?.[region])
           || policies[i].epoch !== (env.RENDER_EPOCHS?.[region] ?? null));
       } catch { return denied(503); }

@@ -38,12 +38,10 @@ export const NAVIGATION_GROUPS = Object.freeze([
   { id: "tools", labelKey: "navTools", href: "/tools/", matchPrefixes: ["/tools/"],
     children: [
       { labelKey: "live2dWorkbench", href: "/tools/live2d/" },
-      { labelKey: "teamBuilder", href: "/tools/deck-builder/" },
-      { labelKey: "arenaTeams", href: "/tools/arena/" },
-      { labelKey: "songCalculator", href: "/tools/song-calculator/" },
+      { labelKey: "teamCenter", href: "/tools/event-efficiency/", aliases: [
+        "/tools/deck-builder/", "/tools/song-calculator/", "/tools/team/", "/tools/arena/", "/tools/ap-grade/"
+      ] },
       { labelKey: "songRanking", href: "/tools/song-ranking/" },
-      { labelKey: "apGrade", href: "/tools/ap-grade/" },
-      { labelKey: "eventEfficiency", href: "/tools/event-efficiency/" },
       { labelKey: "gachaHistory", href: "/tools/gacha-history/" },
     ] }
 ]);
@@ -56,7 +54,7 @@ export function navigationRoutes() {
 }
 
 export function activeNavigationChild(pathname, children) {
-  return children.filter(child => pathname.startsWith(child.href))
+  return children.filter(child => pathname.startsWith(child.href) || child.aliases?.includes(pathname))
     .sort((left, right) => right.href.length - left.href.length)[0];
 }
 

@@ -25,6 +25,7 @@ MISSION_TABLES = (
     'CharacterMission',
     'InvitationMission',
     'EventMission',
+    'TryMission',
     'SeasonPassMission',
 )
 EVENT_TABLES = (
@@ -37,6 +38,9 @@ EVENT_TABLES = (
     'EventBoxGachaReward',
     'EventMission',
     'ChallengeMusic',
+    'TryMusic',
+    'TryLevelReward',
+    'TryMusicTotalScoreReward',
 )
 
 

@@ -1,4 +1,5 @@
 import { resolveSearchInput } from './scoring-rules/formation-input.mjs';
+import { createFormationCalculator } from './scoring-rules/formation-power.mjs';
 import { createFormalSongCalculator } from './scoring-rules/formal-song-score.mjs';
 import { createFormalSkillResolver } from './scoring-rules/formal-skills.mjs';
 import { maximumPairing, partitionPairing } from './scoring-rules/maximum-pairing.mjs';
@@ -16,7 +17,7 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
   compareCandidates = (a,b) => b.value-a.value, rankCandidates = compareCandidates, maxEvaluations = 24, topN = 3,
   signal, yieldControl = async () => {}, onProgress = () => {}, scoreCache,
   pairCache, pairCacheKey, modelCache, scoreCounters, baselineResult, bonusCeiling, scoreBoundOptions = {}, proofCount = topN, includeTieScoreBound = true,
-  shouldPause = () => false, onContinuation, partitionCards = false }) {
+  shouldPause = () => false, onContinuation, partitionCards = false, targetScore }) {
   if (!Number.isInteger(maxEvaluations) || maxEvaluations < 0) throw new Error('Invalid event search budget');
   if (!Number.isInteger(topN) || topN < 1 || topN > 100) throw new Error('Invalid event result limit');
   if (!Number.isInteger(proofCount) || proofCount < 1 || proofCount > topN) throw new Error('Invalid event proof count');
@@ -31,7 +32,7 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
   const characterFor = cardDomains ? new Map(rules.tables.MemberCard.map(row=>[`member-card-${row._id}`,row._characterID])) : null;
   const models = await compilePairingModels(rules, input, { eventAdapters, signal, yieldControl, pairCache, pairCacheKey, modelCache });
   if (!models) return { results: seeds, optimality: 'incomplete', searchStatus: 'cancelled', evaluated: 0 };
-  const song = createFormalSongCalculator(rules, chart, { eventAdapters });
+  const song = createFormalSongCalculator(rules, chart, { eventAdapters, sparseFactors: cardDomains });
   const evaluator = createCandidateEvaluator({ rules, chart, objective, eventAdapters,
     performanceScenario:draft.modifiers?.performanceScenario }, apTiming ? {} : { song });
   const resolver = createFormalSkillResolver(rules, {dynamic:apTiming}), pairSkills = new Map(), maxima = [];
@@ -78,6 +79,20 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
       bestProven:true,topNComplete:proofCount===topN,frontier:0,proof:'reachable_grade_and_bonus_ceiling'};
   }
   const byLeader = new Map(models.map(m => [m.leader, m]));
+  // Once all five members are fixed, a conditional leader's targets and
+  // counts are exact. Leader power is floored independently of support and
+  // type link, so the same correction applies to every edge in that row.
+  let formation;
+  function leaderCorrections(leader, members) {
+    formation ??= createFormationCalculator(rules, { eventAdapters });
+    const order = members.filter(id => id !== leader);
+    order.splice(2, 0, leader);
+    const team = { ...input.draft, slots: order.map(memberCardId => ({ memberCardId, supportCardId: null })) };
+    const actual = formation.calculate(team);
+    const upper = formation.calculate(team, { leaderUpperBound: true });
+    return new Map(actual.slots.map((slot, i) => [slot.memberCardId,
+      slot.breakdown.leader.total - upper.slots[i].breakdown.leader.total]));
+  }
   const primary = bonusFor ? bonusFor.metric : null;
   const rootBonuses=new Map();
   if(bonusFor?.card){
@@ -120,11 +135,31 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
     if (cardDomains) {
       const members=state.memberRequired,supports=state.supportRequired;
       const characters=new Map(members.map(id=>[characterFor.get(id),id]));
+      // A proposed leader can conflict with a different required card.
+      if (characters.size !== members.length) return null;
       // Every required card remains compulsory in the exact power matching.
       // Other cards of its character cannot belong to any legal team here.
-      model={...model,edges:model.edges.filter(e=>!state.memberExcluded.includes(e.member)&&!state.supportExcluded.includes(e.support)
-        &&(!characters.has(e.character)||characters.get(e.character)===e.member)
-        &&(members.length<5||members.includes(e.member))&&(supports.length<5||supports.includes(e.support)))};
+      // compilePairingModels flattens one complete support row per member.
+      // Filter each axis once, preserving the original edge and tie order.
+      const columns = [];
+      const pool = input.inventory.supportCardIds;
+      for (let i = 0; i < pool.length; i++) {
+        if (!state.supportExcluded.includes(pool[i]) && (supports.length < 5 || supports.includes(pool[i]))) columns.push(i);
+      }
+      const edges = [];
+      for (let i = 0; i < model.edges.length; i += pool.length) {
+        const { member, character } = model.edges[i];
+        if (state.memberExcluded.includes(member) || (characters.has(character) && characters.get(character) !== member)
+          || (members.length === 5 && !members.includes(member))) continue;
+        for (const column of columns) edges.push(model.edges[i + column]);
+      }
+      if (model.powerIsUpperBound && members.length === 5) {
+        // Descendants now split only supports and pairings. Keep sibling
+        // member sets and the shared leader model untouched.
+        const corrections = state.leaderCorrections ??= leaderCorrections(state.leader, members);
+        model = { ...model, powerIsUpperBound: false,
+          edges: edges.map(e => ({ ...e, weight: e.weight + corrections.get(e.member) })) };
+      } else model = { ...model, edges };
       options.requiredMembers=members;options.requiredSupports=supports;
     }
     const hint=!state.required.length&&!state.forbidden.length?rootHints.get(state.leader):null;
@@ -174,22 +209,36 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
   const run = async () => {
     const startedExpanded=expanded;
     while (queue.length && !signal?.aborted && !shouldPause() && (!maxEvaluations || expanded-startedExpanded < maxEvaluations)) {
+      // A training feasibility query needs one witness, not a ranking.
+      // Equality must survive even for an unrounded expected score.
+      if (targetScore != null && remaining().value < targetScore) { clear(); break; }
       const retained = best(), worst = retained[proofCount-1];
       if (worst && compareCandidates(remaining(), worst) >= 0) { clear(); break; }
       const state = queue.pop();
       active.delete(state);
       if(worst&&compareCandidates(state.upper,worst)>=0)continue;
       if(state.needsBonusCandidate){state.solution=solveBonus(state,primary);state.needsBonusCandidate=false;}
-      const candidate = draftFromPairing(input, state.leader, state.solution.edges);
-      const key = 'full:' + signature(candidate);
+      let draft;
+      const candidateDraft = () => draft ??= draftFromPairing(input, state.leader, state.solution.edges);
       // A partition's bound covers many teams; its maximum-power representative
       // can be much weaker. Bound THIS complete team before paying for 120
       // native order replays. Still partition the state when it cannot win.
-      const candidateUpper = !bonusFor && scoreBoundOptions.jointPowerBound && worst
-        ? scoreBound.withCutoff({...state,required:state.solution.edges.map(e=>e.key)},{...models.find(m=>m.leader===state.leader),edges:state.solution.edges},state.solution,()=>candidate,worst.value)
-        : Infinity;
-      if (worst && candidateUpper <= worst.value) candidateBoundPruned++;
+      let pruned = false;
+      if (!bonusFor && scoreBoundOptions.jointPowerBound && worst) {
+        const fixed = {...state, required:state.solution.edges.map(e=>e.key)};
+        const team = {...byLeader.get(state.leader), edges:state.solution.edges};
+        pruned = scoreBound.withCutoff(fixed,team,state.solution,candidateDraft,worst.value) <= worst.value;
+        // A tighter AP bound must not discard an otherwise eligible
+        // alternative just because the first place is already out of reach.
+        if (!pruned && apTiming && retained.length === topN) {
+          const cutoff = retained.at(-1).value;
+          pruned = scoreBound.withPolicyCutoff(fixed,team,state.solution,candidateDraft,cutoff) < cutoff;
+        }
+      }
+      if (pruned) candidateBoundPruned++;
       else {
+        const candidate = candidateDraft();
+        const key = 'full:' + signature(candidate);
         let raw = scoreCache?.get(key);
         if (raw) { scoreCacheHits++; if(scoreCounters)scoreCounters.scoreCacheHits++; }
         else { fullScoreCalculations++; raw=evaluator.score(candidate);scoreCache?.set(key,raw);if(scoreCounters)scoreCounters.scoreCalculations++; }
@@ -203,6 +252,7 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
         for (const key of results.keys()) if (!keep.has(key)) results.delete(key);
       }
       expanded++;
+      if (targetScore != null && best()[0]?.value >= targetScore) break;
       const cutoff=!bonusFor && scoreBoundOptions.jointPowerBound ? best()[proofCount-1]?.value??-Infinity : -Infinity;
       // Include/exclude splits are disjoint and cover the complete parent
       // domain. Resolve card sets before enumerating their support pairings:
@@ -230,6 +280,10 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
       await yieldControl();
     }
     const retained=best();
+    if (targetScore != null) {
+      const met = retained[0]?.value >= targetScore;
+      return { results:met ? retained : [], targetExcluded:!met && !queue.length, evaluated, expanded };
+    }
     if (queue.length && retained[proofCount-1] && compareCandidates(remaining(), retained[proofCount-1]) >= 0) clear();
     const complete=!queue.length;
     const upper=remaining();

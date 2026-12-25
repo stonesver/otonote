@@ -20,12 +20,70 @@ test('pinned snapshot is lazy, immutable and shared with legacy interaction modu
   assert.equal(one,two);
   assert.deepEqual(calls,[pointer.manifest]);
   delete globalThis[Symbol.for('ournotes.content.snapshot.v1')];
+  pinSnapshot(pointer);
+  globalThis.fetch = async () => new Response(null,{status:503});
+  await assert.rejects(snapshot(), /503/);
+  globalThis.fetch = async url => {calls.push(url); return new Response(text);};
+  assert.deepEqual(await snapshot(),one);
+  assert.deepEqual(calls,[pointer.manifest,pointer.manifest]);
+  delete globalThis[Symbol.for('ournotes.content.snapshot.v1')];
   pinSnapshot({...pointer,sha256:'0'.repeat(64)});
   await assert.rejects(snapshot(), /校验失败/);
   delete globalThis[Symbol.for('ournotes.content.snapshot.v1')];
 });
 
 const args = {app:{routes:[],endpoints:{},scripts:{'/src/layouts/BaseLayout.astro?astro':'scripts/base.js','/src/components/Live2DWorkbench.astro?astro':'scripts/tool.js'}},codeRoot:'/app/releases/abc/',contentRoot:'/content/releases/abc/',base:'/global/en/',pointer:{},bootstrap:'void 0;',css:'page.css',locale:'en',route:'tools/live2d',derivedRoot:'/rendered/releases/pair/'};
+test('team panels share checked cards and rules, and only include the replaceable markup',()=>{
+  const cards={memberCards:[{id:'c',skills:[{name:'skill'}]}],supportCards:[]};
+  const build=(tag,field,route)=>{
+    const data={...cards,[field]:{tables:{Event:[]}},locale:'en'};
+    return prepareHtml(`<header>Shell<nav data-page-editions></nav><div class="context-switcher__panel"></div></header>
+      <main><team-center-nav></team-center-nav><${tag}><script type="application/json">${JSON.stringify(data)}</script></${tag}></main>
+      <script type="module" src="${args.codeRoot}scripts/base.js"></script>
+      <script type="module" src="${args.codeRoot}scripts/${tag}.js"></script>`,{...args,route});
+  };
+  const event=build('event-efficiency-tool','rules','tools/event-efficiency');
+  const free=build('team-draft-workbench','formalRules','tools/deck-builder');
+  const fixed=build('team-center','rules','tools/team');
+  const entries=[event,free,fixed].map((result,i)=>[args.base+i+'/',result.panel]);
+  for(const result of [event,free,fixed]){
+    const {panel,payloads}=result;
+    assert.equal(panel.cards,event.panel.cards);
+    assert.equal(panel.rules,event.panel.rules);
+    const bytes=payloads.find(p=>p.name===panel.hash+'.json').bytes;
+    assert.equal(createHash('sha256').update(bytes).digest('hex'),panel.hash);
+    const body=JSON.parse(bytes);
+    assert.deepEqual(body.data,{locale:'en'});
+    assert.match(body.html,/data-page-editions/);
+    assert.match(body.html,/context-switcher__panel/);
+    assert.doesNotMatch(body.html,/Shell|data-tool-pending|data-tool-gate|<header|<head>|<body>/);
+    assert.deepEqual(JSON.parse(payloads.find(p=>p.name===panel.cards+'.json').bytes),cards);
+  }
+  const html=event.withPanels(entries);
+  assert.equal((html.match(/rel="preload" as="fetch"/g)??[]).length,2);
+  assert.ok(!html.includes('payloads/'+free.panel.hash+'.json'));
+  const config=JSON.parse(html.match(/globalThis\[Symbol\.for\('ournotes\.prerender\.v1'\)\]=(.*?);<\/script>/)[1]);
+  assert.deepEqual(config.team.panels[args.base+'1/'].modules,['scripts/team-draft-workbench.js']);
+  assert.equal(config.team.panels[args.base+'1/'].field,'formalRules');
+});
+
+test('only direct trial links warm the trial modules, without repeating shared imports',()=>{
+  const app={...args.app,scripts:{...args.app.scripts,'site/src/lib/trial-tasks-ui.mjs':'trial.js'},
+    modulePreloads:{'trial.js':['trial.js','shared.js','plan.js'],'scripts/tool.js':['scripts/tool.js','shared.js']}};
+  const result=prepareHtml(`<main><team-center-nav></team-center-nav><event-efficiency-tool></event-efficiency-tool></main>
+    <script type="module" src="${args.codeRoot}scripts/tool.js"></script>`,{...args,app,route:'tools/event-efficiency'});
+  const html=result.withPanels([]);
+  assert.match(html,/prerender\/bootstrap.js" fetchpriority="high"/);
+  const script=html.match(/<script>(if\(new URLSearchParams.*?)<\/script>/s)[1];
+  const links=[];
+  const document={createElement:()=>({}),head:{append:link=>links.push(link)}};
+  const run=search=>vm.runInNewContext(script,{URLSearchParams,location:{search},document});
+  run('?eventId=8');
+  assert.deepEqual(links,[]);
+  run('?eventId=8&eventTask=trial');
+  assert.deepEqual(links,['trial.js','plan.js'].map(path=>({rel:'modulepreload',href:args.codeRoot+path})));
+});
+
 test('old optimizer bookmarks keep server, team, song and anchor in the canonical workbench', () => {
   const here = new URL('https://example.test/jp/en/tools/optimizer/?server=jp&members=member-1&song=track-1#song-settings');
   const html = redirectHtml('/jp/en/tools/deck-builder/', 'en', {preserveLocation:true});
@@ -69,7 +127,7 @@ test('tool payload and complete static code closure start from the HTML head',()
  assert.ok(head.includes('workspacePreloads'),'intent can preload the workspace closure');
  assert.ok(!head.includes('rel="modulepreload" href="/app/releases/abc/chunks/workspace.js"'),'popup remains lazy until intent');
 });
-for (const [route, tag] of [['song-ranking','song-ranking'],['event-efficiency','event-efficiency-tool'],['ap-grade','ap-grade-tool'],['deck-builder','team-draft-workbench'],['song-calculator','scoring-research-workbench']]) {
+for (const [route, tag] of [['song-ranking','song-ranking'],['event-efficiency','event-efficiency-tool'],['team','team-center'],['arena','arena-team-workbench'],['deck-builder','team-draft-workbench'],['song-calculator','scoring-research-workbench']]) {
   test(`${route} keeps its controls hidden while preparing the cached payload`, () => {
     const result = prepareHtml(`<html><head></head><body><main><${tag}><h2>Results</h2><script type="application/json">{"rows":[1,2]}</script></${tag}></main><script type="module" src="/app/releases/abc/scripts/tool.js"></script></body></html>`, {...args,route:`tools/${route}`});
     assert.equal(result.payloads.length,1);
@@ -176,4 +234,23 @@ test('large ordinary route stylesheets and shared prerender runtime scripts stay
   const config = JSON.parse(result.html.match(/globalThis\[Symbol\.for\('ournotes\.prerender\.v1'\)\]=(.*?);<\/script>/)[1]);
   assert.equal(config.app.routes, undefined);
   assert.equal(config.app.scripts, undefined);
+});
+
+test('fixed-team pages share checked card details without preloading them for empty teams', () => {
+ const cards={memberCards:[{id:'member-card-1',skills:['leader']}],supportCards:[{id:'support-card-1',skills:[]}]};
+ const urls=[];
+ for (const [tag,route,field] of [['team-center','team','rules'],['scoring-research-workbench','song-calculator','formalRules']]) {
+  const data={...cards,[field]:{tables:{}},tracks:[{id:'music-1'}]};
+  const result=prepareHtml(`<main><${tag}><script type="application/json">${JSON.stringify(data)}</script></${tag}></main>`,{...args,route:'tools/'+route});
+  const hash=result.html.match(/data-cards-sha256="([^"]+)"/)[1];
+  const url=args.derivedRoot+'payloads/'+hash+'.json';
+  urls.push(url);
+  assert.ok(result.html.includes(`data-deferred-cards="${url}"`));
+  assert.ok(!result.html.includes(`href="${url}"`));
+  assert.deepEqual(JSON.parse(result.payloads.find(p=>p.name===hash+'.json').bytes),cards);
+  const page=result.payloads.map(p=>JSON.parse(p.bytes)).find(p=>p.tracks);
+  assert.deepEqual(page.memberCards,[{id:'member-card-1'}]);
+  assert.deepEqual(page.supportCards,[{id:'support-card-1'}]);
+ }
+ assert.equal(urls[0],urls[1]);
 });

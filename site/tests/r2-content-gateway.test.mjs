@@ -271,7 +271,7 @@ function sameShardPath(f) {
   }
 }
 
-test('concurrent cold reads do not charge the same cached shard repeatedly', async () => {
+test('concurrent cold reads share one verified descriptor, manifest and shard', async () => {
   const f = sharedFixture();
   const bytes = encode({schemaVersion: 1, releaseId: id, files: {[f.path]: f.entry},
     padding: 'x'.repeat(1024 * 1024)});
@@ -283,11 +283,58 @@ test('concurrent cold reads do not charge the same cached shard repeatedly', asy
   assert.ok(responses.every(response => response.status === 200));
   const controlReads = () => f.calls.filter(([key]) =>
     key.startsWith('content/storage/') || key.endsWith('/manifest.json')).length;
-  const before = controlReads();
+  assert.equal(controlReads(), 3);
   for (let i = 0; i < 3; i++) {
     assert.equal((await gateway.fetch(new Request(f.url, {method: 'HEAD'}), f.env)).status, 200);
   }
-  assert.equal(controlReads(), before, 'warm requests must keep the verified controls cached');
+  assert.equal(controlReads(), 3, 'warm requests must keep the verified controls cached');
+});
+
+test('sharing an index keeps withdrawal decisions separate for each image', async t => {
+  const advance = clock(t), f = sharedFixture(), other = sameShardPath(f);
+  const removed = {...f.entry, sha256: hash('removed')};
+  replaceShardFiles(f, {[f.path]: f.entry, [other]: removed});
+  f.env.PUBLICATION_REVIEW = 'required';
+  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'global',
+    manifestSha256:f.descriptor.manifestSha256}));
+  const policy = 'content/reviews/global/revoked.json';
+  const revoke = sha => f.objects.set(policy, encode({schemaVersion:1, region:'global', updatedAt:1,
+    blobs:[sha], paths:[], releases:[]}));
+  const read = path => gateway.fetch(new Request(f.url.replace(f.path, path)), f.env);
+  revoke(removed.sha256);
+  const [allowed, denied] = await Promise.all([read(f.path), read(other)]);
+  assert.equal(await allowed.text(), 'abcdef');
+  assert.equal(denied.status, 404);
+  assert.equal(denied.headers.get('Cache-Control'), 'no-store');
+  assert.ok(!f.calls.some(([key]) => key.endsWith(removed.sha256)));
+  revoke(f.entry.sha256);
+  advance(5000);
+  assert.equal((await read(f.path)).status, 404);
+  assert.equal(f.calls.filter(([key]) => key === f.descriptorKey).length, 1);
+});
+
+test('a failed manifest check affects only waiters on the same bucket and allows retry', async () => {
+  const f = sharedFixture(), other = sharedFixture(), key = `content/releases/${id}/manifest.json`;
+  const original = f.objects.get(key);
+  f.objects.set(key, encode({invalid:true}));
+  const read = fixture => gateway.fetch(new Request(fixture.url), fixture.env);
+  const burst = Promise.all(Array.from({length:8}, () => read(f)));
+  assert.equal((await read(other)).status, 200);
+  assert.ok((await burst).every(r => r.status === 503 && r.headers.get('Cache-Control') === 'no-store'));
+  assert.equal(f.calls.filter(([name]) => name === key).length, 1);
+  f.objects.set(key, original);
+  assert.equal((await read(f)).status, 200);
+});
+
+test('a failed shard read can be retried without reloading the verified descriptor', async () => {
+  const f = sharedFixture(), key = `content/storage/${id}/${f.h}.json`;
+  const original = f.objects.get(key);
+  f.objects.delete(key);
+  assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 503);
+  f.objects.set(key, original);
+  assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 200);
+  assert.equal(f.calls.filter(([name]) => name === f.descriptorKey).length, 1);
+  assert.equal(f.calls.filter(([name]) => name === key).length, 2);
 });
 
 test('shared lookup validates only the requested entry in a large authenticated shard', async () => {
@@ -405,6 +452,54 @@ test('positive lookup cache evicts old keys instead of growing without bound', a
   const before = controls();
   assert.equal((await request(paths[0])).status, 200);
   assert.ok(controls() > before, 'old lookup and its shard must be evicted within the bounds');
+});
+
+test('a burst shares permission reads across URLs and rechecks withdrawal at five seconds', async t => {
+  const advance = clock(t), f = sharedFixture();
+  f.env.PUBLICATION_REVIEW = 'required';
+  const access = `content/access/${id}.json`, prefix = 'content/reviews/global/';
+  f.objects.set(access, encode({schemaVersion:1, releaseId:id, region:'global', manifestSha256:f.descriptor.manifestSha256}));
+  const batch = () => Promise.all(Array.from({length:24}, (_, i) => {
+    const path = `en/music-charts/music-chart-${i}.json`;
+    f.objects.set(`content/releases/${id}/${path}`, encode({i}));
+    return gateway.fetch(new Request(f.url.replace(f.path, path)), f.env);
+  }));
+  const reads = () => [access, prefix+'revoked.json', prefix+'visibility.json'].map(key =>
+    f.calls.filter(([name]) => name === key).length);
+  assert.ok((await batch()).every(response => response.status === 200));
+  assert.deepEqual(reads(), [1,1,1]);
+  advance(5000);
+  f.objects.set(prefix+'revoked.json', encode({schemaVersion:1, region:'global', updatedAt:1,
+    releases:[id], paths:[], blobs:[]}));
+  assert.ok((await batch()).every(response => response.status === 404));
+  assert.deepEqual(reads(), [1,2,2]);
+});
+
+test('a late failed policy read cannot evict a newer withdrawal', async t => {
+  const advance = clock(t), f = sharedFixture();
+  f.env.PUBLICATION_REVIEW = 'required';
+  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'global',
+    manifestSha256:f.descriptor.manifestSha256}));
+  const key = 'content/reviews/global/visibility.json';
+  const read = () => gateway.fetch(new Request(f.url.replace(f.path, 'manifest.json')), f.env);
+  const started = Promise.withResolvers(), slow = Promise.withResolvers();
+  const get = f.env.CONTENT.get;
+  f.env.CONTENT.get = name => {
+    if (name !== key) return get(name);
+    started.resolve();
+    return slow.promise;
+  };
+  const first = read();
+  await started.promise;
+  advance(5000);
+  f.env.CONTENT.get = get;
+  f.objects.set(key, encode({epoch:'c'.repeat(24)}));
+  assert.equal((await read()).status, 404);
+  slow.reject(Error('late failure'));
+  assert.equal((await first).status, 503);
+  f.objects.delete(key);
+  assert.equal((await read()).status, 404);
+  assert.equal(f.calls.filter(([name]) => name === key).length, 1);
 });
 
 test('withdrawal closes warm JSON and media after the five-second visibility cache expires', async t => {

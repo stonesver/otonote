@@ -8,6 +8,7 @@ import {spawn} from 'node:child_process';
 import {loadSongRankingData} from '../../packages/scoring/server/song-ranking-data.mjs';
 import {calculateRankingRow, SONG_RANKING_BENCHMARK} from '../../packages/scoring/song-ranking.mjs';
 import {prepareFormalChart} from '../../packages/scoring/scoring-rules/formal-song-score.mjs';
+import {currentRankingData} from '../src/lib/song-ranking-skill-data.mjs';
 import {algorithmFingerprint, rankingContext, rowCacheKey, cachedRankingRow, dataDigest, readCache, writeCache} from '../../packages/scoring/server/ranking-row-cache.mjs';
 const sourceRoot = fileURLToPath(new URL('../../packages/scoring/', import.meta.url));
 const rules = JSON.parse(await readFile(join(sourceRoot, 'data/formal-scoring-rules.json')));
@@ -28,6 +29,35 @@ async function files(root) {
     return (await Promise.all((await readdir(root,{withFileTypes:true})).map(async e => e.isDirectory() ? files(join(root,e.name)) : [join(root,e.name)]))).flat();
   } catch (error) { if(error.code==='ENOENT') return []; throw error; }
 }
+
+test('prerender replaces stale scores in both modes using the pinned chart only', async t => {
+  const catalog = {release:{id:rules.sourceReleaseId},musicTracks:[track],musicCharts:[chart]};
+  const stale = {sourceReleaseId:rules.sourceReleaseId,benchmark:{modelVersion:'old'},ordinary:[{expectedScore:-1}],gekisou:[]};
+  const resolve = data => currentRankingData('global',catalog,rules,data,'zh-CN');
+  const current = {...stale,benchmark};
+  assert.equal(await resolve(current),current);
+  const foreign = {...stale,sourceReleaseId:'other'};
+  assert.equal(await resolve(foreign),foreign);
+  const root = '/content/releases/' + 'a'.repeat(24) + '/';
+  const manifest = {schemaVersion:1,region:'global',root,contentReleaseId:rules.sourceReleaseId,
+    locales:{'zh-CN':{files:{
+      ['projection/music-charts/'+chart.id+'.json']:{path:'chart.json',sha256:dataDigest(chart)},
+      'supplemental/formal-scoring-rules.json':{path:'rules.json',sha256:dataDigest(rules)}
+    }}}};
+  const files = new Map([
+    ['/content/current.json',{schemaVersion:1,manifest:root+'manifest.json',sha256:dataDigest(manifest)}],
+    [root+'manifest.json',manifest], [root+'chart.json',chart]
+  ]);
+  t.mock.method(globalThis,'fetch',async url=>Response.json(files.get(url)));
+  t.after(()=>{delete globalThis[Symbol.for('ournotes.content.snapshot.v1')];});
+  const result = await resolve(stale);
+  assert.equal(result.benchmark.modelVersion,benchmark.modelVersion);
+  for (const mode of ['ordinary','gekisou']) {
+    assert.equal(result[mode][0].expectedScore,calculateRankingRow({rules,chart,track,mode}).expectedScore);
+  }
+  files.set(root+'chart.json',{...chart,duration:99});
+  await assert.rejects(resolve(stale),/内容校验失败/);
+});
 
 test('row keys bind full algorithm, benchmark, rules, identities and numerical chart fields',()=>{
   const context=rankingContext({algorithm:'algorithm-a',benchmark,rules});

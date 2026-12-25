@@ -1,3 +1,6 @@
+import {readGekisouControls,writeGekisouControls} from './gekisou-opponent-inputs.mjs';
+import {readScoringScenarioSearch} from './scoring-rules/scenario-search.mjs';
+import {openCoverage} from './team-settings.mjs';
 import {readToolJson} from '../runtime/tool-startup.mjs';
 import {setupTaskWorkbench} from './task-workbench.mjs';
 import {createPersonalGrowthStore,applyPersonalGrowth} from './personal-growth-store.mjs';
@@ -15,6 +18,11 @@ import {setupQuickOptions} from './tool-quick-options.mjs';
   } from "./team-draft.mjs";
 
   class TeamDraftWorkbench extends HTMLElement {
+    get scenario() {
+      const {confirmationDelayFrames,...scenario}=readGekisouControls(this);
+      return scenario;
+    }
+
     connectedCallback() {
       const dataNode = this.querySelector("[data-team-draft-data]");
       if (!(dataNode instanceof HTMLScriptElement)) return;
@@ -32,10 +40,20 @@ import {setupQuickOptions} from './tool-quick-options.mjs';
       }
       const parsed = parseTeamDraftSearch(window.location.search, this.known, window.location.hash);
       this.draft = parsed.draft;
+      const params=new URLSearchParams(location.search);
+      if(params.get('scoreMode')==='gekisou') {
+        this.querySelector('[data-pairing-mode]').value='gekisou';
+        if(params.has('gekisouScenario')) {
+          try {writeGekisouControls(this,readScoringScenarioSearch(location.search).scenario);}
+          catch(error){this.profileError=error.message;}
+        }
+      }
       try{applyPersonalGrowth(this.draft,createPersonalGrowthStore({rules:this.data.formalRules,vipRanks:this.data.vipRanks}).read());}catch(error){this.profileError=error.message;}
       this.parseIssues = parsed.issues.filter((issue) => issue.code === "invalid_modifiers");
       this.productionPower = setupProductionPower(this);
 
+      const objective=this.querySelector('[data-pairing-objective]');
+      if([...objective.options].some(option=>option.value===params.get('objective'))) objective.value=params.get('objective');
       this.bindEvents();
       this.songPicker=setupCalculatorSongPicker(this,{getSelection:()=>this.draft,onSelect:selection=>{Object.assign(this.draft,selection);this.commit();}});
       this.taskControls=setupTeamTaskControls(this);
@@ -49,6 +67,18 @@ import {setupQuickOptions} from './tool-quick-options.mjs';
         onInventoryChange:()=>this.planningScenarios?.refreshInventory()
       });
       setupTaskWorkbench(this,'team');
+      if(params.get('formation')==='selected') {
+        const source=this.querySelector('[data-planning-kind]');
+        source.value='selected';
+        source.dispatchEvent(new Event('change',{bubbles:true}));
+      }
+      if(params.get('scoreMode')==='gekisou'){
+        this.querySelector('[data-pairing-mode]').dispatchEvent(new Event('change',{bubbles:true}));
+      }
+      if(params.get('compare')==='1') {
+        this.querySelector('[data-team-task="saved"]').click();
+        if(params.get('coverage')==='1')openCoverage(this);
+      }
     }
 
     bindEvents() {
@@ -77,10 +107,13 @@ import {setupQuickOptions} from './tool-quick-options.mjs';
     commit() {
       this.productionPower?.changed();
       this.draft = createTeamDraft(this.draft);
-      const parameters=new URLSearchParams(serializeTeamDraftSearch(this.draft));
-      const server=new URLSearchParams(window.location.search).get('server');if(server)parameters.set('server',server);
-      const query = parameters.size?'?'+parameters.toString():'';
-      window.history.replaceState(null, "", `${window.location.pathname}${query}${window.location.hash}`);
+      const url=new URL(window.location.href);
+      const hash=new URLSearchParams(url.hash.slice(1));
+      hash.set('team-draft',serializeTeamDraftSearch(this.draft));
+      url.hash=hash.toString();
+      for(const key of ['members','supports','song','difficulty','tgwRank','modifiers'])url.searchParams.delete(key);
+      if(this.querySelector('[data-planning-kind]')?.value!=='selected')url.searchParams.delete('formation');
+      window.history.replaceState(window.history.state,'',url);
       this.render();
       notifyToolTeamChanged(this.teamWorkspaceContext);
     }

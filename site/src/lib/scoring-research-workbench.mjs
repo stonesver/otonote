@@ -1,5 +1,5 @@
 import {readToolJson} from '../runtime/tool-startup.mjs';
-import {eventToolSearch} from './ap-grade.mjs';
+import {chartDestination,teamHref} from './team-center-navigation.mjs';
 import {setupTaskWorkbench} from './task-workbench.mjs';
 import {materializeTeamAssumptions} from './workbench-team-input.mjs';
 import {createWorkbenchTeamView} from './workbench-team-view.mjs';
@@ -8,14 +8,13 @@ import {refreshToolTeamGrowth,toolTeamInputState,toolTeamLabel,registerToolTeamC
 import {setupQuickOptions} from './tool-quick-options.mjs';
 import {createPersonalGrowthStore, applyPersonalGrowth} from './personal-growth-store.mjs';
 import {setupCalculatorSongPicker} from './calculator-song-picker.mjs';
-import { readGekisouOpponentInputs, writeGekisouOpponentInputs } from './gekisou-opponent-inputs.mjs';
+import { readGekisouControls, writeGekisouControls } from './gekisou-opponent-inputs.mjs';
 import { readScoringScenarioSearch } from './scoring-rules/scenario-search.mjs';
 import { toolRoute } from "./tool-route.mjs";
 import {
   createTeamDraft,
   deriveTeamDraftSummary,
-  parseTeamDraftSearch,
-  serializeTeamDraftSearch
+  parseTeamDraftSearch
 } from "./team-draft.mjs";
 import {
   createScoringInputSnapshot,
@@ -26,6 +25,8 @@ import { createFormationCalculator } from "./scoring-rules/formation-power.mjs";
 import { setupPerformanceInput } from './performance-input.mjs';
 
 class ScoringResearchWorkbench extends HTMLElement {
+  get scenario() {return readGekisouControls(this);}
+
   async connectedCallback() {
     const dataNode = this.querySelector("[data-scoring-research-data]");
     if (!(dataNode instanceof HTMLScriptElement)) return;
@@ -34,12 +35,7 @@ class ScoringResearchWorkbench extends HTMLElement {
     try {
       const {mode,scenario}=readScoringScenarioSearch(window.location.search);
       this.querySelector('[data-scoring-mode]').value=mode;
-      if(scenario) {
-        writeGekisouOpponentInputs(this,scenario.opponents);
-        for(const [field,selector] of [['timingOffsetMs','offset'],['batches','batches'],['seed','seed'],['frameRate','fps']]) this.querySelector(`[data-gekisou-${selector}]`).value=String(scenario[field]);
-        [...this.querySelectorAll('[data-gekisou-rank]')].forEach((node,i)=>node.value=String(scenario.ranks[i]));
-        [...this.querySelectorAll('[data-gekisou-confirmation]')].forEach((node,i)=>node.value=String(scenario.confirmationDelayFrames[i]));
-      }
+      if(scenario) writeGekisouControls(this,scenario);
     } catch(error) { this.scenarioError=error.message; }
     this.memberById = new Map(this.data.memberCards.map((card) => [card.id, card]));
     this.supportById = new Map(this.data.supportCards.map((card) => [card.id, card]));
@@ -130,13 +126,15 @@ class ScoringResearchWorkbench extends HTMLElement {
       && chart.difficulty === this.draft.selectedDifficulty
     ) ?? null;
     let chart = chartSummary;
+    this.chartRequest?.abort();
     const request=++this.inputRequest;
     this.querySelector('[data-song-score]').textContent=this.labels.song.readingChart;
     this.scoreView?.renderResult(null);
-    if(chartSummary&&this.draft.slots.every(s=>s.memberCardId&&s.supportCardId))this.scoreView?.updateSingle?.({state:'running',label:'正在读取谱面…'});
+    if(chartSummary&&this.draft.slots.every(s=>s.memberCardId&&s.supportCardId))this.scoreView?.updateSingle?.({state:'running',label:this.labels.song.readingChart});
     if (chartSummary?.analysisDataUrl) {
       try {
-        const response = await fetch(chartSummary.analysisDataUrl);
+        this.chartRequest=new AbortController();
+        const response = await fetch(chartSummary.analysisDataUrl,{signal:this.chartRequest.signal});
         if (response.ok) chart = { ...chartSummary, ...(await response.json()) };
       } catch {
         chart = chartSummary;
@@ -172,25 +170,27 @@ class ScoringResearchWorkbench extends HTMLElement {
     const result = evaluateScoringResearch(snapshot, this.data.evidence);
     this.render(snapshot, result, summary, this.inputIssues);
     const eventLink=this.querySelector('[data-event-efficiency-link]');
-    if(eventLink)eventLink.href=toolRoute('/tools/event-efficiency/',location.pathname)+eventToolSearch(this.draft);
+    if(eventLink)eventLink.href=chartSummary ? chartDestination('event',this.draft,{
+      trackId:this.draft.selectedSongId,difficulty:this.draft.selectedDifficulty,mode:'ordinary'
+    },location) : teamHref('event',{draft:this.draft});
     this.loadedChart=chart;this.loadedSnapshot=snapshot;
     this.performanceInput?.sync(chart);
     this.taskWorkbench?.refresh();
     this.renderSongScore(chart, snapshot, this.inputIssues);
   }
 
-  disconnectedCallback(){this.taskWorkbench?.destroy();this.teamWorkspaceCleanup?.();this.shortcuts?.destroy();this.performanceInput?.destroy();this.inputRequest++;this.scoreRequest++;this.rejectScore?.(new Error('Cancelled'));this.scoreWorker?.terminate();}
+  disconnectedCallback(){this.chartRequest?.abort();this.taskWorkbench?.destroy();this.teamWorkspaceCleanup?.();this.shortcuts?.destroy();this.performanceInput?.destroy();this.inputRequest++;this.scoreRequest++;this.rejectScore?.(new Error('Cancelled'));this.scoreWorker?.terminate();}
 
   stopScoreCalculation() {
     // Invalidate both chart loading and worker replies before terminating the transport.
-    this.inputRequest++;this.scoreRequest++;
+    this.chartRequest?.abort();this.inputRequest++;this.scoreRequest++;
     this.rejectScore?.(new Error('Cancelled'));this.rejectScore=null;
     this.scoreWorker?.terminate();this.scoreWorker=null;
     this.querySelector('[data-song-score]').textContent='—';
-    this.querySelector('[data-song-score-details]').textContent='已停止估分，可重新计算。';
+    this.querySelector('[data-song-score-details]').textContent=this.labels.song.stoppedDetail;
     this.querySelector('[data-scoring-snapshot-json]').textContent=JSON.stringify({status:'stopped'});
     this.scoreView?.renderResult(null);
-    this.scoreView?.updateSingle?.({state:'stopped',label:'已停止单曲估分。'});
+    this.scoreView?.updateSingle?.({state:'stopped',label:this.labels.song.stopped});
   }
 
   calculateInWorker(payload) {
@@ -230,13 +230,9 @@ class ScoringResearchWorkbench extends HTMLElement {
       if (!chart?.notes?.length) throw new Error(labels.chooseChart);
       if (this.draft.slots.some(s=>!s.memberCardId||!s.supportCardId)) throw new Error(labels.completeTeam);
       output.textContent=labels.calculating;details.textContent=labels.calculatingDetail;
-      this.scoreView?.updateSingle?.({state:'running',label:'正在计算单曲分数…'});
+      this.scoreView?.updateSingle?.({state:'running',label:this.labels.song.running});
       if (this.querySelector('[data-scoring-mode]')?.value === 'gekisou') {
-        const scenario = { timingOffsetMs:Number(this.querySelector('[data-gekisou-offset]').value),
-          frameRate:Number(this.querySelector('[data-gekisou-fps]').value),opponents:readGekisouOpponentInputs(this),
-          ranks:[...this.querySelectorAll('[data-gekisou-rank]')].map(n=>Number(n.value)),
-          confirmationDelayFrames:[...this.querySelectorAll('[data-gekisou-confirmation]')].map(n=>Number(n.value)),
-          batches:Number(this.querySelector('[data-gekisou-batches]').value),seed:Number(this.querySelector('[data-gekisou-seed]').value) };
+        const scenario = readGekisouControls(this);
         const performance=this.performanceInput?.value??null;
         const result = await this.calculateInWorker({mode:'gekisou',rules:this.data.formalRules,chart:{...chart,sourceReleaseId:this.data.sourceReleaseId},scenario,draft:this.draft,performance});
         if(request!==this.scoreRequest)return;
@@ -257,7 +253,7 @@ class ScoringResearchWorkbench extends HTMLElement {
         for (const warning of result.warnings) { const item=document.createElement('li');item.textContent=warning;trace?.append(item); }
         this.querySelector('[data-scoring-input-hash]').textContent = result.inputHash;
         this.querySelector('[data-scoring-snapshot-json]').textContent = JSON.stringify({input:snapshot,result},null,2);
-        this.scoreView?.updateSingle?.({state:'complete',label:'单曲估分完成'});
+        this.scoreView?.updateSingle?.({state:'complete',label:this.labels.song.complete});
         return;
       }
       const performance=this.performanceInput?.value??null;
@@ -294,7 +290,7 @@ class ScoringResearchWorkbench extends HTMLElement {
       this.querySelector("[data-scoring-input-hash]").textContent = result.inputHash;
       this.querySelector("[data-scoring-snapshot-json]").textContent = JSON.stringify({ input: snapshot, ...(performance?{performance}:{}), result }, null, 2);
       this.scoreView?.refresh();
-      this.scoreView?.updateSingle?.({state:'complete',label:'单曲估分完成'});
+      this.scoreView?.updateSingle?.({state:'complete',label:this.labels.song.complete});
     } catch (error) {
       if(request!==this.scoreRequest)return;
       output.textContent = labels.unavailable;
@@ -318,7 +314,7 @@ class ScoringResearchWorkbench extends HTMLElement {
     const json = this.querySelector("[data-scoring-snapshot-json]");
     if (json) json.textContent = JSON.stringify(snapshot, null, 2);
     const optimizeLink=this.querySelector('[data-score-optimize-link]');
-    if(optimizeLink)optimizeLink.href=toolRoute(`/tools/optimizer/${serializeTeamDraftSearch(this.draft)}`,window.location.pathname);
+    if(optimizeLink)optimizeLink.href=teamHref('auto',{draft:this.draft});
     const editLink = this.querySelector("[data-edit-scoring-draft]");
     let rankingLink = this.querySelector('[data-song-ranking-link]');
     if (!rankingLink) { rankingLink = document.createElement('a'); rankingLink.dataset.songRankingLink = ''; rankingLink.textContent = this.labels.song.rankingLink; this.querySelector('.calculator-links').append(rankingLink); }

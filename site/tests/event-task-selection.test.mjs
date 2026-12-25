@@ -43,3 +43,23 @@ test('automatic ordinary range stays automatic after using a challenge chart or 
  state.capture({mode:'challenge',songScope:'all',selectedSongId:'music-event',selectedDifficulty:'hard'});
  assert.deepEqual(state.switchTo('ordinary',{mode:'ordinary',songScope:'selected',selectedSongId:'music-event',selectedDifficulty:'hard'}),empty);
 });
+
+test('a round trip from rush retains both yield phases and the quick chart',async()=>{
+ const {createEventPhaseSelection}=await import('../src/lib/event-task-selection.mjs');
+ const ordinary={...empty,songScope:'selected',selectedSongId:'music-1',selectedDifficulty:'hard'};
+ const direct={...ordinary,mode:'challenge',selectedSongId:'music-2'};
+ const quick={...ordinary,selectedSongId:'music-3'};
+ const rush={...direct,selectedDifficulty:'expert'};
+ const phases=createEventPhaseSelection(ordinary);
+ phases.capture(direct);
+ const tasks=createEventTaskSelection('team',direct);
+ tasks.switchTo('quick',direct);
+ tasks.switchTo('challenge',quick);
+ const snapshot=structuredClone({tasks:tasks.snapshot(rush),phases:phases.snapshot()});
+ const restored=createEventTaskSelection('team',snapshot.tasks.team,snapshot.tasks);
+ const yieldPhases=createEventPhaseSelection(snapshot.tasks.team,snapshot.phases);
+ assert.deepEqual(restored.switchTo('challenge',direct),rush);
+ assert.deepEqual(restored.switchTo('quick',rush),quick);
+ assert.deepEqual(restored.switchTo('team',quick),direct);
+ assert.deepEqual(yieldPhases.switchTo('ordinary',direct),ordinary);
+});

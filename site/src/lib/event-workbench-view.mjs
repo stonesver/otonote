@@ -21,10 +21,8 @@ export function setupEventWorkbenchView(host,{main,aside,conditionBody,current,c
  for(const s of ['[data-yield-hint]','[data-yield-goal-help]','[data-pool-hint]','[data-team-status]','[data-bonus]']){const n=q(s);if(n)advanced.append(n);}
  for(const n of [...planning.children])if(n!==planning.firstElementChild&&!n.contains(range)&&n!==songBasis&&!n.contains(q('[data-open-team-workspace="inventory"]')))advanced.append(n);
  planning.append(advanced);modalizeDetails(host,advanced);
- const challengeConditions=el('section',null,'task-condition-group task-challenge-conditions');challengeConditions.append(el('h3','冲榜配队条件'),q('[data-challenge-opt-scope]').closest('label'),q('[data-challenge-opt-objective]').closest('label'),el('p','活动能力加成计入出分；奖励加成不乘入歌曲分数。','task-input-note'));conditionBody.append(challengeConditions);
- challengeConditions.insertBefore(q('[data-challenge-opt-card-bands]'),q('[data-challenge-opt-objective]').closest('label'));
- const rushRewards=eventRewardOptions(host,'challengeOpt');challengeConditions.append(rushRewards.root);
- const challengeNotes=el('details',null,'task-event-advanced');challengeNotes.append(el('summary','冲榜计算范围与说明'));for(const n of [...challenge.children])if(n.tagName==='P'&&!n.hasAttribute('data-challenge-opt-song')&&!n.hasAttribute('data-challenge-opt-status'))challengeNotes.append(n);challengeConditions.append(challengeNotes);modalizeDetails(host,challengeNotes);
+ const rushRewards=eventRewardOptions(host,'challengeOpt');
+ const challengeNotes=el('details',null,'task-event-advanced');challengeNotes.append(el('summary','冲榜计算范围与说明'));for(const n of [...challenge.children])if(n.tagName==='P'&&!n.hasAttribute('data-challenge-opt-song')&&!n.hasAttribute('data-challenge-opt-status'))challengeNotes.append(n);modalizeDetails(host,challengeNotes);
  challenge.classList.add('task-challenge-result');main.append(challenge);challenge.querySelector('h3').textContent='活动曲冲榜';const challengeAction=q('[data-challenge-opt-run]').parentElement;challengeAction.classList.add('task-challenge-toolbar');main.insertBefore(challengeAction,tags);
  // The remaining song inputs are accessed through the standalone song picker.
  songInputs.hidden=true;
@@ -44,23 +42,23 @@ export function setupEventWorkbenchView(host,{main,aside,conditionBody,current,c
  const reference=el('details',null,'task-event-current-source');reference.append(el('summary','当前队伍 · 配对与养成'),current);context.after(reference);current.querySelector('header small').textContent='本次使用的队伍';let wasCurrent=false;
  const rushSongs=el('section',null,'task-event-rush-songs'),rushChoices=el('div',null,'task-event-rush-choices'),rushCopy=el('p'),rushAdvice=el('p','建议先获取并养成本期商店兑换与活动 pt 奖励卡，再进行冲榜。可用左侧「临时纳入本期奖励卡」预先比较。','task-event-rush-advice'),challengeBasis=el('div',null,'task-event-challenge-basis');rushSongs.setAttribute('aria-label','本期活动曲选择');rushSongs.append(el('h2','本期活动曲'),rushCopy,rushAdvice,rushChoices,challengeBasis);main.insertBefore(rushSongs,context);let rushKey='';
  const rushSelection=el('div',null,'event-rush-selection'),rushSelectedInfo=el('div',null,'event-rush-selected-info'),rushChange=el('button','更换歌曲 / 难度');rushChange.type='button';rushChoices.id='event-rush-song-choices';rushChange.setAttribute('aria-controls',rushChoices.id);rushSelection.append(rushSelectedInfo,rushChange);rushChoices.before(rushSelection);
- let rushCondensed=false,rushExpanded=false,rushRunning=false,rushEvent=null,rushHasSelection=false;
+ let rushExpanded=false,rushRunning=false,rushEvent=null,rushHasSelection=false;
  rushChange.addEventListener('click',()=>{rushExpanded=!rushExpanded;updateRushSelection({active:host.dataset.task==='challenge',running:rushRunning});});
  function updateRushSelection({active,running}){
   const eventId=q('[data-event]').value;
-  if(eventId!==rushEvent){rushCondensed=false;rushExpanded=false;rushEvent=eventId;}
-  refreshRushSongs();
-  if(active&&running&&!rushRunning){rushCondensed=true;rushExpanded=false;}
+  if(eventId!==rushEvent){rushExpanded=false;rushEvent=eventId;}
+  if(active)refreshRushSongs();
+  if(active&&running&&!rushRunning)rushExpanded=false;
   rushRunning=active&&running;
-  const compact=active&&rushCondensed&&rushHasSelection&&!rushExpanded;
-  rushSelection.hidden=!active||!rushCondensed||!rushHasSelection;
+  const compact=active&&rushHasSelection&&!rushExpanded;
+  rushSelection.hidden=!active||!rushHasSelection;
   rushChoices.hidden=compact;rushSongs.querySelector('h2').hidden=compact;
   rushSongs.dataset.compact=String(compact);
   rushChange.textContent=rushExpanded?'收起选曲':'更换歌曲 / 难度';rushChange.setAttribute('aria-expanded',String(!compact));
  }
  function refreshRushSongs(){
   let scopeKeys;try{scopeKeys=host.calculationScope?new Set(host.calculationScope.resolve({}).candidates.map(c=>`${c.trackId}:${c.difficulty}`)):null;}catch{scopeKeys=new Set();}
-  const eventId=Number(q('[data-event]').value),selected=host.draft.selectedSongId,selectedDifficulty=host.draft.selectedDifficulty??'expert',next=JSON.stringify([eventId,selected,selectedDifficulty,scopeKeys?[...scopeKeys].sort():null]);if(next===rushKey)return;rushKey=next;rushChoices.replaceChildren();rushSelectedInfo.replaceChildren();rushHasSelection=false;if(rushCondensed)rushExpanded=false;
+  const eventId=Number(q('[data-event]').value),selected=host.draft.selectedSongId,selectedDifficulty=host.draft.selectedDifficulty??'expert',next=JSON.stringify([eventId,selected,selectedDifficulty,scopeKeys?[...scopeKeys].sort():null]);if(next===rushKey)return;rushKey=next;rushChoices.replaceChildren();rushSelectedInfo.replaceChildren();rushHasSelection=false;rushExpanded=false;
   const songs=eventScoreSongs(host.data.rules.tables,eventId);
   const ids=[...new Set(songs.map(row=>`music-${row._liveMusicId}`))];
   for(const id of ids){const source=q(`[data-song-row="${id}"]`),track=host.data.tracks.find(row=>row.id===id);if(!track||!source)continue;
@@ -78,17 +76,17 @@ export function setupEventWorkbenchView(host,{main,aside,conditionBody,current,c
     const chartBadge=el('span',`${selectedDifficulty.toUpperCase()} · ${selectedChart.dataset.level}`,'event-difficulty');chartBadge.dataset.difficulty=selectedDifficulty;meta.append(chartBadge);text.append(meta);rushSelectedInfo.append(text);
     if(attribute?.color)rushSelection.style.setProperty('--song-attribute',attribute.color);
    }
-   const choose=difficulty=>{if(host.dataset.task==='team')range.value='selected';host.songPicker.applySelection({selectedSongId:id,selectedDifficulty:difficulty});if(rushSongs.dataset.compact==='true')rushChange.focus({preventScroll:true});};
+   const choose=difficulty=>{rushExpanded=false;if(host.dataset.task==='team')range.value='selected';host.songPicker.applySelection({selectedSongId:id,selectedDifficulty:difficulty});if(rushSongs.dataset.compact==='true')rushChange.focus({preventScroll:true});};
    title.addEventListener('click',()=>{const chart=eligible.find(c=>c.dataset.difficulty===selectedDifficulty)??eligible.find(c=>c.dataset.difficulty==='expert')??eligible[0];if(chart)choose(chart.dataset.difficulty);});title.disabled=!eligible.length;
    for(const chart of charts){const difficulty=chart.dataset.difficulty,button=el('button');button.replaceChildren(el('span',({easy:'EASY',normal:'NORMAL',hard:'HARD',expert:'EXPERT'})[difficulty]??difficulty),el('strong',chart.dataset.level));button.type='button';button.dataset.difficulty=difficulty;button.disabled=chart.disabled||Boolean(scopeKeys&&!scopeKeys.has(`${id}:${difficulty}`));button.setAttribute('aria-label',`${track.title} · ${difficulty.toUpperCase()} · Lv.${chart.dataset.level}`);button.setAttribute('aria-pressed',String(selected===id&&selectedDifficulty===difficulty));button.addEventListener('click',()=>choose(difficulty));levels.append(button);}card.append(levels);rushChoices.append(card);
   }
   if(!rushChoices.children.length)rushChoices.append(el('p','本期活动曲暂不可用，请切换活动。'));
  }
- const presentation=setupEventPresentation(host,{main,aside,conditionBody,context,adjust,primary,manual,challengeConditions,rushSongs,reference,tags,empty,instant,continuation,updateRushSelection});
+ const presentation=setupEventPresentation(host,{main,aside,conditionBody,context,adjust,primary,manual,rushRewards:rushRewards.root,challengeNotes,rushSongs,reference,tags,empty,instant,continuation,updateRushSelection});
  function refresh(){
   const task=host.dataset.task,quick=task==='quick',rush=task==='challenge';
   yieldRewards.refresh();rushRewards.refresh();
-  const useCurrent=!quick&&(rush?q('[data-challenge-opt-scope]').value==='selected':q('[data-pool]').value==='selected');reference.hidden=current.hidden=!useCurrent;if(useCurrent&&!wasCurrent)reference.open=true;wasCurrent=useCurrent;
+  const useCurrent=!quick&&(rush?q('[data-challenge-opt-scope]').value==='selected':q('[data-pool]').value==='selected');reference.hidden=current.hidden=!useCurrent;if(useCurrent&&!wasCurrent)reference.open=false;wasCurrent=useCurrent;
   const challengeYield=!quick&&!rush&&q('[data-mode]').value==='challenge',showChallengeSongs=rush||challengeYield;
   context.hidden=quick||showChallengeSongs;rushSongs.hidden=!showChallengeSongs;if(showChallengeSongs)refreshRushSongs();
   rushCopy.textContent=rush?'直接点选歌曲和难度，活动能力加成计入出分。':'直接点选本期活动曲与难度，按所选谱面计算挑战收益。';rushAdvice.hidden=!rush||!(host.data.eventRewardCards?.[Number(q('[data-event]').value)]?.length);challengeBasis.hidden=!challengeYield;
@@ -97,9 +95,8 @@ export function setupEventWorkbenchView(host,{main,aside,conditionBody,current,c
   songRow.hidden=!selectedOnly;autoFilters.hidden=selectedOnly;continuation.hidden=host.isTrial()||quick||rush||q('[data-mode]').value!=='ordinary'||q('[data-yield-stages]').value!=='cycle';
   context.dataset.required=String(selectedOnly&&!track);songLabel.textContent=track?track.title:selectedOnly?'先选择要计算的谱面':'自动比较歌曲，寻找收益靠前的方案';difficulty.textContent=track?`${(host.draft.selectedDifficulty??'expert').toUpperCase()}${chart?.level?' · Lv.'+chart.level:''}`:'尚未选择单曲';difficulty.dataset.difficulty=host.draft.selectedDifficulty??'expert';difficulty.hidden=!track;songButton.textContent=track?'更换谱面':'选择谱面';
   if(!songRow.querySelector('.task-song-cover'))songRow.prepend(placeholder);else placeholder.remove();
-  songHint.textContent=selectedOnly?'仅计算所选谱面':'按筛选范围自动比较';songHint.title=host.isTrial()?'': '后续挑战的选曲范围与判档依据在左侧单独设置。';
-  primary.hidden=quick||rush;planning.hidden=quick||rush;manual.hidden=!quick;challengeConditions.hidden=!rush;summary.hidden=!quick;instant.hidden=!quick;const toolbar=q('.task-event-toolbar');if(toolbar)toolbar.hidden=quick||rush;challengeAction.hidden=!rush;
-  if(!host.classList.contains('event-simple-view')){if(rush&&accountButton.parentElement!==challengeConditions)challengeConditions.append(accountButton);else if(!rush&&accountButton.parentElement!==primary)primary.append(accountButton);}
+  songHint.textContent=selectedOnly?'仅计算所选谱面':'按筛选范围自动比较';songHint.title=host.isTrial()?'': '在「歌曲」中筛选后续挑战曲，在「判档与后续挑战」中设置判档依据。';
+  primary.hidden=quick||rush;planning.hidden=quick||rush;manual.hidden=!quick;summary.hidden=!quick;instant.hidden=!quick;const toolbar=q('.task-event-toolbar');if(toolbar)toolbar.hidden=quick||rush;challengeAction.hidden=!rush;
   q('[data-yield-status]').hidden=quick||rush;q('[data-yield-results]').hidden=quick||rush;empty.hidden=quick||rush||!!q('[data-yield-results]').children.length;challenge.hidden=!rush;
   // These inputs retain their values across tasks; the rush task fixes the phase.
   q('[data-mode]').closest('label').hidden=rush;for(const s of ['[data-boost-wrap]','[data-cost-wrap]'])q(s).classList.toggle('task-rush-hidden',rush);

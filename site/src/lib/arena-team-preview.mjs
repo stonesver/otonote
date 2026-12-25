@@ -1,6 +1,7 @@
 import { rankGekisouSection } from './scoring-rules/gekisou-ranking.mjs';
 
 export function arenaCandidateScore(candidate, preview) {
+  if (preview.mode === 'combo') return candidate.comboScore;
   if (preview.mode === 'unknown') return null;
   if (preview.mode === 'opponents') return arenaSongPreview(candidate.songs[preview.songIndex], {
     opponents: preview.opponents.get(preview.songIndex)
@@ -47,6 +48,7 @@ export function arenaSongPreview(song, { rank, opponents }) {
   return {
     score: samples.reduce((sum, sample) => sum + sample.score, 0) / samples.length,
     sections: song.samples[0].sections.map((section, j) => ({
+      ...(section.missionType === 1 ? {combo: song.samples.reduce((sum, sample) => sum + sample.sections[j].combo, 0) / samples.length} : {}),
       just: song.samples.reduce((sum, sample) => sum + sample.sections[j].just, 0) / samples.length,
       ...(section.missionType === 2 ? (() => {
         const points = song.samples.map(sample => sample.sections[j].luckPoints).sort((a, b) => a - b);

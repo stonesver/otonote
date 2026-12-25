@@ -402,6 +402,11 @@ def decide_allowlist(bucket, row, etag, action, target, stamp, early, updates, n
     if not target:
         raise ValueError('select review items')
     items = row['summary']['items']
+    if target == 'recompile-approved':
+        # Rebuild derived data after a compiler update without selecting any entities.
+        if action != 'publish' or row['status'] != 'published' or row.get('remaining') != 'published':
+            raise ValueError('recompilation requires a fully published batch')
+        return queue_allowlist(bucket, row, etag, action, [], stamp)
     keys = validated_release_keys(row, action, target, early, updates, now)
     if action in ('publish', 'schedule'):
         keys = {k for k in keys if items[k]['state'] != 'published'}

@@ -14,13 +14,14 @@ const readiness = readFileSync(new URL('../src/lib/page-first-render.mjs', impor
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
-function fixture({ ready = false, reduced = false, motion = 'on', images = [] } = {}) {
+function fixture({ ready = false, reduced = false, motion = 'on', images = [], team = false } = {}) {
   const listeners = new Map();
   const timers = new Map();
   const dataset = { motion };
   const document = {
     documentElement: { dataset }, readyState: ready ? 'complete' : 'loading',
     addEventListener: (name, callback) => listeners.set(name, callback),
+    querySelector:selector=>team && (selector==='team-center-nav'||selector==='[data-tool-pending]'&&team.pending),
     querySelectorAll: () => images
   };
   const window = {
@@ -30,9 +31,10 @@ function fixture({ ready = false, reduced = false, motion = 'on', images = [] } 
     setTimeout: (callback, milliseconds) => { const id = Symbol(); timers.set(id, { callback, milliseconds }); return id; },
     clearTimeout: id => timers.delete(id)
   };
-  vm.runInNewContext(readiness, { document, window });
+  vm.runInNewContext(readiness, { document, window, AbortController });
   return {
     dataset, timers,
+    loaded: () => listeners.get('astro:page-load')?.(),
     ready: () => listeners.get('DOMContentLoaded')?.(),
     reveal: transition => listeners.get('pagereveal')({ viewTransition: transition }),
     expire(milliseconds) {
@@ -98,4 +100,20 @@ test('failed image decoding does not fail navigation', async () => {
   const f = fixture({ ready: true, images: [image(() => Promise.reject(new Error('broken image')))] });
   await f.reveal({ finished: deferred().promise });
   assert.equal(f.dataset.navigationPending, undefined);
+});
+
+test('team navigation waits for interactive controls, with a bounded slow-load fallback',async()=>{
+  for(const slow of [false,true]){
+    const team={pending:true};
+    const f=fixture({team,ready:true});
+    const run=f.reveal({finished:deferred().promise});
+    await tick();
+    f.loaded();await tick();
+    assert.equal(f.dataset.navigationPending,'true');
+    if(slow)f.expire(300);
+    else {team.pending=false;f.loaded();}
+    await run;
+    assert.equal(f.dataset.navigationPending,undefined);
+    assert.equal(f.timers.size,0);
+  }
 });

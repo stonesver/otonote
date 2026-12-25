@@ -81,6 +81,10 @@ const checkBudget=()=>{
  if(Number(values['time-limit-ms'])&&performance.now()-start>=Number(values['time-limit-ms']))controller.abort();
  const used=process.cpuUsage(cpu);if(Number(values['cpu-limit-ms'])&&(used.user+used.system)/1000>=Number(values['cpu-limit-ms']))controller.abort();
 };
+// Keep the ordered slot signature and both stability metrics. Equal grade
+// rewards alone cannot establish equivalent recommendations.
+const quality=row=>({id:row.id,minimumScore:row.minimumScore,expectedScore:row.expectedScore,maximumScore:row.maximumScore,
+ power:row.power,orderCount:row.orderCount,scoreBasis:row.scoreBasis,consumption:row.continuation?.consumption});
 const record=({candidate,mode,goal,witnessOnly=false,practicalSeed=false,result,wallMs})=>{
  const parts=[result.practical.fullScoreCalculations,result.certifiedSearch?.fullScoreCalculations,result.certifiedSearch?.boundScoreCalculations];
  let counterCoverage=parts.every(Number.isSafeInteger)?'complete':'incomplete';
@@ -92,7 +96,7 @@ const record=({candidate,mode,goal,witnessOnly=false,practicalSeed=false,result,
  }
  samples.push({id:candidate.id,mode,goal,witnessOnly,practicalSeed,wallMs,optimality:result.optimality,status:result.status,certificate:result.certifiedSearch,
   counterCoverage,fullScoreCalculations:counterCoverage!=='incomplete'?parts.reduce((a,b)=>a+b,0):null,
-  practical:result.practical,best:result.results[0]?{scoreRank:result.results[0].reward.scoreRank,total:result.results[0].total,expectedScore:result.results[0].expectedScore}:null});
+  practical:result.practical,best:result.results[0]?{scoreRank:result.results[0].reward.scoreRank,total:result.results[0].total,...quality(result.results[0])}:null});
  if(practicalSeed)console.log(JSON.stringify({practicalSeed:candidate.id,goal,wallMs,best:samples.at(-1).best,elapsedMs:performance.now()-start}));
  checkBudget();
 };
@@ -130,13 +134,13 @@ const groupFullScoreCalculations=groupCountersComplete?groupSamples.reduce((n,g)
 const summary={...preflight,node:process.version,environment:{platform:platform(),arch:arch(),osRelease:release(),cpu:cpus()[0]?.model,cpuCount:cpus().length,v8:process.versions.v8},
  inputHash:hash(JSON.stringify({rules,input,eventId:Number(values.event),jobs,chartFiles})),inputFiles,sourceHash:hash(JSON.stringify(sorted)),scoringModelHash:hash(JSON.stringify(scoringSources)),sourceManifest:sorted,
  chartFiles,runner:productionRunner?'production_shared_batch':'legacy_individual_full_pass',completedCharts,completedInvocations:samples.length,
- evaluatedCharts:batchResult?.evaluatedCharts,prunedCharts:batchResult?.prunedCharts,witnessCharts:batchResult?.witnessCharts,coverageComplete:batchResult?.coverageComplete,
+ evaluatedCharts:batchResult?.evaluatedCharts,fullyOptimizedCharts:batchResult?.fullyOptimizedCharts,prunedCharts:batchResult?.prunedCharts,witnessCharts:batchResult?.witnessCharts,coverageComplete:batchResult?.coverageComplete,
  globalProofs:batchResult?.globalProofs,failures:batchResult?.failures,groupSamples,timeLimitMs:Number(values['time-limit-ms']),cpuLimitMs:Number(values['cpu-limit-ms']),complete,
  allProven:complete&&(batchResult?batchResult.allProven:samples.every(r=>r.certificate?.bestProven)),
  firstResultMs,wallMs:performance.now()-start,cpuMs:(usage.user+usage.system)/1000,rssBytes:process.resourceUsage().maxRSS*1024,
  groupFullScoreCalculations,fullScoreCalculations:groupCountersComplete&&samples.every(r=>r.counterCoverage!=='incomplete')?samples.reduce((n,r)=>n+r.fullScoreCalculations,groupFullScoreCalculations):null,
  expanded:samples.reduce((n,r)=>n+(r.certificate?.expanded??0),0)+groupSamples.reduce((n,g)=>n+(g.stats?.expanded??0),0),samples,
- winners:selectEventYieldRows(rows,input.goal,Infinity).map(r=>({song:r.song.id,total:r.total,scoreRank:r.reward.scoreRank,recommendationGoals:r.recommendationGoals,search:r.search}))};
+ winners:selectEventYieldRows(rows,input.goal,Infinity).map(r=>({song:r.song.id,...quality(r),total:r.total,scoreRank:r.reward.scoreRank,recommendationGoals:r.recommendationGoals,search:r.search}))};
 writeFileSync(values.output,JSON.stringify(summary,null,2)+'\n');
 console.log(JSON.stringify({output:values.output,complete,allProven:summary.allProven,wallMs:summary.wallMs,cpuMs:summary.cpuMs}));
 if(!summary.allProven)process.exitCode=1;

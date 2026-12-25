@@ -1,6 +1,7 @@
 import { createFormalSongCalculator, prepareFormalChart } from './formal-song-score.mjs';
 import { createFormalSkillResolver } from './formal-skills.mjs';
 import { createPerformanceSongCalculator } from './formal-performance-replay.mjs';
+import { createApTimingReplay } from './ap-timing-replay.mjs';
 import { createFrameClock } from './formal-frame-clock.mjs';
 import { formalJudgementType } from './formal-judgement.mjs';
 import { skillOrdersFor } from './skill-order-sampling.mjs';
@@ -37,7 +38,7 @@ export function apTimingPerformance(timeline, plan, { frameRate = 60, phaseMs = 
  * finite policy model does not enumerate independent per-key AP offsets. */
 export function createApTimingCalculator(rules, chart, { scorePrecision = 'full', eventAdapters = [] } = {}) {
   const timeline = prepareFormalChart(rules, { ...chart, sourceReleaseId: chart.sourceReleaseId ?? rules.sourceReleaseId });
-  const ideal = createFormalSongCalculator(rules, chart, { scorePrecision, eventAdapters });
+  const ideal = createFormalSongCalculator(rules, chart, { scorePrecision, eventAdapters, sparseFactors: true });
   const resolve = createFormalSkillResolver(rules);
   const rulesHash = stableSnapshotHash(rules);
   const engine = createPerformanceSongCalculator(rules, chart, {
@@ -61,19 +62,31 @@ export function createApTimingCalculator(rules, chart, { scorePrecision = 'full'
       power: regular.power, skills, event: draft.modifiers?.event ?? null });
     const saved = draft.modifiers?.apTimingPlan;
     const prepared = engine.prepare(draft);
+    const scorePolicy = saved ? null : createApTimingReplay(rules, timeline, prepared);
     let plan;
-    const scores = new WeakMap();
+    const scores = new WeakMap(), onTimeInputs = [];
     const run = (candidate, condition, trace = false) => {
-      let cached = scores.get(candidate.adjustments);
-      if (!cached) scores.set(candidate.adjustments,cached=new Map());
-      const key = `${candidate.order}|${condition.frameRate??60}|${condition.phaseMs??0}|${condition.biasMs??0}`;
+      const inputs = candidate.adjustments.length ? candidate.adjustments : onTimeInputs;
+      let cached = scores.get(inputs);
+      if (!cached) scores.set(inputs,cached=new Map());
+      const key = `${candidate.order}|${condition.frameRate??60}|${condition.phaseMs??0}|${inputs.length ? condition.biasMs??0 : 0}`;
       if (!trace && cached.has(key)) return {expectedScore:cached.get(key)};
-      const replay = engine.withPerformance(apTimingPerformance(timeline, candidate, condition));
-      if (trace) return replay.calculate(draft, { includeTrace: true });
-      const expectedScore = replay.calculateScore(draft, prepared);
+      const replay = () => engine.withPerformance(apTimingPerformance(timeline, candidate, condition));
+      if (trace) return replay().calculate(draft, { includeTrace: true });
+      const expectedScore = scorePolicy?.(candidate, condition) ?? replay().calculateScore(draft, prepared);
       cached.set(key,expectedScore); return {expectedScore};
     };
-    const minimum = (candidate, conditions) => Math.min(...conditions.map(condition => run(candidate, condition).expectedScore));
+    const nominal = { frameRate: 60, phaseMs: 0, biasMs: 0 };
+    const otherScreens = [{ ...nominal, phaseMs: 1 }, { ...nominal, frameRate: 120 }, { ...nominal, frameRate: 120, phaseMs: 1 }];
+    // A prefix below the cutoff already loses. Never use a partial
+    // minimum as a score, or prune equality before the policy tie-breaks.
+    const minimum = (candidate, conditions, cutoff = -Infinity, value = Infinity) => {
+      for (const condition of conditions) {
+        if (value < cutoff) return -Infinity;
+        value = Math.min(value, run(candidate, condition).expectedScore);
+      }
+      return value;
+    };
     const quickConditions = frameRates.flatMap(frameRate => [0,1].flatMap(phaseMs => [-toleranceMs,0,toleranceMs].map(biasMs => ({ frameRate, phaseMs, biasMs }))));
     const assess = (candidate, incumbent = null) => {
       const rates=[];
@@ -135,28 +148,43 @@ export function createApTimingCalculator(rules, chart, { scorePrecision = 'full'
           });
         });
       }
-      const screenConditions=frameRates.flatMap(frameRate=>[0,1].map(phaseMs=>({frameRate,phaseMs,biasMs:0})));
-      for (const candidate of candidates) candidate.minimum = minimum(candidate, screenConditions);
-      candidates.sort(better);
+      // Only the first six and the best on-time policy enter reduction.
+      // Keep the nominal 60 Hz score as an independent upper bound on the
+      // robust objective, even for policies outside that shortlist.
+      const shortlistSize = 6, leaders = [];
+      let bestOnTime = -Infinity;
+      for (const candidate of candidates) {
+        const cutoff = leaders[shortlistSize - 1] ?? -Infinity;
+        candidate.upper = run(candidate, nominal).expectedScore;
+        candidate.minimum = minimum(candidate, otherScreens,
+          candidate.adjustments.length ? cutoff : Math.min(cutoff, bestOnTime), candidate.upper);
+        if (!candidate.adjustments.length) bestOnTime = Math.max(bestOnTime, candidate.minimum);
+        if (candidate.minimum > cutoff) {
+          leaders.push(candidate.minimum);
+          leaders.sort((a,b) => b-a);
+          if (leaders.length > shortlistSize) leaders.pop();
+        }
+      }
+      const ranked = [...candidates].sort(better);
       if(scorePrecision==='screen'){
-        const best=candidates[0];
+        const best=ranked[0];
         return {...regular,expectedScore:best.minimum,minimumScore:best.minimum,maximumScore:best.minimum,
           bestOrder:best.order,scoreDistribution:undefined,performanceScenario:{profile:'ap_timing'},
-          apTimingScreen:{score:best.minimum,onTimeScore:Math.max(...candidates.filter(c=>!c.adjustments.length).map(c=>c.minimum)),
+          apTimingScreen:{score:best.minimum,onTimeScore:bestOnTime,
             order:best.order,adjustments:best.adjustments,orders:new Set(candidates.map(c=>identity(c.order))).size},
           scorePrecision:'screen'};
       }
       // Prune unnecessary operations against both rates and timing perturbations.
       // The final comparison below rechecks complete uniform phase classes.
-      const shortlist = candidates.slice(0,6).map(candidate => ({...candidate}));
+      const shortlist = ranked.slice(0,shortlistSize).map(candidate => ({...candidate}));
       for(const candidate of shortlist)candidate.minimum=minimum(candidate,quickConditions);
       shortlist.sort(better);shortlist.splice(3);
-      const onTime = candidates.find(candidate=>candidate.adjustments.length===0);
-      if(onTime&&!shortlist.includes(onTime))shortlist.push(onTime);
+      const onTime = ranked.find(candidate=>candidate.adjustments.length===0);
+      if (onTime) shortlist.push({ ...onTime });
       for (const candidate of shortlist) {
         for (const adjustment of [...candidate.adjustments]) {
           const reduced = { ...candidate, adjustments: candidate.adjustments.filter(row => row !== adjustment) };
-          const value = minimum(reduced, quickConditions);
+          const value = minimum(reduced, quickConditions, candidate.minimum);
           if (value >= candidate.minimum) { candidate.adjustments = reduced.adjustments; candidate.minimum = value; }
         }
         candidate.margin = candidate.adjustments.length ? Math.min(...candidate.adjustments.map(row => row.apMarginMs)) : 50;
@@ -164,7 +192,13 @@ export function createApTimingCalculator(rules, chart, { scorePrecision = 'full'
       }
       shortlist.sort(better);
       let best = shortlist[0];
-      for (const candidate of candidates) {
+      // Restore the original stable screen order for possible winners.
+      // Phase 1 here is a heuristic only, never a proof condition.
+      const contenders = candidates.filter(candidate => candidate.upper >= best.minimum);
+      for (const candidate of contenders) if (candidate.minimum === -Infinity)
+        candidate.minimum = minimum(candidate, otherScreens, -Infinity, candidate.upper);
+      contenders.sort(better);
+      for (const candidate of contenders) {
         const checked = assess(candidate,best);
         if (checked) {
           Object.assign(candidate,checked);

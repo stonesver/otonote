@@ -71,7 +71,9 @@ export async function runEventYieldBatch({rules,eventId,candidates,challengeCand
        if(signal?.aborted)break;
        if(resolved.get(goal).has(c.id)||pruned.get(goal).has(c.id))continue;
        if(boundCovers(c,goal)){pruned.get(goal).add(c.id);continue;}
-       chart??=await loadChart(c);scoreCache??=await cacheFor(c,input.mode,stage,chart);
+       // The early ordinary-song preview interrupts the challenge stage only
+       // briefly. Keep the pending challenge charts for the complete pass.
+       chart??=await loadChart(c,{prefetch:!preview});scoreCache??=await cacheFor(c,input.mode,stage,chart);
        const started=performance.now();
        onMessage({type:'progress',done:completed(),total,title:c.title,stage:practicalSeed?'准备跨谱面收益搜索起点':witnessOnly?'验证合法收益上界见证':'证明所选收益第一名'});
        const result=await optimizer({rules,eventId,...stage,candidate:c,chart,challengeRows,candidateCache,scoreCache,challengePlanCache,modelCache,

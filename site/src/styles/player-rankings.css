@@ -15,6 +15,11 @@
   outline-offset: 2px;
 }
 
+.player-rankings:not([data-unranked]) [data-unranked-empty],
+.player-rankings[data-unranked] :is([data-ranked-empty], .pr-board-field, .pr-song-field, .pr-locate-form, .pr-refresh, .pr-note-tip, .ri-teaser) {
+  display: none;
+}
+
 /* Compact Sticky Command Bar */
 .pr-command-bar {
   position: sticky;

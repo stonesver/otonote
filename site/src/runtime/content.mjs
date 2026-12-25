@@ -49,7 +49,11 @@ async function readRecord(record) {
       || /[%?#\\]/.test(record.path) || !/^[a-f0-9]{64}$/.test(record.sha256)) throw new Error('内容文件清单不完整');
   const url = manifest.root + record.path;
   const shared = state();
-  if (!shared.documents.has(url)) shared.documents.set(url, checkedJson(url, record.sha256));
+  // A failed speculative read must not poison the next foreground request.
+  if (!shared.documents.has(url)) shared.documents.set(url, checkedJson(url, record.sha256).catch(error=>{
+    shared.documents.delete(url);
+    throw error;
+  }));
   return shared.documents.get(url);
 }
 export async function artifact(name, {optional = false} = {}) {

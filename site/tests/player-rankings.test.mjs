@@ -107,6 +107,25 @@ test('band links and refresh preserve an empty band instead of selecting another
   assert.equal(rankingEventForBand(events,'','99'),'99');
 });
 
+test('the default page selects an ongoing unranked event and preserves archive selection', async () => {
+  const {rankingEventForBand, isUnrankedEvent} = await import('../src/lib/player-ranking-events.mjs');
+  const flags = {eventPoints:false, music:false, totalMusic:false};
+  const trial = {id:'8', state:'active', rankingConfigured:flags};
+  const archive = {id:'7', state:'ended', isFinal:true};
+  const events = [trial, archive];
+  assert.equal(rankingEventForBand(events, ''), '8');
+  assert.equal(rankingEventForBand(events, '', '7'), '7');
+  assert.equal(rankingEventForBand([archive], ''), '');
+  assert.equal(isUnrankedEvent(trial, [archive]), true);
+  assert.equal(isUnrankedEvent(trial, [archive, {id:'8'}]), false);
+  for (const rankingConfigured of [undefined, {music:false}, {...flags, totalMusic:true}]) {
+    const event = {...trial, rankingConfigured};
+    assert.equal(isUnrankedEvent(event), false);
+    assert.equal(rankingEventForBand([event, archive], ''), '');
+  }
+  assert.equal(rankingEventForBand([{...trial, state:'upcoming'}, archive], ''), '');
+});
+
 test('configured total score boards remain selectable before capture without inventing results',async()=>{
  const {availableRankingBoards}=await import('../src/lib/player-ranking-events.mjs');
  assert.deepEqual(availableRankingBoards({rankingConfigured:{music:true,totalMusic:true}},['music'],'music'),['music','total-music']);

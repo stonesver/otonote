@@ -4,7 +4,8 @@ import {createEventTaskSelection,createEventPhaseSelection,defaultEventId} from 
 import {materializeTeamAssumptions} from './workbench-team-input.mjs';
 import {setupQuickOptions} from './tool-quick-options.mjs';
 import {currentEventDraft} from './event-team-view.mjs';
-import {eventToolSearch} from './ap-grade.mjs';
+import {scopedStorageKey} from './game-servers.mjs';
+import {readTeamNavigation,teamEntryId,teamHref} from './team-center-navigation.mjs';
 import {setupEventYieldOptimizer} from './event-yield-ui.mjs';
 import {setupChallengeOptimizer} from './challenge-optimizer-ui.mjs';
 import {registerToolTeamContext, notifyToolTeamChanged, assertToolTeamCompatible} from './shared-team-context.mjs';
@@ -20,13 +21,19 @@ const percent=node=>{if(node.value.trim()==='')throw Error('请填写游戏显�
 class EventEfficiencyTool extends HTMLElement {
  connectedCallback(){
   if(this.ready)return;this.ready=true;
-  this.data=readToolJson(this.querySelector('[data-event-inputs]'));
+  const inputs=readToolJson(this.querySelector('[data-event-inputs]'));
+  const eventCard=card=>({...card,...inputs.cardVisuals[card.id]});
+  this.data={...inputs,memberCards:inputs.memberCards.map(eventCard),supportCards:inputs.supportCards.map(eventCard)};
   this.q=s=>this.querySelector(`[data-${s}]`);
   this.draft=createTeamDraft(parseTeamDraftSearch(location.search,{memberCardIds:new Set(this.data.memberCards.map(c=>c.id)),supportCardIds:new Set(this.data.supportCards.map(c=>c.id)),musicTrackIds:new Set(this.data.tracks.map(t=>t.id))},location.hash).draft);
   this.personalGrowthStore=createPersonalGrowthStore({rules:this.data.rules,vipRanks:this.data.vipRanks});
   try{applyPersonalGrowth(this.draft,this.personalGrowthStore.read());}catch(error){this.q('team-status').textContent=`个人养成未载入：${error.message}`;}
   if(this.draft.selectedSongId)this.q('song').value=this.draft.selectedSongId;
   const linked=new URLSearchParams(location.search);
+  if(linked.get('fromChart')==='1'){
+   this.q('pool').value='selected';
+   this.q('yield-songs').value='selected';
+  }
   const eventId=defaultEventId(this.data.rules.tables.Event.filter(row=>[...this.q('event').options].some(option=>option.value===String(row._id))),linked.get('eventId'));
   if(eventId!=null)this.q('event').value=eventId;
   for(const [param,field] of [['eventMode','mode'],['eventId','event'],['scoreRank','rank'],['boost','boost'],['cost','cost']]){
@@ -37,15 +44,41 @@ class EventEfficiencyTool extends HTMLElement {
 
   this.challengeOptimizer=setupChallengeOptimizer(this);
   this.yieldOptimizer=setupEventYieldOptimizer(this);
-  this.songPicker=setupCalculatorSongPicker(this,{getSelection:()=>this.draft,allowedTrackIds:()=>this.q('mode').value!=='ordinary'?new Set(eventScoreSongs(this.data.rules.tables,Number(this.q('event').value)).map(r=>`music-${r._liveMusicId}`)):null,onSelect:selection=>{Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId;this.render();}});
+  this.songPicker=setupCalculatorSongPicker(this,{getSelection:()=>this.draft,allowedTrackIds:()=>this.q('mode').value!=='ordinary'?new Set(eventScoreSongs(this.data.rules.tables,Number(this.q('event').value)).map(r=>`music-${r._liveMusicId}`)):null,onSelect:selection=>{
+   Object.assign(this.draft,selection);
+   this.q('song').value=selection.selectedSongId;
+   this.render();
+   if(this.dataset.task==='challenge')this.rememberEventTask();
+  }});
   this.addEventListener('change',event=>{if(event.target.closest('[data-card-dialog]')||event.target.closest('[data-song-picker]'))return;if(event.target.matches('[data-mode]')&&this.dataset.task==='team'){const {mode,songScope,...selection}=this.yieldPhases.switchTo(this.q('mode').value,songState());Object.assign(this.draft,selection);this.q('song').value=selection.selectedSongId??'';this.q('yield-songs').value=songScope;}if(event.target.matches('[data-mode],[data-event]'))this.songPicker?.reset();if(event.target.matches('[data-event]'))setTask(this.dataset.task);else this.render();});this.q('suggest').addEventListener('click',()=>this.suggest());
   this.q('copy-bonus').addEventListener('click',()=>{if(this.rewardBP!=null){this.q('challenge-bonus').value=this.rewardBP/100;this.q('challenge-point-bonus').value=this.eventPointBP/100;this.render();}});
   this.q('save').addEventListener('click',()=>{if(this.current){this.saved={...this.current};this.render();}});
   const bonusPanel=this.querySelector('.event-quick-bonus');
+  const key=scopedStorageKey('team-center');
+  const entryId=teamEntryId();
+  const restoreId=new URLSearchParams(location.hash.slice(1)).get('event-state');
+  let restored=history.state.eventSelection;
+  const saved=readTeamNavigation('event:ordinary')?.eventSelection;
+  if(saved&&(saved.entryId===entryId||saved.entryId===restoreId))restored=saved;
+  if(restored?.key!==key||restored.eventId!==eventId||restored.release!==this.data.rules.sourceReleaseId)restored=null;
   const initialTask=['team','challenge','quick'].includes(linked.get('eventTask'))?linked.get('eventTask'):'team';
   const songState=()=>({selectedSongId:this.draft.selectedSongId,selectedDifficulty:this.draft.selectedDifficulty,mode:this.q('mode').value,songScope:this.q('yield-songs').value});
-  this.yieldPhases=createEventPhaseSelection(initialTask==='team'?songState():{selectedSongId:null,selectedDifficulty:null,mode:'ordinary',songScope:'all'});
-  const selections=createEventTaskSelection(initialTask,songState());
+  const initial=restored?.tasks[initialTask];
+  if(initial){
+   this.q('mode').value=initial.mode;
+   this.q('yield-songs').value=initial.songScope;
+   this.q('pool').value=restored.pool;
+   this.draft.selectedSongId=initial.selectedSongId;
+   this.draft.selectedDifficulty=initial.selectedDifficulty;
+  }
+  const selections=createEventTaskSelection(initialTask,songState(),restored?.tasks);
+  this.yieldPhases=createEventPhaseSelection(selections.snapshot(songState()).team,restored?.phases);
+  this.eventSelection=()=>{
+   // Progress is an overlay. Its return destination is yield, even after a rush shortcut.
+   const task=this.hasAttribute('data-trial-active')?'trial':this.dataset.task;
+   return {key,entryId,task,eventId:this.q('event').value,release:this.data.rules.sourceReleaseId,
+    pool:this.q('pool').value,tasks:selections.snapshot(songState()),phases:this.yieldPhases.snapshot()};
+  };
   const setTask=requested=>{
    const trial=this.isTrial(),task=trial&&requested==='quick'?'team':requested;
    const {mode,songScope,...selection}=selections.switchTo(task,songState());
@@ -78,10 +111,32 @@ class EventEfficiencyTool extends HTMLElement {
    applyDraft:draft=>{if(this.dataset.task==='quick'){const state=selections.switchTo('team',songState());this.q('mode').value=state.mode;this.q('yield-songs').value=state.songScope;}this.draft=createTeamDraft(draft);this.q('song').value=this.draft.selectedSongId??'';this.q('bonus-source').value='team';this.dataset.task=this.dataset.task==='challenge'?'challenge':'team';for(const button of this.querySelectorAll('[data-event-task]'))button.setAttribute('aria-pressed',String(button.dataset.eventTask===this.dataset.task));this.render();this.taskWorkbench?.refresh();}
   });
   setupTaskWorkbench(this,'event');
-  if(linked.get('apBasis')==='ap_timing'||this.draft.modifiers.performanceScenario?.profile==='ap_timing')this.q('team-status').textContent='已带入队伍和养成；收益按正拍估分。';
+  if(linked.get('fromChart')==='1')this.q('team-status').textContent='已带入当前队伍与谱面，收益按所选活动的正拍规则重新计算。';
+  else if(linked.get('apBasis')==='ap_timing'||this.draft.modifiers.performanceScenario?.profile==='ap_timing')this.q('team-status').textContent='已带入队伍和养成；收益按正拍估分。';
   else if(linked.has('apBasis'))this.q('team-status').textContent='已带入 AP 预测的队伍、歌曲和估计档位，可按实打调整。';
  }
  disconnectedCallback(){this.taskWorkbench?.destroy();this.teamWorkspaceCleanup?.();this.shortcuts?.destroy();this.challengeOptimizer?.destroy();this.yieldOptimizer?.destroy();}
+ rememberEventTask(){
+  const url=new URL(location.href),params=url.searchParams;
+  const selection=this.eventSelection();
+  const task=selection.task;
+  const chart=selection.tasks[task==='trial'?'team':task];
+  params.set('eventMode',chart.mode);
+  for(const [key,value] of [['song',chart.selectedSongId],['difficulty',chart.selectedDifficulty]]){
+   if(value&&task!=='trial')params.set(key,value);else params.delete(key);
+  }
+  // The fragment shares cards. A previous chart must not resurface when the query is empty.
+  const hash=new URLSearchParams(url.hash.slice(1));
+  if(hash.has('team-draft')){
+   const draft=new URLSearchParams(hash.get('team-draft'));
+   draft.delete('song');draft.delete('difficulty');
+   hash.set('team-draft','?'+draft);
+   url.hash=hash.toString();
+  }
+  params.set('eventId',this.q('event').value);
+  params.set('eventTask',task);
+  history.replaceState({...history.state,eventSelection:selection},'',url);
+ }
  isTrial(){return this.data.rules.tables.Event.find(row=>row._id===Number(this.q('event').value))?._eventType===2;}
  model(){return createEventEfficiency({tables:this.data.rules.tables,sourceReleaseId:this.data.rules.sourceReleaseId,eventId:Number(this.q('event').value)});}
  suggest(){this.yieldOptimizer?.run();}
@@ -148,7 +203,7 @@ class EventEfficiencyTool extends HTMLElement {
    this.q('cycle').textContent=`普通阶段 ${normalPlays} 次，消耗 ${normalPlays*boost} 火，预算余 ${budget-normalPlays*boost} 火；挑战 ${plan.plays} 次（${plan.consumption.map(r=>r.cost+' pt × '+r.plays).join('，')||'挑战 pt 不足'}）。共 ${fmt(badges)} 徽章、${fmt(points)} 活动 pt；剩余 ${plan.remainingCP} 挑战 pt。${start?'总收益含已有挑战 pt，不能全归为本次耗火收益。':normalPlays?`折合 ${fmt(badges/(normalPlays*boost))} 徽章 / 火。`:''}`;
   }catch(e){this.q('cycle').textContent=e.message;}
   }catch(e){this.q('bonus').textContent=e.message;this.q('score-link').hidden=true;}
-  finally{if(this.dataset.task==='team')this.yieldPhases?.capture({selectedSongId:this.draft.selectedSongId,selectedDifficulty:this.draft.selectedDifficulty,mode,songScope:this.q('yield-songs').value});notifyToolTeamChanged(this.teamWorkspaceContext);this.q('ap-link').href=toolRoute('/tools/ap-grade/',location.pathname)+eventToolSearch(currentEventDraft(this),{mode:mode==='challenge'?'challenge':'ordinary',eventId:Number(this.q('event').value),boost:Number(this.q('boost').value),cost:Number(this.q('cost').value)});this.challengeOptimizer?.sync();this.yieldOptimizer?.sync();this.shortcuts?.sync();}
+  finally{if(this.dataset.task==='team')this.yieldPhases?.capture({selectedSongId:this.draft.selectedSongId,selectedDifficulty:this.draft.selectedDifficulty,mode,songScope:this.q('yield-songs').value});notifyToolTeamChanged(this.teamWorkspaceContext);this.q('ap-link').href=teamHref('batch',{draft:currentEventDraft(this),params:{eventMode:mode==='challenge'?'challenge':'ordinary',eventId:Number(this.q('event').value),boost:Number(this.q('boost').value),cost:Number(this.q('cost').value)}});this.challengeOptimizer?.sync();this.yieldOptimizer?.sync();this.shortcuts?.sync();}
  }
 }
 if(!customElements.get('event-efficiency-tool'))customElements.define('event-efficiency-tool',EventEfficiencyTool);

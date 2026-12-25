@@ -173,6 +173,52 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
     return values;
   }
 
+  function effectsForLeader(leader) {
+    const effects = t.LeaderSkillEffect.filter(r => r._leaderSkillID === leader.member._leaderSkillID
+      && r._level === leader.memberGrowth.rankRow._leaderSkillLevel);
+    if (!effects.length) throw new Error("Missing leader effects");
+    return effects;
+  }
+  const typeLinkRate = (member, support, growth) => support && support._cardType === member._cardType
+    ? param("type_link_base_bonus_rate") + growth.rankRow._cardTypeLinkBonusRate : 0;
+
+  // Ordinary and challenge yield have independent member and support power
+  // modifiers. Keep the native per-component floors for each additive term.
+  function eventPairWeights(draft) {
+    const event = createEventPipeline(rules, draft.modifiers?.event, eventAdapters);
+    const supports = new Map(), leaders = new Map(), bases = new Map();
+    function pair(memberId, slot, supportId) {
+      const member = card(memberId, 'member');
+      if (!bases.has(memberId)) {
+        const { performance, technic, visual } = slot.bonusBase;
+        bases.set(memberId, createCardPowerInt(performance, technic, visual));
+      }
+      const base = bases.get(memberId);
+      if (!supports.has(supportId)) {
+        const support = card(supportId, 'support');
+        const growth = resolveGrowth(support, 'Support', draft.modifiers?.growth?.[supportId]);
+        const rates = event.apply('support_power', growth.values, { draft, member, support, slotIndex: 0 });
+        rates.forEach(v => requireInteger(v, 'event support power'));
+        supports.set(supportId, { support, growth, rates });
+      }
+      const { support, growth, rates } = supports.get(supportId);
+      const link = typeLinkRate(member, support, growth);
+      return slot.total.total + cardPowerPoints(bonus(base, rates)).total
+        + (link ? cardPowerPoints(bonus(base, [link, link, link])).total : 0);
+    }
+    function leaderBonus(memberId, leaderId) {
+      if (!leaders.has(leaderId)) {
+        const member = card(leaderId, 'member');
+        const memberGrowth = resolveGrowth(member, 'Member', draft.modifiers?.growth?.[leaderId]);
+        leaders.set(leaderId, { member, effects: effectsForLeader({ member, memberGrowth }) });
+      }
+      const leader = leaders.get(leaderId), member = card(memberId, 'member');
+      const rates = effectRates(member, leader.effects, member === leader.member ? [leader] : [{member}, leader], true);
+      return cardPowerPoints(bonus(bases.get(memberId), rates)).total;
+    }
+    return { pair, leaderBonus };
+  }
+
   function calculate(draft, { sourceReleaseId = rules.sourceReleaseId, slotOnly, leaderUpperBound = false } = {}) {
     if (sourceReleaseId !== rules.sourceReleaseId) throw new Error("release_mismatch");
     if (!Array.isArray(draft?.slots) || draft.slots.length !== 5) throw new Error("Exactly five slots required");
@@ -204,9 +250,7 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
     const song = event.apply("song_context", draft.selectedSongId ? required(t.LiveMusic,
       (r) => r._id === id(draft.selectedSongId, "music"), "song") : null, { draft });
     const leader = resolved[2]; // SingletonCardParameterCalculator 0x6084f2c
-    const leaderEffects = leader ? t.LeaderSkillEffect.filter((r) =>
-      r._leaderSkillID === leader.member._leaderSkillID && r._level === leader.memberGrowth.rankRow._leaderSkillLevel) : [];
-    if (leader && !leaderEffects.length) throw new Error("Missing leader effects");
+    const leaderEffects = leader ? effectsForLeader(leader) : [];
     const bandEffects = bandItemEffects(rules,modifiers);
     const rankValues = t.Character.map((c) => requireInteger(modifiers.characterRanks?.[c._id] ?? 1,
       "character rank", 1, 50));
@@ -239,8 +283,7 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
       const supportRates = event.apply("support_power", supportGrowth?.values ?? [0, 0, 0], { draft, member, support, slotIndex });
       if (!Array.isArray(supportRates) || supportRates.length !== 3) throw new Error("Invalid event support power");
       supportRates.forEach(v => requireInteger(v, "event support power"));
-      const linkRate = support && support._cardType === member._cardType
-        ? param("type_link_base_bonus_rate") + supportGrowth.rankRow._cardTypeLinkBonusRate : 0;
+      const linkRate = typeLinkRate(member, support, supportGrowth);
       // CustomMemberCard.get_MusicType returns MasterMemberCard._cardType,
       // not the character's band (0x62f6b90 / 0x58f0860).
       const musicType = member._cardType;
@@ -290,5 +333,5 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
   // uses this relaxation; displayed and scored teams always use actual counts.
   const calculateSlotUpperBound = (draft, slotIndex) => calculate(draft, { slotOnly: requireInteger(slotIndex, 'slot index', 0, 4), leaderUpperBound: true });
   const leaderDependsOnFormation = value => t.LeaderSkillEffect.some(row => row._leaderSkillID === card(value, 'member')._leaderSkillID && (row._skillConditionGroup || row._skillCumulativeConditionID));
-  return { calculate, calculateSlot, calculateSlotUpperBound, leaderDependsOnFormation, resolveGrowth, card, matchesTarget, effectRates };
+  return { calculate, calculateSlot, calculateSlotUpperBound, eventPairWeights, leaderDependsOnFormation, resolveGrowth, card, matchesTarget, effectRates };
 }

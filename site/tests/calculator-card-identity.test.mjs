@@ -22,7 +22,7 @@ const compiled=await build({
   bundle:true,format:'esm',platform:'node',write:false,plugins:[{
     name:'rarity-fixture',setup(builder){
       builder.onResolve({filter:/^@projection-data\/catalog\.json$/},()=>({path:'catalog',namespace:'rarity-fixture'}));
-      builder.onResolve({filter:/^\.\/game-database$/},()=>({path:'skills',namespace:'rarity-fixture'}));
+      builder.onResolve({filter:/^\.\/game-card-data$/},()=>({path:'skills',namespace:'rarity-fixture'}));
       builder.onLoad({filter:/.*/,namespace:'rarity-fixture'},({path})=>path==='catalog'
         ? {contents:JSON.stringify(fixture),loader:'json'}
         : {contents:'export const cardDetailProjections={memberCards:[],supportCards:[]}; export const publicSkills=[];',loader:'js'});

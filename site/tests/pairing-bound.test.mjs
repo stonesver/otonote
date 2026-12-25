@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {maximumPairing,createMaximumPairing} from '../src/lib/scoring-rules/maximum-pairing.mjs';
+import {maximumPairing,createMaximumPairing,createGridPairingFactory} from '../src/lib/scoring-rules/maximum-pairing.mjs';
 import {pairingProfileBound} from '../src/lib/scoring-rules/pairing-bound.mjs';
 
 test('relaxed character bound covers exact matching with negative weights and required leader',()=>{
@@ -87,5 +87,68 @@ test('interleaved solver sizes preserve ties and mandatory rewards after memory 
   assert.deepEqual(solve(),expected);
   assert.ok(compact().edges.some(e=>e.member===5));
   assert.deepEqual(solve(new Float64Array(small.length)),expected);
+ }
+});
+
+test('complete grids reuse compact topology without carrying over mandatory cards, ties or costs',()=>{
+ const factory=createGridPairingFactory();
+ for(const width of [6,5,7,6])for(let seed=0;seed<12;seed++){
+  const layout=seed%3?[0,1,2,0,3,4,5,2]:[0,1,0,2,3,4,5,0];
+  const members=layout.map((character,i)=>({character:seed*10+character,member:'m'+seed+'-'+i}));
+  const supports=Array.from({length:width},(_,i)=>'s'+seed+'-'+i);
+  const edges=members.flatMap(({character,member},i)=>supports.map((support,j)=>({
+   key:member+'|'+support,member,support,character,weight:(i*17+j*11+seed*i*j)%23-12
+  })));
+  // As in the filtered proof grid, only optional characters have variants.
+  const requiredMembers=(seed%2?[1,5,6]:[4]).map(i=>members[i].member);
+  const requiredSupports=seed%3?[supports[2],supports.at(-1)]:[];
+  const expected=createMaximumPairing({edges,compact:true,requiredMembers,requiredSupports});
+  const solve=factory(edges,requiredMembers,requiredSupports);
+  for(const weights of [undefined,new Float64Array(edges.length),Float64Array.from(edges,e=>-e.weight)]){
+   assert.deepEqual(solve(weights),expected(weights));
+  }
+ }
+});
+
+test('event seed grids retain full member arcs, required variants and exact tie order',()=>{
+ const grid=createGridPairingFactory({compact:false});
+ for(const layout of [[0,1,2,0,3,4,5,2],[0,1,0,2,3,4,5,0]]){
+  for(const width of [5,8,5])for(const requiredMembers of [[0],[3],[0,3],[2,4]]){
+   const edges=layout.flatMap((character,member)=>Array.from({length:width},(_,support)=>({
+    member,support,character,key:member+'|'+support,weight:(member*7+support*3)%13-6
+   })));
+   const requiredSupports=[width-1];
+   const solve=grid(edges,requiredMembers,requiredSupports);
+   const reference=createMaximumPairing({edges,requiredMembers,requiredSupports});
+   for(const weight of [undefined,()=>0,e=>-e.weight,Float64Array.from(edges,e=>e.weight)]){
+    assert.deepEqual(solve(weight),reference(weight));
+   }
+   // A nested power probe must not overwrite the caller's partial weights.
+   assert.deepEqual(solve(e=>{if(e===edges.at(-1))solve();return -e.weight;}),reference(e=>-e.weight));
+  }
+ }
+});
+
+test('grid kernels preserve augmenting paths across interleaved shapes and tied support reassignments',()=>{
+ let seed=43;
+ const random=n=>(seed=(Math.imul(seed,1664525)+1013904223)>>>0)%n;
+ for(const compact of [false,true]){
+  const grid=createGridPairingFactory({compact}),jobs=[];
+  for(let i=0;i<80;i++){
+   const width=5+random(10),height=5+random(8);
+   const members=Array.from({length:height},(_,i)=>i);
+   const edges=members.flatMap(member=>Array.from({length:width},(_,support)=>({
+    key:member+'|'+support,member,support,character:member<5?member:2+member%3,
+    weight:random(7)-3+(support===0?30:0)
+   })));
+   const requiredMembers=[0,1],requiredSupports=[width-1];
+   jobs.push({solve:grid(edges,requiredMembers,requiredSupports),
+    reference:createMaximumPairing({edges,requiredMembers,requiredSupports,compact}),edges});
+  }
+  for(const {solve,reference,edges} of [...jobs,...jobs.reverse()]){
+   for(const weight of [undefined,new Float64Array(edges.length),e=>-e.weight]){
+    assert.deepEqual(solve(weight),reference(weight));
+   }
+  }
  }
 });

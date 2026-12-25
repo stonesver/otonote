@@ -47,9 +47,10 @@ export function assertToolTeamCompatible(context, draft = context?.getDraft()) {
   const result = checkTeamCompatibility(draft, context.getRestrictions?.() ?? {});
   if (!result.compatible) throw new Error(result.issues.map(issue => issue.message ?? issue.reason ?? String(issue)).join('；'));
 }
-export function hasExplicitTeam(search) {
-  const params = new URLSearchParams(search);
-  return ['members','supports','member','support'].some(key => params.has(key));
+export function hasExplicitTeam(search, hash = '') {
+  const query = new URLSearchParams(search);
+  const draft = new URLSearchParams(new URLSearchParams(hash.replace(/^#/, '')).get('team-draft') ?? '');
+  return ['members','supports','member','support'].some(key => query.has(key) || draft.has(key));
 }
 
 /** One adapter owns a page's working copy. Store notifications never replace another tab's team. */
@@ -143,6 +144,17 @@ export function registerToolTeamContext(host, spec) {
   host.teamWorkspaceContext = context;
   activeContext = context;
   const listen = (target, type, fn) => target.addEventListener(type, fn, {signal:abort.signal});
+  if (spec.data.loadCards) {
+    // Share the read with the editor, which owns visible loading and errors.
+    const warm = () => spec.data.loadCards?.().catch(() => {});
+    listen(document, 'team-workspace:open', warm);
+    // Leave immediate song navigation free of optional card traffic.
+    if (typeof requestIdleCallback === 'function' && !navigator.connection?.saveData) {
+      setTimeout(() => requestIdleCallback(() => {
+        if (host.isConnected && !document.hidden) warm();
+      }), 500);
+    }
+  }
   listen(host, 'click', event => {
     const open = event.target.closest('[data-open-team-workspace]');
     if (open) { event.preventDefault(); openTeamWorkspace(open.dataset.openTeamWorkspace || 'teams'); }
@@ -166,7 +178,7 @@ export function registerToolTeamContext(host, spec) {
   listen(window, 'team-workspace:changed', () => emit('context', {context}));
   try {
     const state = store.read();
-    if (!hasExplicitTeam(location.search) && state.recentDraft) context.applyDraft(state.recentDraft);
+    if (!hasExplicitTeam(location.search, location.hash) && state.recentDraft) context.applyDraft(state.recentDraft);
     else lastDraft = teamFingerprint(context.getDraft());
     savedDraft = teamFingerprint(context.getDraft());
   } catch (error) { feedback(error); }

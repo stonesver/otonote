@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './fixtures/gekisou-skill-fixture.mjs';
 import { applyArenaContext } from '../../packages/scoring/scoring-rules/arena-context.mjs';
-import { arenaRankingSample, sectionRegret, rankArenaCandidates } from '../../packages/scoring/scoring-rules/arena-comparison.mjs';
+import { arenaRankingSample, sectionRegret, rankArenaCandidates, extendArenaRanking } from '../../packages/scoring/scoring-rules/arena-comparison.mjs';
 import { createGekisouSongCalculator } from '../../packages/scoring/scoring-rules/gekisou-song-score.mjs';
 import { createPerformanceTemplate } from '../../packages/scoring/scoring-rules/formal-performance-replay.mjs';
-import { generateJustCandidates, searchArenaTeams } from '../src/lib/arena-team-search.mjs';
+import { generateArenaCandidates, searchArenaTeams } from '../src/lib/arena-team-search.mjs';
 import { createInventoryManager } from '../src/lib/inventory-manager.mjs';
 import { rankGekisouSection } from '../../packages/scoring/scoring-rules/gekisou-ranking.mjs';
 import { arenaCandidateChanges, arenaCandidateOrder, arenaSongPreview } from '../src/lib/arena-team-preview.mjs';
@@ -145,6 +145,18 @@ test('sample ranking rewards reproduce complete scoring for all rank combination
   assert.notEqual(createGekisouSongCalculator(changed, f.chart, { performance }).calculate(f.draft).inputHash, result.inputHash);
 });
 
+test('equal COMBO section scores keep distinct peak counts and PERFECT tie-breaks', () => {
+  const { rules } = fixture({ missions: [1, 1, 1] });
+  const cache = [new Map()];
+  const sample = (combo, perfectCount) => arenaRankingSample(rules, { noteScore: 1000,
+    sections: [{ index: 1, missionType: 1, noteScore: 500, combo, perfectCount, just: 0, luckPoints: 0 }]
+  }, [1, 1, 1], 5, cache).sections[0];
+  const first = sample(30, 18), stronger = sample(31, 18), tied = sample(31, 19);
+  assert.deepEqual([first, stronger, tied].map(s => [s.combo, s.perfectCount]), [[30, 18], [31, 18], [31, 19]]);
+  assert.ok(sectionRegret(first, stronger).loss > 0);
+  assert.ok(sectionRegret(stronger, tied).loss > 0);
+});
+
 test('owned growth is preserved, band restriction applies only to members, and search is complete per candidate', async () => {
   const { rules: source, chart } = fixture(), rules = applyArenaContext(source, stage).rules;
   // Add an out-of-band member and make one of the five required supports
@@ -159,7 +171,7 @@ test('owned growth is preserved, band restriction applies only to members, and s
   const profile = { inventory, account: { characterRanks: { 1: 3 }, tgwCardRank: 1 } };
   const second = { ...structuredClone(chart), id: 'music-chart-10000203', trackId: 'music-100002' };
   const snapshot = structuredClone(profile), songs = [chart, second].map((chart, i) => ({ trackId: chart.trackId, difficulty: chart.difficulty, weight: i + 1, chart }));
-  const generated = await generateJustCandidates(rules, profile, stage, songs);
+  const generated = await generateArenaCandidates(rules, profile, stage, songs);
   assert.ok(generated.length);
   assert.ok(generated.every(c => c.draft.slots.every(s => s.memberCardId !== 'member-card-6')));
   assert.ok(generated.every(c => c.draft.slots.some(s => s.supportCardId === 'support-card-5')));
@@ -206,7 +218,7 @@ test('ranking-only evaluation preserves every full replay sample, including non-
 test('parallel evaluation retains every candidate, song and skill-order sample in serial order', async () => {
   const { Worker } = await import('node:worker_threads');
   const { evaluateArenaCandidates } = await import('../src/lib/arena-team-search.mjs');
-  const { evaluateArenaCandidatesParallel } = await import('../src/lib/arena-team-parallel.mjs');
+  const { createArenaCandidateEvaluator } = await import('../src/lib/arena-team-parallel.mjs');
   const { normalizePerformanceScenario } = await import('../../packages/scoring/scoring-rules/performance-scenarios.mjs');
   const { rules, chart, draft } = fixture({ missions: [3, 3, 3] });
   const candidates = Array.from({ length: 3 }, (_, i) => ({ id: `candidate-${i}`, draft: { ...draft,
@@ -221,11 +233,23 @@ test('parallel evaluation retains every candidate, song and skill-order sample i
     return { postMessage: data => worker.postMessage(data), terminate: () => worker.terminate(),
       addEventListener: (type, fn) => worker.on(type, type === 'message' ? data => fn({ data }) : fn) };
   };
-  const serial = await evaluateArenaCandidates(input), progress = [];
-  const parallel = await evaluateArenaCandidatesParallel(input, { size: 2, createWorker, onProgress: p => progress.push(p) });
-  assert.deepEqual(parallel, serial);
-  assert.equal(progress.at(-1).completed, candidates.length * input.songs.length);
-  assert.ok(progress.every((p, i) => !i || p.completed >= progress[i - 1].completed));
+  for (const mission of [3, 1]) {
+    const context = { ...stage, missions: Array(3).fill(mission) };
+    const session = createArenaCandidateEvaluator({ size: 4, createWorker });
+    const effective = applyArenaContext(rules, context).rules;
+    try {
+      for (const scorePrecision of mission === 1 ? ['full', 'screen', 'full'] : ['full']) {
+        const batch = { ...input, rules: effective, context, mission, scorePrecision,
+          candidates: scorePrecision === 'screen' ? candidates.slice(1) : candidates };
+        const serial = await evaluateArenaCandidates(batch), progress = [];
+        const parallel = await session.evaluate(batch, { onProgress: p => progress.push(p) });
+        assert.deepEqual(parallel, serial);
+        assert.equal(progress.at(-1).workers, mission === 1 ? 2 : 3);
+        assert.equal(progress.at(-1).completed, batch.candidates.length * input.songs.length);
+        assert.ok(progress.every((p, i) => !i || p.completed >= progress[i - 1].completed));
+      }
+    } finally { session.close(); }
+  }
 });
 
 function arenaSkillCards(rules) {
@@ -294,4 +318,410 @@ test('compact JUST summaries retain level caps, paired-band branches, conversion
   const branch = rules.tables.SkillConditionSet.find(s => s._group === trigger);
   rules.tables.SkillConditionSet.push({ ...branch, _id: 999999 });
   assert.equal(build().byCard.get('member-card-1')[0].compactSummary, '效果等级 3', 'a template cannot flatten an unhandled OR program');
+});
+
+test('COMBO stage searches the band, previews combo and reproduces each rank bonus',async()=>{
+  const {calculateArenaTeamReplay}=await import('../src/lib/arena-team-replay.mjs');
+  const missions=[1,1,1], {rules,chart}=fixture({missions,copies:0});
+  for(const member of rules.tables.MemberCard)member._gekisouSkillID=4;
+  const song={trackId:chart.trackId,difficulty:chart.difficulty,weight:1,chart};
+  const input={rules,stage:{...stage,missions},performanceScenario:{profile:'ideal'},cardScope:'reference'};
+  const result=await searchArenaTeams({...input,songs:[song],skillPreferences:{limits:{member:{window:{min:5}}}}});
+  const {draft,songs}=result.candidates[0],samples=songs[0].samples;
+  assert.equal(samples.length,120);
+  assert.ok(samples[0].sections.every(s=>s.missionType===1&&s.combo>0));
+  const preview=arenaSongPreview(songs[0],{rank:2});
+  assert.ok(preview.sections[0].combo>0);
+  const {replay}=calculateArenaTeamReplay({...input,song,songIndex:0,draft,ranks:[2,2,2]});
+  assert.equal(replay.score,samples[0].sections.reduce((n,s)=>n+s.bonuses[1],samples[0].noteScore));
+});
+
+test('every sampled skill order matches full scoring across section boundaries and delayed inputs', () => {
+  for (const mission of [3, 1]) {
+    const { rules, chart, draft } = fixture({ missions: Array(3).fill(mission) });
+    const t = rules.tables;
+    t.MemberCard.forEach((row, i) => { row._liveSkillID = i + 1; });
+    for (const row of t.LiveSkillEffect) row._effectValue = 13000 + row._id % 7 * 123;
+    t.SupportCard[0]._supportSkillId01 = t.SupportSkillEffect.find(e => e._skillEffectType === 3001)._supportSkillID;
+    t.SupportCard[1]._supportSkillId01 = t.SupportSkillEffect.find(e => e._skillEffectType === 12006 && e._effectValue === 5)._supportSkillID;
+    if (mission === 3) t.SupportCard[2]._gekisouSupportSkillId01 = t.GekisouSupportSkillEffect.find(e => e._skillEffectType === 4004)._gekisouSupportSkillID;
+    chart.notes = Array.from({ length: 89 }, (_, i) => ({ ...chart.notes[0], id: 'tap-' + i, tick: 500 + i * 137 }));
+    for (const variant of ['ordered', 'late', 'conversion']) {
+      const performance = createPerformanceTemplate(rules, chart);
+      for (const [i, note] of performance.judgements.entries()) {
+        if (mission === 3 && i % 6 < 3) note.judgement = 6;
+        if (variant === 'late' && i % 7 === 0) note.inputFrame += 25;
+        if (variant === 'conversion' && i % 4 === 0) note.judgement = 4;
+      }
+      const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled' });
+      const full = calculator.calculate(draft, { includeRankingSamples: true });
+      assert.equal(full.rankingSamples.length, 120);
+      assert.ok(new Set(full.rankingSamples.map(r => r.noteScore)).size > 1);
+      assert.deepEqual(calculator.calculateRankingSamples(draft).rankingSamples, full.rankingSamples, mission + ' ' + variant);
+    }
+  }
+});
+
+test('both loss directions and first tied witness match exhaustive rank pairs with nonmonotone bonuses', () => {
+  const songs = [{ weight: 3 }, { weight: 2 }];
+  const teams = Array.from({ length: 6 }, (_, x) => ({
+    id: String(x), songs: songs.map((_, s) => ({ samples: Array.from({ length: 5 }, (_, i) => ({
+      noteScore: 100 + x * i,
+      sections: [0, 1, 2].map(j => section((x + i * s + j) % 3, [20 + x, 25 - x, 11, 11, 0], 100 + (x % 2)))
+    })) }))
+  }));
+  for (const team of rankArenaCandidates(teams, songs)) {
+    let worstLoss = 0, alternativeId = team.id, witness = [];
+    for (const other of teams) {
+      if (team.id === other.id) continue;
+      const rows = team.songs.map((row, s) => {
+        const samples = row.samples.map((a, i) => {
+          const b = other.songs[s].samples[i];
+          const regrets = a.sections.map((u, j) => sectionRegret(u, b.sections[j]));
+          return { sampleIndex: i, delta: b.noteScore - a.noteScore + regrets.reduce((n, r) => n + r.loss, 0),
+            ranks: regrets.map(r => r.ranks) };
+        });
+        return { songIndex: s, meanLoss: samples.reduce((n, r) => n + r.delta, 0) / samples.length,
+          worstSample: samples.reduce((a, b) => b.delta > a.delta ? b : a) };
+      });
+      const loss = rows.reduce((sum, row, i) => sum + row.meanLoss * songs[i].weight / 5, 0);
+      if (loss > worstLoss) { worstLoss = loss; alternativeId = other.id; witness = rows; }
+    }
+    assert.deepEqual([team.worstLoss, team.alternativeId, team.witness], [worstLoss, alternativeId, witness]);
+  }
+});
+
+test('COMBO shuffles whole opponent replays within each operation and matches screen order indices', async () => {
+  const { comboReference, screenComboSeeds } = await import('../src/lib/arena-combo-comparison.mjs');
+  const { skillOrdersFor } = await import('../../packages/scoring/scoring-rules/skill-order-sampling.mjs');
+  const songs = [{ weight: 1 }];
+  const make = i => ({ noteScore: i, sections: [1, 2, 3].map(index =>
+    ({ index, combo: i, noteScore: i, perfectCount: 1, bonuses: [10, 0] })) });
+  const samples = Array.from({ length: 240 }, (_, i) => make(i));
+  const team = { id: 'one', draft: { slots: [] }, songs: [{ samples }] };
+  const { rooms } = comboReference([team], songs, 1, 42);
+  for (const start of [0, 120]) {
+    const block = rooms[0].slice(start, start + 120);
+    assert.deepEqual(block.map(row => row[0][0].combo).sort((a, b) => a - b), samples.slice(start, start + 120).map(s => s.noteScore));
+    assert.ok(block.every(row => row.every(([section]) => section.combo === row[0][0].combo)));
+  }
+  const full = skillOrdersFor('full').map(order => order.join());
+  const indices = [0, 120].flatMap(start => skillOrdersFor('screen').map(order => start + full.indexOf(order.join())));
+  const expected = indices.reduce((sum, i) => sum + i + (i >= rooms[0][i][0][0].combo ? 30 : 0), 0) / indices.length;
+  assert.equal(screenComboSeeds([team], songs, rooms)[0].comboScore, expected);
+});
+
+test('COMBO settles dense section ranks before weighing total score against count gains', async () => {
+  const { scoreComboTeams, summarizeComboPool } = await import('../src/lib/arena-combo-comparison.mjs');
+  const songs = [{ weight: 1 }], opponent = { combo: 100, noteScore: 100, perfectCount: 20 };
+  const rooms = [[[0, 1, 2].map(() => [opponent, opponent])]];
+  const team = (id, noteScore, combo, points, perfectCount = 20) => ({ id, songs: [{ samples: [{ noteScore,
+    sections: [1, 2, 3].map(index => ({ index, combo, noteScore: points, perfectCount, bonuses: [100, 20, 0] })) }] }] });
+  const teams = scoreComboTeams([
+    team('count', 1000, 101, 50), team('power', 1100, 99, 200), team('exceptional', 1300, 99, 200),
+    team('tie', 900, 100, 100), team('perfect', 900, 100, 100, 19), team('section', 900, 100, 99, 21)
+  ], songs, rooms);
+  summarizeComboPool(teams, songs, rooms);
+  assert.deepEqual(songs[0].opponentPeaks, [100, 100, 100]);
+  assert.deepEqual(teams.map(c => [c.id, c.comboScore]), [
+    ['exceptional', 1360], ['count', 1300], ['tie', 1200], ['power', 1160], ['perfect', 960], ['section', 960]
+  ]);
+  assert.deepEqual(songs[0].comboPeaks, [101, 101, 101]);
+  assert.equal(teams[2].songs[0].contest.sections[0].firsts, 1);
+  assert.deepEqual(arenaCandidateOrder(teams, { mode: 'combo' }).map(c => c.score), teams.map(c => c.comboScore));
+});
+
+test('COMBO recommendation, opponent preview and card replay use the same song, sample and peak counts', async () => {
+  const { calculateArenaTeamReplay } = await import('../src/lib/arena-team-replay.mjs');
+  const { rules, chart } = fixture({ missions: [1, 1, 1] });
+  rules.tables.MemberCard[0]._gekisouSkillID = 19;
+  rules.tables.SupportCard[0]._gekisouSupportSkillId01 = 16;
+  rules.tables.SupportCard[1]._gekisouSupportSkillId01 = 86;
+  const second = { ...chart, id: 'music-chart-10000203', trackId: 'music-100002' };
+  const music = rules.tables.LiveMusic.find(row => row._id === 100002);
+  music._gekisouMission2 = 1;
+  const songs = [chart, second].map((chart, i) => ({ trackId: chart.trackId, difficulty: chart.difficulty, weight: i + 1, chart }));
+  const input = { rules, songs, stage: { ...stage, missions: [1, 0, 1], participantCount: 2 }, cardScope: 'reference',
+    skillPreferences: { preference: 'window', limits: { member: { window: { min: 5 } } } },
+    performanceScenario: { profile: 'steady', samples: 3, missRate: .1 } };
+  const report = await searchArenaTeams(input);
+  assert.equal(report.skillPreferences.preference, 'none');
+  assert.equal(report.omitted.length, 0);
+  assert.ok(report.candidates.length);
+  const winner = report.candidates[0];
+  assert.deepEqual(winner.songs.map(row => row.samples.length), [360, 360]);
+  assert.ok(winner.songs.every(row => row.samples.every(s => s.sections.every(section => section.missionType === 1))));
+  const sampleIndex = 137, row = winner.songs[1], sample = row.samples[sampleIndex];
+  assert.ok(sample.sections.some(s => s.combo > 1));
+  assert.equal(report.method, 'combo_reference_score');
+  const reference = report.comboReference.rooms[1][sampleIndex];
+  const referenceReplay = calculateArenaTeamReplay({ ...input, song: songs[1],
+    songIndex: 1, sampleIndex, draft: winner.draft, opponents: reference });
+  assert.equal(referenceReplay.replay.score, arenaSongPreview({ samples: [sample] }, { opponents: reference }).score);
+  const locked = await searchArenaTeams({ ...input, fixedTeam: true, comparisonTeam: winner });
+  assert.deepEqual(locked.comboReference, report.comboReference);
+  assert.equal(locked.candidates[0].comboScore, winner.comboScore);
+  const opponents = sample.sections.map(({ combo }, i) => [{ combo: combo + (i === 1 ? 1 : 0), noteScore: 0, perfectCount: 0 }]);
+  const preview = arenaSongPreview({ samples: [sample] }, { opponents });
+  assert.deepEqual(preview.sections.map(s => s.minRank), [1, 2, 1]);
+  const replay = calculateArenaTeamReplay({ ...input, song: songs[1],
+    songIndex: 1, sampleIndex, draft: winner.draft, opponents });
+  assert.equal(replay.replay.score, preview.score);
+  assert.deepEqual(replay.replay.skillPlayback.variants[0].sections.map(s => s.combo), preview.sections.map(s => s.combo));
+  assert.equal(replay.contributions.length, 10);
+  music._gekisouMission2 = 3;
+  await assert.rejects(searchArenaTeams(input), /混段/);
+  assert.throws(() => calculateArenaTeamReplay({ ...input, song: songs[1], songIndex: 1, draft: winner.draft, opponents }), /混段/);
+  music._gekisouMission1 = music._gekisouMission3 = 3;
+  await assert.rejects(searchArenaTeams({ ...input, stage: { ...stage, missions: [0, 0, 0] } }), /曲池/);
+});
+
+test('COMBO summaries separate current thresholds and LIFE tiers from protection, conversion and score caps', async () => {
+  const { buildArenaTeamSkills } = await import('../src/lib/arena-team-skills.mjs');
+  const { rules, draft } = fixture();
+  rules.tables.MemberCard[0]._gekisouSkillID = 13;
+  rules.tables.MemberCard[1]._gekisouSkillID = 19;
+  for (const [i, id] of [16, 56, 86].entries()) rules.tables.SupportCard[i]._gekisouSupportSkillId01 = id;
+  draft.modifiers.growth = Object.fromEntries(draft.slots.flatMap(s => [
+    [s.memberCardId, { gekisouSkillLevel: 5 }], [s.supportCardId, { rank: 5 }]
+  ]));
+  const { byCard } = buildArenaTeamSkills(rules, draft, arenaSkillCards(rules), [1]);
+  const summary = id => byCard.get(id)[0].compactSummary;
+  assert.match(summary('member-card-1'), /当前 COMBO ≥ 25 时，每次额外 \+5/);
+  assert.match(summary('member-card-2'), /LIFE < 700 时，每次额外 \+2/);
+  assert.match(summary('member-card-2'), /LIFE ≥ 700 时，每次额外 \+4/);
+  assert.match(summary('support-card-1'), /10 COMBO 得分 \+4%（最多 \+20%）/);
+  assert.match(summary('support-card-2'), /GOOD／GREAT → PERFECT（最多 7 次）/);
+  assert.match(summary('support-card-3'), /MISS／BAD 不中断任务 COMBO（最多 3 次）/);
+});
+
+test('owned COMBO teams face full-growth count specialists even when the skill is unowned', async () => {
+  const { rules, chart, draft } = fixture({ missions: [1, 1, 1], copies: 0 });
+  const manager = createInventoryManager(rules), inventory = manager.empty();
+  for (const slot of draft.slots) for (const kind of ['member', 'support']) {
+    const id = slot[kind + 'CardId'];
+    inventory[kind + 'CardIds'].push(id);
+    inventory.growth[id] = manager.preset(id, kind, 'minimum');
+  }
+  rules.tables.MemberCard.push({ ...rules.tables.MemberCard[0], _id: 6, _gekisouSkillID: 19 });
+  const result = await searchArenaTeams({ rules, profile: { inventory }, stage: { ...stage, missions: [1, 1, 1] },
+    fixedTeam: true, comparisonTeam: { draft }, performanceScenario: { profile: 'ideal' },
+    songs: [{ trackId: chart.trackId, difficulty: chart.difficulty, chart, weight: 1 }] });
+  assert.ok(result.comboReference.teams.every(t => t.slots.some(slot => slot.memberCardId === 'member-card-6')));
+  assert.ok(result.candidates[0].songs[0].contest.sections.some(s => s.minRank > 1));
+});
+
+test('COMBO refinement finds the best captain and skill extension pairing in a small exhaustive pool', async () => {
+  const { evaluateArenaCandidates } = await import('../src/lib/arena-team-search.mjs');
+  const { rules, chart } = fixture({ missions: [1, 1, 1], copies: 0 });
+  const t = rules.tables;
+  // Four interchangeable supports and one duration extension. Power alone
+  // always pairs the extension with the captain, missing a better assignment.
+  t.MemberCard[0]._gekisouSkillID = 19;
+  t.MemberCard[1]._liveSkillID = 2;
+  t.SupportCard = t.SupportCard.map(({ _id }) => ({ ...t.SupportCard[0], _id }));
+  t.SupportCard[0]._supportSkillId01 = 1;
+  for (const e of t.SupportSkillEffect.filter(e => e._supportSkillID === 1)) {
+    e._skillConditionGroup = 0;
+    e._effectValue = 4000;
+  }
+  for (const e of t.LiveSkillEffect.filter(e => e._liveSkillID === 2)) e._effectValue = 5000;
+  const combo = { ...stage, missions: [1, 1, 1] };
+  const second = { ...chart, id: 'music-chart-10000203', trackId: 'music-100002' };
+  const songs = [chart, second].map((chart, i) => ({ trackId: chart.trackId, difficulty: chart.difficulty, chart, weight: i + 1 }));
+  const effective = applyArenaContext(rules, combo).rules;
+  const seeds = await generateArenaCandidates(effective, null, combo, songs, { cardScope: 'reference' });
+  const report = await searchArenaTeams({ rules, stage: combo, songs, cardScope: 'reference', performanceScenario: { profile: 'ideal' } });
+  const recipient = draft => draft.slots.find(s => s.supportCardId === 'support-card-1');
+  assert.equal(new Set(seeds.map(c => c.draft.slots[2].memberCardId)).size, 5);
+  assert.ok(seeds.every(c => recipient(c.draft) === c.draft.slots[2]));
+  const candidates = seeds.flatMap(c => c.draft.slots.map((slot, i) => {
+    const draft = structuredClone(c.draft);
+    recipient(draft).supportCardId = slot.supportCardId;
+    draft.slots[i].supportCardId = 'support-card-1';
+    return { id: [draft.slots[2].memberCardId, slot.memberCardId].join('/'), draft };
+  }));
+  const { evaluated } = await evaluateArenaCandidates({ rules: effective, context: combo, songs, performance: report.performance, candidates });
+  assert.equal(evaluated.length, 25);
+  const score = c => c.songs.reduce((total, row, s) => total + songs[s].weight / 3 *
+    row.samples.reduce((sum, sample, i) => sum + arenaSongPreview({ samples: [sample] },
+      { opponents: report.comboReference.rooms[s][i] }).score, 0) / row.samples.length, 0);
+  const best = Math.max(...evaluated.map(score)), winner = report.candidates[0];
+  assert.equal(recipient(winner.draft).memberCardId, 'member-card-2');
+  assert.notEqual(recipient(winner.draft), winner.draft.slots[2]);
+  assert.ok(Math.abs(winner.comboScore - best) < 1e-6);
+  assert.equal(winner.worstLoss, 0);
+  assert.ok(report.refinement.rescored > 0);
+  assert.ok(report.candidates.every(c => c.songs.every(s => s.samples.length === 120)));
+});
+
+test('weighted COMBO regret and witnesses agree with enumeration of every legal rank pair', () => {
+  for (let players = 2; players <= 5; players++) {
+    const songs = [{ weight: 1 }, { weight: 3 }, { weight: 2 }];
+    const teams = Array.from({ length: 7 }, (_, t) => ({ id: String(t), songs: songs.map((_, s) => ({
+      samples: Array.from({ length: 4 }, (_, i) => ({
+        noteScore: 1000 + (3 * t + i + s) % 8,
+        sections: [1, 2, 3].map(index => {
+          const noteScore = 100 + (t * index + i + s) % 3;
+          return { missionType: 1, index, combo: (t * s + i + index) % 3, noteScore, perfectCount: (t + i) % 2,
+            bonuses: [250, 190, 160, 100, 100].slice(0, players).map(p => Math.floor(noteScore * p / 100)) };
+        })
+      }))
+    })) }));
+    function enumerate(a, b) {
+      const cmp = a.combo - b.combo || a.noteScore - b.noteScore || a.perfectCount - b.perfectCount;
+      const options = [];
+      for (let x = 1; x <= players; x++) for (let y = 1; y <= players; y++) {
+        if (x === y || Math.sign(y - x) === Math.sign(cmp))
+          options.push({ ranks: [x, y], loss: b.bonuses[y - 1] - a.bonuses[x - 1] });
+      }
+      return options.sort((x, y) => y.loss - x.loss)[0];
+    }
+    const ranked = rankArenaCandidates(teams, songs);
+    const prior = rankArenaCandidates(teams.slice(0, 4), songs);
+    const expanded = extendArenaRanking(prior, teams.slice(4), songs);
+    const scores = list => list.map(c => [c.id, c.worstLoss, c.sameRankScore, c.firstRankScore]);
+    assert.deepEqual(scores(expanded), scores(ranked));
+    for (const a of expanded) {
+      const comparisons = teams.map(b => {
+        const rows = a.songs.map((row, s) => row.samples.map((sample, i) => {
+          const other = b.songs[s].samples[i];
+          const sections = sample.sections.map((section, j) => enumerate(section, other.sections[j]));
+          return { sampleIndex: i, delta: other.noteScore - sample.noteScore + sections.reduce((n, v) => n + v.loss, 0),
+            ranks: sections.map(v => v.ranks) };
+        }));
+        const loss = rows.reduce((sum, row, s) => sum + songs[s].weight * row.reduce((n, x) => n + x.delta, 0), 0) / 24;
+        return { id: b.id, rows, loss };
+      });
+      assert.ok(Math.abs(a.worstLoss - Math.max(...comparisons.map(c => c.loss))) < 1e-9);
+      const rival = comparisons.find(c => c.id === a.alternativeId);
+      assert.ok(Math.abs(a.worstLoss - rival.loss) < 1e-9);
+      assert.deepEqual(a.witness.map(w => w.worstSample), a.worstLoss ? rival.rows.map(row => row.sort((x, y) => y.delta - x.delta)[0]) : []);
+    }
+  }
+});
+
+test('owned COMBO replacements retain growth and band restrictions across all five bands and both songs', async () => {
+  const { evaluateArenaCandidates } = await import('../src/lib/arena-team-search.mjs');
+  const { skillOrdersFor } = await import('../../packages/scoring/scoring-rules/skill-order-sampling.mjs');
+  const full = skillOrdersFor('full');
+  const indices = skillOrdersFor('screen').map(order => full.findIndex(row => String(row) === String(order)));
+  const { rules, chart } = fixture({ missions: [1, 1, 1], copies: 0 });
+  const t = rules.tables;
+  t.SupportCard.push({ ...t.SupportCard[0], _id: 6 });
+  const second = { ...chart, id: 'music-chart-10000203', trackId: 'music-100002' };
+  const songs = [chart, second].map((chart, i) => ({ trackId: chart.trackId, difficulty: chart.difficulty, chart, weight: i + 1 }));
+  for (const bandId of [1, 2, 3, 4, 5]) {
+    const characters = t.Character.filter(c => c._bandID === bandId).map(c => c._id);
+    t.MemberCard = t.MemberCard.slice(0, 5).map((c, i) => ({ ...c, _characterID: characters[i] }));
+    // A captain seed can already include one replacement. Give each other
+    // character an alternative too, so there are unseeded member changes.
+    t.MemberCard.push(...t.MemberCard.map(c => ({ ...c, _id: c._id + 5 })),
+      { ...t.MemberCard[0], _id: 11, _characterID: t.Character.find(c => c._bandID !== bandId)._id });
+    const manager = createInventoryManager(rules), inventory = manager.empty();
+    for (const kind of ['member', 'support']) for (const row of kind === 'member' ? t.MemberCard : t.SupportCard) {
+      const id = `${kind}-card-${row._id}`;
+      inventory[`${kind}CardIds`].push(id);
+      inventory.growth[id] = manager.preset(id, kind, row._id === 6 ? 'maximum' : 'minimum');
+    }
+    const screened = new Map();
+    const samples = bandId === 1 ? 3 : 1;
+    const report = await searchArenaTeams({ rules, profile: { inventory }, songs,
+      stage: { ...stage, bandId, missions: [1, 1, 1] }, performanceScenario: { profile: 'steady', missRate: .1, samples } },
+    { evaluateCandidates: async task => {
+      const result = await evaluateArenaCandidates(task);
+      if (task.scorePrecision === 'screen') for (const c of result.evaluated) screened.set(c.id, c);
+      return result;
+    } });
+    assert.equal(report.omitted.length, 0);
+    assert.ok([...screened.values()].some(c => c.name === '成员替换'));
+    assert.ok([...screened.values()].some(c => c.name === '留影替换'));
+    for (const { draft } of screened.values()) {
+      assert.equal(new Set(draft.slots.map(s => s.supportCardId)).size, 5);
+      assert.equal(Object.keys(draft.modifiers.growth).length, 10);
+      for (const { memberCardId, supportCardId } of draft.slots) {
+        assert.notEqual(memberCardId, 'member-card-11');
+        assert.deepEqual(draft.modifiers.growth[memberCardId], inventory.growth[memberCardId]);
+        assert.deepEqual(draft.modifiers.growth[supportCardId], inventory.growth[supportCardId]);
+      }
+    }
+    // Even when multiple successive improvements change the winner, the
+    // search must have tried every single support change around the last one.
+    const key = slots => slots.map(s => [s.memberCardId, s.supportCardId].join('/')).join(',');
+    const tried = new Set([...report.candidates, ...screened.values()].map(c => key(c.draft.slots)));
+    const slots = report.candidates[0].draft.slots;
+    const unused = inventory.supportCardIds.find(id => !slots.some(s => s.supportCardId === id));
+    for (const [i, slot] of slots.entries()) {
+      assert.ok(tried.has(key(slots.with(i, { ...slot, supportCardId: unused }))));
+    }
+    for (const order of full) {
+      const permutation = slots.map((slot, i) => ({ ...slot, supportCardId: slots[order[i]].supportCardId }));
+      assert.ok(tried.has(key(permutation)));
+    }
+    const rescored = report.candidates.filter(c => screened.has(c.id));
+    assert.equal(rescored.length, report.refinement.rescored);
+    for (const c of rescored) for (const [i, song] of c.songs.entries()) {
+      assert.equal(song.samples.length, samples * 120);
+      const expected = Array.from({ length: samples }, (_, n) => indices.map(j => song.samples[120 * n + j])).flat();
+      assert.deepEqual(screened.get(c.id).songs[i].samples, expected);
+    }
+  }
+});
+
+test('a weaker member and a duration support can win only when substituted together', async () => {
+  const { rules, chart } = fixture({ missions: [1, 1, 1], copies: 0 });
+  const t = rules.tables;
+  const weak = { _performancePowerMax: 1, _technicPowerMax: 1, _visualPowerMax: 1 };
+  t.MemberCard.push({ ...t.MemberCard[0], _id: 6, _liveSkillID: 2, ...weak });
+  t.SupportCard.push({ ...t.SupportCard[0], _id: 6, _supportSkillId01: 1, ...weak });
+  for (const e of t.SupportSkillEffect.filter(e => e._supportSkillID === 1)) {
+    e._skillConditionGroup = 0;
+    e._effectValue = 6000;
+  }
+  for (const e of t.LiveSkillEffect.filter(e => e._liveSkillID === 2)) {
+    e._activationTimeSecond = 1;
+    e._effectValue = 20000;
+  }
+  const second = { ...chart, id: 'music-chart-10000203', trackId: 'music-100002' };
+  const songs = [chart, second].map((chart, i) => ({ trackId: chart.trackId, difficulty: chart.difficulty, chart, weight: i + 1 }));
+  const report = await searchArenaTeams({ rules, stage: { ...stage, missions: [1, 1, 1] }, songs,
+    cardScope: 'reference', performanceScenario: { profile: 'ideal' } });
+  const [winner] = report.candidates;
+  const enhanced = c => c.draft.slots.some(s => s.memberCardId === 'member-card-6' && s.supportCardId === 'support-card-6');
+  assert.ok(enhanced(winner));
+  assert.equal(winner.name, '成员与留影同时替换');
+  assert.ok(winner.worstLoss < report.candidates.find(c => !enhanced(c)).worstLoss);
+  assert.ok(report.refinement.combined > 0);
+  assert.ok(report.refinement.reconsidered > 0);
+  assert.ok(report.candidates.every(c => c.songs.every(s => s.samples.length === 120)));
+});
+
+test('COMBO rechecks the 20th screened alternative on orders absent from both balanced halves', async () => {
+  const { skillOrdersFor } = await import('../../packages/scoring/scoring-rules/skill-order-sampling.mjs');
+  const { rules, chart } = fixture({ missions: [1, 1, 1], copies: 0 });
+  for (let id = 6; id <= 10; id++) rules.tables.SupportCard.push({ ...rules.tables.SupportCard[0], _id: id });
+  const songs = [{ trackId: chart.trackId, difficulty: chart.difficulty, weight: 1, chart }];
+  const screen = new Set(skillOrdersFor('screen').map(order => order.join()));
+  // Controlled order-dependent scores isolate the admission decision. A
+  // second pass over either half of the same ten orders cannot recover #20.
+  const positions = new Map();
+  let target;
+  const report = await searchArenaTeams({ rules, stage: { ...stage, missions: [1, 1, 1] }, songs,
+    performanceScenario: { profile: 'ideal' }, cardScope: 'reference' }, {
+    async evaluateCandidates({ candidates, scorePrecision }) {
+      const orders = skillOrdersFor(scorePrecision);
+      if (!target && scorePrecision === 'screen') {
+        const sorted = candidates.slice().sort((a, b) => a.name.localeCompare(b.name));
+        sorted.forEach((c, i) => positions.set(c.id, i + 1));
+        target = sorted[19].id;
+      }
+      return { omitted: [], evaluated: candidates.map(c => ({ ...c, songs: [{ samples: orders.map(order => ({
+        noteScore: c.id === target && !screen.has(order.join()) ? 2000 : 1000 - (positions.get(c.id) ?? 0),
+        sections: [1, 2, 3].map(index => ({ index, missionType: 1, combo: 1, noteScore: 1, perfectCount: 1, bonuses: [2, 1] }))
+      })) }] })) };
+    }
+  });
+  assert.equal(report.candidates[0].id, target);
+  assert.equal(report.candidates[0].songs[0].samples.length, 120);
+  assert.equal(report.candidates[0].worstLoss, 0);
 });

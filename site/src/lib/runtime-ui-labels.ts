@@ -70,7 +70,7 @@ export type RuntimeUiLabels = {
       orderPercentiles: string; samplePercentiles: string;
       growthUnavailable: string; leader: string; slot: string;
       teamReady: string; teamIncomplete: string; chooseDifficulty: string;
-      readingChart: string; workerFailed: string; resultTitle: string;
+      readingChart: string; stopped: string; stoppedDetail: string; running: string; complete: string; workerFailed: string; resultTitle: string;
       resultAssumption: string; savedPerformanceAssumption: string; referenceGrowthAssumption: string; chooseChart: string; completeTeam: string;
       calculating: string; calculatingDetail: string; replayTitle: string;
       replayAssumption: string; replayScenario: string; rankingLink: string;
@@ -263,6 +263,8 @@ const zhCN: RuntimeUiLabels = {
       teamIncomplete: "已选 {selected} / 10 张卡。选择保存的队伍，或点击「编辑 / 创建队伍」补齐。",
       chooseDifficulty: "点击难度选定谱面",
       readingChart: "读取谱面…",
+      stopped: "已停止单曲估分。", stoppedDetail: "已停止估分，可重新计算。",
+      running: "正在计算单曲分数…", complete: "单曲估分完成",
       workerFailed: "后台计算失败，请重新选择模式再试。",
       resultTitle: "当前歌曲期望分数",
       referenceGrowthAssumption: "含参考或缺失养成，非当前实际成绩。",
@@ -468,6 +470,8 @@ const en: RuntimeUiLabels = {
       teamIncomplete: "{selected} / 10 cards selected. Choose a saved team or use Edit / Create team to complete it.",
       chooseDifficulty: "Choose a difficulty to select a chart",
       readingChart: "Loading chart…",
+      stopped: "Song score calculation stopped.", stoppedDetail: "Calculation stopped. You can run it again.",
+      running: "Calculating song score…", complete: "Song score calculated",
       workerFailed: "Background calculation failed. Select a mode again to retry.",
       resultTitle: "Expected song score",
       referenceGrowthAssumption: "This team contains reference or missing growth records; its score does not describe a confirmed current team.",

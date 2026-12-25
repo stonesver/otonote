@@ -22,7 +22,7 @@ on:
         description: Verified first-publication time for media shared by both snapshots (Unix seconds, seed modes only)
         type: string
       target:
-        description: Review item, event group, batch selection, or remaining changes
+        description: Review item, event group, batch selection, remaining changes, or recompile-approved
         type: string
       revision:
         description: Pending review revision shown in the workbench

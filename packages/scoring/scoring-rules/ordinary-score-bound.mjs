@@ -1,6 +1,14 @@
 import { createFrameClock, skillEndFrame } from './formal-frame-clock.mjs';
+import { scoreFrame } from './formal-score-replay.mjs';
 import { createJointPowerScoreBound } from './joint-power-score-bound.mjs';
 import { createBonusConstrainedScoreBound } from './bonus-constrained-score-bound.mjs';
+
+const positionMasks=[[0]];
+for(let k=0;k<5;k++){
+  const next=new Set();
+  for(const mask of positionMasks[k])for(let i=0;i<5;i++)if(!(mask&(1<<i)))next.add(mask|(1<<i));
+  positionMasks.push([...next]);
+}
 
 const unitRoundoff = 2 ** -24;
 const gamma = n => n * unitRoundoff < 1 ? n * unitRoundoff / (1 - n * unitRoundoff) : Infinity;
@@ -35,11 +43,16 @@ export function ordinaryReplayApplicationLimit(timeline, profiles, frameRate = 6
 
 /** Bound the ideal ordinary replay, including native float32 rewind residue.
  * This is not a bound for dynamic player inputs or Gekisou task rewards. */
-export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input, metric, frameRate = 60, localRewinds = true, assignmentBound = true, jointPowerBound = false, bonusConstraintBound = false, inputWindows = null }) {
+export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input, metric, frameRate = 60, localRewinds = true, assignmentBound = true, jointPowerBound = false, bonusConstraintBound = false, inputWindows = null, profileIds, profileIndex }) {
   // Audit adapters before either the envelope or homogeneous-team shortcut.
   song.upperBound(0, 1, { eventContext: input.draft.modifiers?.event });
-  const clock = createFrameClock({ frameRate }), profiles = new Map(), canonical = new Map(), cache = new Map();
+  const clock = inputWindows?.clock ?? createFrameClock({ frameRate }), profiles = new Map(), canonical = new Map(), cache = new Map();
+  // An event job interns identical live effects once. Expand their commands
+  // once per chart (cumulative caps depend on the chart's note count).
+  const compiled=new Map();
   for (const [key, skill] of pairSkills) {
+    const id=profileIds?.get(key);
+    if(id!==undefined&&compiled.has(id)){profiles.set(key,compiled.get(id));continue;}
     const effects = skill.liveEffects.filter(e => e.active).map(e => ({ type: e.type,
       value: Math.fround(Math.floor(Math.fround(Math.fround(e.rate) * 100000)) / 100000),
       durationRawMs: e.durationRawMs ?? e.durationMs, dynamic: Boolean(e.cumulative),
@@ -50,11 +63,12 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
       commands:2*effects.reduce((n,e)=>n+(e.dynamic?e.updates+1:1),0),
       magnitude:2*effects.reduce((n,e)=>n+Math.abs(e.value)*(e.dynamic?e.updates+1:1),0)});
     profiles.set(key,canonical.get(signature));
+    if(id!==undefined)compiled.set(id,canonical.get(signature));
   }
   const edgeProfiles=new WeakMap();
   const profileFor=edge=>{
     let profile=edgeProfiles.get(edge);
-    if(!profile)edgeProfiles.set(edge,profile=profiles.get(edge.key));
+    if(!profile)edgeProfiles.set(edge,profile=profileIndex ? compiled.get(profileIds.get(edge.key)) : profiles.get(edge.key));
     return profile;
   };
   const uniqueProfiles = [...canonical.values()];
@@ -69,7 +83,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     // support into every slot. Magnitudes keep a binary64 outward allowance.
     return {commands:top(counts),magnitude:top(magnitudes)*(1+1e-12)};
   };
-  const globalBudget=supportBudget([...profiles].map(([key,p])=>[key.split('|')[1]??key,p]));
+  const globalBudget=supportBudget(profileIndex ? profileIndex.supportProfiles.map(([id,index])=>[id,compiled.get(index)]) : [...profiles].map(([key,p])=>[key.split('|')[1]??key,p]));
   let bucketCommands=Infinity;
   const replayError = (absolute, options, limit, budget) => {
     // A cumulative handle can be replaced once per judgement frame. Both its
@@ -135,20 +149,29 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
   const spans = new Map(uniqueProfiles.map(p => [p.signature, song.timeline.skillTimes.map(start => p.effects.flatMap(e=>effectSpans(start,e)))]));
   // Independent activation positions relax member/support uniqueness. Count
   // every possible command in each native 40 ms bucket, including zero starts.
-  if(!inputWindows && ![...pairSkills.values()].some(s=>s.liveEffects.some(e=>e.release?.includes(5)))
+  if((!inputWindows || inputWindows.possibleFrames) && ![...pairSkills.values()].some(s=>s.liveEffects.some(e=>e.release?.includes(5)))
     &&uniqueProfiles.every(p=>p.effects.every(e=>!e.cumulative||Array.isArray(e.cumulative.targets)&&Number.isInteger(e.cumulative.unit)&&e.cumulative.unit>0&&Number.isInteger(e.cumulative.maximum)&&e.cumulative.maximum>0))
     &&events.every(e=>e.inputFrame==null)){
     const counts=new Map();
+    const lastBucket = inputWindows ? scoreFrame(Math.max(events.at(-1).timeMs,...song.timeline.skillTimes)) + 49 : Infinity;
     for(const start of song.timeline.skillTimes){
       const maximum=new Map();
       for(const profile of uniqueProfiles){
         const local=new Map(),add=(time,n=1)=>{
-          const bucket=Math.max(0,Math.ceil(Math.fround(Math.fround(time)/40)));
+          const bucket=Math.min(lastBucket,scoreFrame(time));
           local.set(bucket,(local.get(bucket)??0)+n);
         };
         for(const effect of profile.effects){
           const end=skillEndFrame(clock,start,effect.durationRawMs);add(start);add(end.timeMs);
           const c=effect.cumulative;if(!c||!c.targets.includes(5))continue;
+          if(inputWindows){
+            // Each frame with a possible AP input can replace this handle
+            // at most once, even when multiple notes arrive together.
+            for (const frame of inputWindows.possibleFrames) {
+              if (frame >= end.startFrame && frame < end.frame) add(clock.at(frame).timeMs, 2);
+            }
+            continue;
+          }
           let count=0,previous=0;
           for(const [frame,notes] of noteFrames){
             if(frame<end.startFrame)continue;if(frame>=end.frame)break;
@@ -316,8 +339,28 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
   // bound: min(all orders) <= mean(orders with these members in fixed slots).
   // Choose slots using conservative per-member gains; this only tightens the
   // proof and never changes the scored orders or the candidate pool.
-  const conditionalGains=new Map(),memberCosts=new Map(),memberPairs=new Map();
-  if(metric==='minimumScore')for(const pair of profiles.keys()){
+  // Each prefix occupies masks of exactly one cardinality. Keep their
+  // first-insertion order for ties, with three bits per selected position.
+  const maskCosts=new Float64Array(32),paths=new Uint16Array(32);
+  function assignPositions(costs){
+    maskCosts.fill(Infinity);maskCosts[0]=0;
+    for(let k=0;k<costs.length;k++){
+      const row=costs[k];
+      for(const mask of positionMasks[k])for(let i=0;i<5;i++)if(!(mask&(1<<i))){
+        const target=mask|(1<<i),cost=maskCosts[mask]+row[i];
+        if(cost<maskCosts[target]){
+          maskCosts[target]=cost;
+          paths[target]=paths[mask]|(i<<(3*k));
+        }
+      }
+    }
+    const final=positionMasks[costs.length];
+    let chosen=final[0];
+    for(const mask of final)if(maskCosts[mask]<maskCosts[chosen])chosen=mask;
+    return costs.map((_,i)=>(paths[chosen]>>(3*i))&7);
+  }
+  const conditionalGains=new Map(),memberCosts=new Map(),memberPairs=profileIndex?.memberPairs??new Map();
+  if(metric==='minimumScore'&&!profileIndex)for(const pair of profiles.keys()){
     for(const card of pair.split('|')){
       if(!memberPairs.has(card))memberPairs.set(card,[]);
       memberPairs.get(card).push(pair);
@@ -328,7 +371,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     const pairs=memberPairs.get(member);
     if(!pairs)return null;
     const values=Array(5).fill(0);
-    for(const pair of pairs){
+    for(const pair of pairs.values()){
       const gains=bonusBound.envelope.positionGainsFor({key:pair});
       for(let i=0;i<5;i++)values[i]=Math.max(values[i],gains[i]);
     }
@@ -355,18 +398,9 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
         for(let c=0;c<costs.length;c++)costs[c]=costs[c].map((value,i)=>value-baseline[i]);
       }
     }
-    let dp=new Map([[0,{cost:0,positions:[]}]]);
-    for(const values of costs){
-      const next=new Map();
-      for(const [mask,row] of dp)for(let i=0;i<5;i++)if(!(mask&(1<<i))){
-        const target=mask|(1<<i),cost=row.cost+values[i];
-        if(!next.has(target)||cost<next.get(target).cost)next.set(target,{cost,positions:[...row.positions,i]});
-      }
-      dp=next;
-    }
-    const chosen=[...dp.values()].sort((a,b)=>a.cost-b.cost)[0];
-    const fixed=new Map(members.map((member,i)=>[member,chosen.positions[i]]));
-    const remaining=[0,1,2,3,4].filter(i=>!chosen.positions.includes(i));
+    const positions=assignPositions(costs);
+    const fixed=new Map(members.map((member,i)=>[member,positions[i]]));
+    const remaining=[0,1,2,3,4].filter(i=>!positions.includes(i));
     const gainFor=edge=>{
       const gains=bonusBound.envelope.positionGainsFor(edge),position=fixed.get(edge[kind]);
       if(position!==undefined)return gains[position];
@@ -375,7 +409,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
       return remaining.length?remaining.reduce((sum,i)=>sum+gains[i],0)/remaining.length:Math.max(...gains);
     };
     if(conditionalGains.size>=64)conditionalGains.delete(conditionalGains.keys().next().value);
-    gainFor.assignmentKey=kind+':'+members.map((member,i)=>member+'@'+chosen.positions[i]).join('|');
+    gainFor.assignmentKey=kind+':'+members.map((member,i)=>member+'@'+positions[i]).join('|');
     conditionalGains.set(key,gainFor);return gainFor;
   };
   let normalizedBase;

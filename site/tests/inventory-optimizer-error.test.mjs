@@ -33,6 +33,8 @@ function fixture(t, locale = 'zh-CN') {
     dispatchEvent() {}, data: { formalRules: rules, locale, tracks:[{id:'music-100001',title:'Fixture'}], charts: [{id:'fixture',level:25, trackId: 'music-100001', difficulty: 'expert', analysisDataUrl: '/chart.json' }] },
     draft: createTeamDraft({ selectedSongId: 'music-100001', selectedDifficulty: 'expert',
       slots: [1, 2, 3, 4, 5].map(id => ({ memberCardId: `member-card-${id}`, supportCardId: `support-card-${id}` })) }) };
+  // These empty-result scenarios have no previous analysis tab to restore.
+  q('[data-pairing-results]').querySelector = () => null;
   installProgressDom(t,q('[data-pairing-progress]'));
   let scopeControls;const optimizer=setupInventoryOptimizer(workbench,{createScopeControls:(...args)=>(scopeControls=teamScopeControls(...args))});
   return { q, workbench,optimizer,get scopeControls(){return scopeControls;}, run: () => q('[data-optimize-pairing]').handlers.click(), get worker() { return worker; } };

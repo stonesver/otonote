@@ -4,7 +4,7 @@
   "compatibility_date": "2026-10-04",
   "workers_dev": true,
   "preview_urls": false,
-  "cache": { "enabled": true },
+  "cache": { "enabled": false },
   "observability": {
     "enabled": true,
     "head_sampling_rate": 0.1,

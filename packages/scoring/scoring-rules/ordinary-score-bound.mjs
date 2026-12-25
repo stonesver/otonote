@@ -350,19 +350,19 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
   // Each prefix occupies masks of exactly one cardinality. Keep their
   // first-insertion order for ties, with three bits per selected position.
   const maskCosts=new Float64Array(32),paths=new Uint16Array(32);
-  function assignPositions(costs, onlyCost=false){
+  function assignPositions(costs, onlyCost=false, sign=1){
     maskCosts.fill(Infinity);maskCosts[0]=0;
     for(let k=0;k<costs.length;k++){
       const row=costs[k];
       for(const mask of positionMasks[k])for(let i=0;i<5;i++)if(!(mask&(1<<i))){
-        const target=mask|(1<<i),cost=maskCosts[mask]+row[i];
+        const target=mask|(1<<i),cost=maskCosts[mask]+sign*row[i];
         if(cost<maskCosts[target]){
           maskCosts[target]=cost;
           paths[target]=paths[mask]|(i<<(3*k));
         }
       }
     }
-    if(onlyCost)return maskCosts[31];
+    if(onlyCost)return sign*maskCosts[31];
     const final=positionMasks[costs.length];
     let chosen=final[0];
     for(const mask of final)if(maskCosts[mask]<maskCosts[chosen])chosen=mask;
@@ -424,30 +424,66 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     gainFor.assignmentKey=kind+':'+members.map((member,i)=>member+'@'+positions[i]).join('|');
     conditionalGains.set(key,gainFor);return gainFor;
   };
+  // Every order uses each position once. Subtract any five position
+  // prices before taking each edge's maximum, then add their sum once.
+  // Choose prices tight for the suggested team's best assignment. Four
+  // passes cover simple paths between all five positions. Tightness only
+  // affects pruning; the inequality holds for every other team too.
+  const maximumPrices=edges=>{
+    const key='max:'+edges.map(e=>profileFor(e).signature).sort().join(',');
+    if(conditionalGains.has(key))return conditionalGains.get(key);
+    const costs=edges.map(bonusBound.envelope.positionGainsFor);
+    const positions=assignPositions(costs,false,-1),prices=[0,0,0,0,0];
+    for(let pass=0;pass<4;pass++)for(let k=0;k<5;k++){
+      const row=costs[k],slot=positions[k],diff=prices[slot]-row[slot];
+      for(let i=0;i<5;i++)prices[i]=Math.max(prices[i],diff+row[i]);
+    }
+    const gainFor=edge=>{
+      const gains=bonusBound.envelope.positionGainsFor(edge);
+      let gain=0;
+      for(let i=0;i<5;i++)gain=Math.max(gain,gains[i]-prices[i]);
+      return gain;
+    };
+    const result={extra:prices.reduce((a,b)=>a+b,0),gainFor,assignmentKey:key};
+    if(conditionalGains.size>=64)conditionalGains.delete(conditionalGains.keys().next().value);
+    conditionalGains.set(key,result);
+    return result;
+  };
   let normalizedBase;
-  bound.normalizedPowerEnvelope=(threshold,requiredMembers=[],witness,requiredSupports=[])=>{
-    if(!bonusBound||!Number.isFinite(threshold)||threshold<=0)return null;
+  const baseForAllTeams=()=>{
     if(normalizedBase===undefined){
       const absolute=5*Math.max(0,...uniqueProfiles.map(p=>p.absolute));
       const {error}=replayError(absolute,uniqueProfiles,applicationLimit,globalBudget);
       normalizedBase=bonusBound.envelope.baseCoefficient*(1+error);
-
     }
-    const baseCoefficient=normalizedBase/threshold*(1+1e-10);
-    if(!Number.isFinite(baseCoefficient))return null;
-    const gainFor=metric==='minimumScore'?minimumGainFor(requiredMembers,witness,requiredSupports):bonusBound.envelope.gainFor;
-    return {baseCoefficient,gainFor:edge=>gainFor(edge)/threshold*(1+1e-10),assignmentKey:gainFor.assignmentKey??metric};
+    return normalizedBase;
   };
-  // A complete pairing fixes all five skills. For the minimum over 120
-  // orders take the cheapest position assignment directly. No conditional
-  // envelope or cached witness is needed for this one team.
+  const normalize=(threshold,gainFor,assignmentKey,extra=0)=>{
+    const baseCoefficient=(baseForAllTeams()+extra)/threshold*(1+1e-10);
+    if(!Number.isFinite(baseCoefficient))return null;
+    return {baseCoefficient,gainFor:edge=>gainFor(edge)/threshold*(1+1e-10),assignmentKey};
+  };
+  bound.normalizedPowerEnvelope=(threshold,requiredMembers=[],witness,requiredSupports=[])=>{
+    if(!bonusBound||!Number.isFinite(threshold)||threshold<=0)return null;
+    if(metric==='maximumScore'&&witness){
+      const {gainFor,assignmentKey,extra}=maximumPrices(witness);
+      return normalize(threshold,gainFor,assignmentKey,extra);
+    }
+    const gainFor=metric==='minimumScore'?minimumGainFor(requiredMembers,witness,requiredSupports):bonusBound.envelope.gainFor;
+    return normalize(threshold,gainFor,gainFor.assignmentKey??metric);
+  };
+  // The highest-score grade and the expected-score tiebreak are separate
+  // requirements. A team's mean uses each position exactly 24 times.
+  bound.normalizedMeanEnvelope=threshold=>bonusBound?normalize(threshold,
+    edge=>bonusBound.envelope.positionGainsFor(edge).reduce((s,g)=>s+g,0)/5,'mean'):null;
+  // A complete pairing fixes all five skills. Optimize the position
+  // assignment directly, with no conditional envelope or cached witness.
   bound.teamScoreUpper=(power,edges)=>{
     if(!bonusBound)return Infinity;
-    if(normalizedBase===undefined)bound.normalizedPowerEnvelope(1);
     const {gainFor,positionGainsFor}=bonusBound.envelope;
-    const gain=metric==='minimumScore'?assignPositions(edges.map(positionGainsFor),true)
-      :edges.reduce((sum,e)=>sum+gainFor(e),0);
-    return power*(normalizedBase+gain)*(1+1e-10);
+    const gain=metric==='expectedScore'?edges.reduce((sum,e)=>sum+gainFor(e),0)
+      :assignPositions(edges.map(positionGainsFor),true,metric==='maximumScore'?-1:1);
+    return power*(baseForAllTeams()+gain)*(1+1e-10);
   };
   bound.stats={fullScoreCalculations:0};
   bound.withPriority=(...args)=>bound(...args,true);

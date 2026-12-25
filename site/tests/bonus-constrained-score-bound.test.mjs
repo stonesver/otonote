@@ -235,6 +235,11 @@ test('proof probes preserve grade exclusion and the final branching witness with
    assert.equal(upper<cutoff,expected<cutoff);
    if(upper>=cutoff)assert.deepEqual(fast.witnesses.at(-1),reference.witnesses.at(-1));
    if(!threshold&&cutoff===400)assert.ok(fast.stats.matchingCalls<reference.stats.matchingCalls);
+   if(cutoff===5000){
+    assert.equal(fast.stats.matchingCalls,0);
+    assert.equal(fast.unconstrainedUpper,upper);
+    assert.ok(upper>=solution.weight*(1+solution.edges.reduce((sum,e)=>sum+options.gainFor(e),0)));
+   }
   }
   buffer=cache.data.buffer;
  }

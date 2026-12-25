@@ -32,6 +32,14 @@ test('cross-chart first proof matches independent 7200-team native oracle includ
  const candidateCache=new Map();
  for(const basis of ['expectedScore','minimumScore','maximumScore'])for(const goal of ['badges','eventPoints','grade']){
   input.basis=basis;
+  const comparePlans=(a,b)=>compare(a,b,goal)
+   ||(basis==='minimumScore'?b.score.minimumScore-a.score.minimumScore:0)
+   ||b.score.expectedScore-a.score.expectedScore||b.score.power-a.score.power;
+  const checkTies=(row,best)=>{
+   if(basis==='minimumScore')assert.equal(row.minimumScore,best.score.minimumScore);
+   assert.equal(row.expectedScore,best.score.expectedScore);
+   assert.equal(row.power,best.score.power);
+  };
   const exact=all.map(row=>{const rank=model.scoreRank(Number(row.trackId.split('-').at(-1)),row.score[basis]);const reward=model.rewards({mode:'ordinary',scoreRank:rank,...row.bonuses,liveBoost:1,challengeCost:200});return {...row,rank,total:{badges:11*reward.badges,eventPoints:11*reward.eventPoints}};});
   const seed=await optimizeEventYield({...input,candidate:candidates[0],chart:f.chart,goal,witnessOnly:true});
   // A legal old result with inflated totals must be re-evaluated, never
@@ -40,7 +48,7 @@ test('cross-chart first proof matches independent 7200-team native oracle includ
   const caches=new Map();
   const result=await proveEventYieldGroups({rules:f.rules,eventId:1,input,candidates,goal,initialRows:seed.results,loadChart:async c=>charts.get(c.id),getScoreCache:async c=>{if(!caches.has(c.id))caches.set(c.id,new Map());return caches.get(c.id);}});
   assert.equal(result.proven,true,JSON.stringify(result));
-  const best=exact.toSorted((a,b)=>compare(a,b,goal))[0],actual=result.results[0];
+  const best=exact.toSorted(comparePlans)[0],actual=result.results[0];
   assert.equal(compare({rank:actual.reward.scoreRank,total:actual.total,seconds:actual.song.seconds},best,goal),0,`${basis} ${goal}`);
   assert.equal(result.certificate.coveredChartIds.length,2);
   // Per-chart mode must keep the optimum of the weaker chart too. The oracle
@@ -51,10 +59,11 @@ test('cross-chart first proof matches independent 7200-team native oracle includ
   assert.equal(individual.certificate.perChartBestProven,true);
   assert.equal(individual.results.length,candidates.length);
   for(const candidate of candidates){
-   const expected=exact.filter(r=>r.trackId===candidate.trackId).toSorted((a,b)=>compare(a,b,goal))[0];
+   const expected=exact.filter(r=>r.trackId===candidate.trackId).toSorted(comparePlans)[0];
    const row=individual.results.find(r=>r.song.id===candidate.id);
    assert.ok(row,`missing ${candidate.id}`);
    assert.equal(compare({rank:row.reward.scoreRank,total:row.total,seconds:row.song.seconds},expected,goal),0,`${basis} ${goal} ${candidate.id}`);
+   checkTies(row,expected);
    const native=createFormalSongCalculator(f.rules,charts.get(candidate.id)).calculate(row.draft);
    assert.equal(row.orderCount,120,'proof screening must never supply a displayed score');
    for(const field of ['minimumScore','expectedScore','maximumScore'])assert.equal(row[field],native[field]);
@@ -64,9 +73,10 @@ test('cross-chart first proof matches independent 7200-team native oracle includ
   // native destination scores before they can bound this one-chart domain.
   const foreign=await proveEventYieldGroups({rules:f.rules,eventId:1,input,candidates:[candidates[1]],goal,
    individualProofs:true,allowForeignSeeds:true,initialRows:seed.results,loadChart:async c=>charts.get(c.id),getScoreCache:async()=>new Map()});
-  const foreignExpected=exact.filter(r=>r.trackId===candidates[1].trackId).toSorted((a,b)=>compare(a,b,goal))[0];
+  const foreignExpected=exact.filter(r=>r.trackId===candidates[1].trackId).toSorted(comparePlans)[0];
   assert.equal(foreign.proven,true);assert.deepEqual(foreign.certificate.coveredChartIds,[candidates[1].id]);
   assert.equal(foreign.results.length,1);
+  checkTies(foreign.results[0],foreignExpected);
   assert.equal(compare({rank:foreign.results[0].reward.scoreRank,total:foreign.results[0].total,seconds:foreign.results[0].song.seconds},foreignExpected,goal),0);
   // Reuse preparation across a different constrained domain. Locked pairs,
   // leader and required supports must survive all chart/card cache reuse.
@@ -82,10 +92,11 @@ test('cross-chart first proof matches independent 7200-team native oracle includ
   assert.equal(constrained.proven,true,`${basis} ${goal}: ${JSON.stringify(constrained.certificate)}`);
   for(const candidate of candidates){
    const expected=exact.filter(r=>r.trackId===candidate.trackId&&r.leader===constraints.leaderId&&r.supports.includes('support-card-6')&&r.keys.includes('member-card-2|support-card-3'))
-    .toSorted((a,b)=>compare(a,b,goal))[0];
+    .toSorted(comparePlans)[0];
    const row=constrained.results.find(r=>r.song.id===candidate.id);
    assert.ok(row);
    assert.equal(compare({rank:row.reward.scoreRank,total:row.total,seconds:row.song.seconds},expected,goal),0,`locked ${basis} ${goal} ${candidate.id}`);
+   checkTies(row,expected);
    assert.equal(row.draft.slots[2].memberCardId,constraints.leaderId);
    assert.ok(row.draft.slots.some(s=>s.memberCardId==='member-card-2'&&s.supportCardId==='support-card-3'));
    assert.ok(row.draft.slots.some(s=>s.supportCardId==='support-card-6'));

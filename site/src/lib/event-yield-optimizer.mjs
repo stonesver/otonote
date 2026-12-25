@@ -345,7 +345,7 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
  const bound=createOrdinaryScoreBound({song,pairSkills,legacyFactor:Infinity,input,metric:basis,bonusConstraintBound:true});
  const conditionalBounds=new Map();let conditionalMatchingCalls=0;
  const conditionalFor=(state,power)=>{
-   if(basis!=='minimumScore')return null;
+   if(basis!=='minimumScore'&&basis!=='maximumScore')return null;
    const envelope=bound.normalizedPowerEnvelope(1,state.memberRequired,power.edges,state.supportRequired);
    if(!envelope)return null;
    if(!conditionalBounds.has(envelope.assignmentKey)){
@@ -413,9 +413,8 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
    const sums={values:bonusSumsCache,member:JSON.stringify([state.memberRequired,state.memberExcluded]),
      support:JSON.stringify([state.supportRequired,state.supportExcluded])};
    const attainable=Object.fromEntries([primary,secondary].map(kind=>[kind,attainableBonusSums(cards,state,kind,cardBonus,sums)]));
-   // Minimum score is bounded by any fixed-order conditional average. Reuse
-   // the same conservative envelope as grouped searches, rather than asking
-   // the all-orders average to rule out a minimum-score grade.
+   // A conditional average bounds the minimum. For a maximum, price
+   // each of the five distinct positions just as in grouped proofs.
    const conditional=conditionalFor(state,power);
    const bonusDomains=new Map(),fixed=new Set(state.required),banned=new Set(state.forbidden);
    let unresolved=false;

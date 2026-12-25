@@ -70,6 +70,16 @@ export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFo
     const {powers,bonusValues,largestPower,largestBonus,gains,probeWeights}=data;
     const largestGain=fillGains(available,gains,gainFor);
     if(largestGain<0)return Infinity;
+    const base=baseCoefficient*(1+error),defer=matchingCache?.lastWitnessOnly;
+    if(defer&&!integerScore){
+      // Relax every position to the largest gain in this domain. Power
+      // already has an exact maximum, so no pairing can exceed the product.
+      const coarse=solution.weight*(base+5*largestGain)*(1+1e-10);
+      if(coarse<scoreCutoff){
+        bound.unconstrainedUpper=coarse;
+        return coarse;
+      }
+    }
     const remember=result=>{
       if(!result)return;
       const row={edges:result.edges,weight:result.edges.reduce((s,e)=>s+e.weight,0),bonus:result.edges.reduce((s,e)=>s+bonusFor(e),0)};
@@ -98,14 +108,12 @@ export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFo
     };
     // The first unconstrained score probe alone can exclude the grade.
     // When only the last witness is needed it can also settle feasibility.
-    const defer=matchingCache?.lastWitnessOnly;
     if(!defer){
       const maximum=maximumBonus();
       if(!maximum)return Infinity;
       remember(maximum);
       if(maximum.weight<minBonus)return 0;
     }
-    const base=baseCoefficient*(1+error);
     let lambda=base/solution.weight,upper=Infinity,feasibleAtCutoff=false;
     if(!Number.isFinite(lambda)||lambda<=0)return Infinity;
     const probe=(lambda,mu)=>{

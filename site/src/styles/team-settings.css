@@ -384,7 +384,8 @@ html[data-shell]:has(team-center-nav) {
   }
   & team-center-nav .tc-methods:not([hidden]) { margin-block:0 10px; }
   & .arena-studio > .content-shell:has(> team-center-nav) { margin-inline:0; padding-inline:0; width:100%; max-width:none; }
-  & .arena-studio [data-arena-threshold] { margin-bottom:10px; }
+  &:has(arena-team-workbench) { scroll-padding-top:calc(var(--header-height) + var(--tc-nav-height) + 10px); }
+  & .arena-studio .tc-play-header > .tc-play-banner { border-radius:var(--ds-radius-md); margin-bottom:10px; }
   @media(max-width:760px) {
     --tc-nav-height:46px;
     --tc-gutter:10px;

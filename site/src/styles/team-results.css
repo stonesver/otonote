@@ -372,13 +372,9 @@ body:has(.result-team .card-skill-trigger[aria-expanded=true]) .card-skill-popov
   & .arena-song-empty .tc-jackets { display:flex; }
   & .arena-song-empty .tc-jackets img { width:28px; height:28px; border-radius:4px; border:1px solid var(--theme-surface); }
   & .arena-song-empty img + img { margin-left:-7px; }
-  & .arena-lineup:not([data-expanded]) .tc-member-name { display:block; text-align:center; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:600; font-size:12px; }
-  & .arena-lineup:not([data-expanded]) .tw-card-view { display:flex; flex-direction:column; gap:3px; }
-  & .arena-rank-preview .tc-song-recap { margin-top:6px; padding:7px 0; }
+  & .arena-rank-preview .tc-song-recap { margin:0; padding:4px 0; border:0; }
   & .arena-rank-preview .tc-song-recap img { width:36px; height:36px; }
   @media(max-width:979px) {
-    & .arena-results-layout { grid-template-columns:minmax(0,1fr); }
-    & .arena-result[data-overview] .tc-song-recap { margin:0; padding:4px 0; font-size:12px; }
     & form:has(.arena-settings:not([open])) .tc-play-banner { display:flex; align-items:center; gap:8px; min-height:34px; padding:5px 10px; }
     & form:has(.arena-settings:not([open])) .tc-play-banner h2 { margin:0; font-size:14px; }
     & form:has(.arena-settings:not([open])) .tc-switch span { display:none; }
@@ -386,41 +382,34 @@ body:has(.result-team .card-skill-trigger[aria-expanded=true]) .card-skill-popov
     & .arena-report-summary .arena-report-meta { margin:4px 0 0; padding:0; border:0; }
     & .arena-report-summary .arena-report-team { font-size:14px; }
     & .arena-report-summary .arena-report-reason { margin:0; }
-    & .arena-lineup:not([data-expanded]) .tw-card-view[data-corners] .tw-card-art { height:auto; aspect-ratio:1.15; }
-    & .arena-lineup:not([data-expanded]) [data-kind=support] .tw-card-view[data-corners] .tw-card-art { aspect-ratio:1.9; }
   }
-  @media(min-width:980px) {
-    & .arena-controls > [data-arena-stage]:has([data-arena-manual]:not([hidden])) { grid-template-columns:2fr 1fr; }
-    & [data-arena-manual]:not([hidden]) { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
-    & .arena-player-field { flex-wrap:wrap; }
-    & .arena-results-layout { grid-template-columns:minmax(0,1fr); gap:8px; margin-top:10px; }
-    & .arena-candidate-picker { position:static; display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-    & .arena-candidate-picker > header { margin:0; gap:12px; }
-    & .arena-candidate-comparison, & .arena-candidate-shortcut :is(.arena-candidate-team,.arena-shortcut-current) { display:none; }
-    & .arena-results-layout .arena-candidate-featured { display:flex; gap:6px; flex:1; overflow-x:auto; }
-    & .arena-candidate-shortcut { flex:1 0 150px; display:flex; flex-direction:column; align-items:center; gap:4px; padding:6px; }
-    & .arena-shortcut-score { align-items:center; text-align:center; }
+  @media(min-width:761px) {
     & [data-arena-results] > .arena-report-summary .arena-report-kpis { display:none; }
     & .arena-report-summary { padding:10px 16px; gap:6px; margin-top:10px; }
     & .arena-report-lead { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
     & .arena-report-reason { margin:0; }
-    & .arena-result[data-overview]:not(:has([data-expanded])) {
-      display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 30px;
-      & .arena-insights { display:contents; }
-      & .arena-result-toolbar { grid-column:1/-1; margin-bottom:5px; }
-      & .arena-insight-tabs { justify-content:flex-start; gap:20px; }
-      & .arena-insight-tabs button[role=tab] { flex:none; padding:8px 6px; }
-      & :is(.arena-result-header,.arena-rank-preview,.arena-rank-controls,.arena-opponent-editor) { grid-column:1; min-width:0; margin:0; }
-      & .arena-lineup { grid-column:2; grid-row:2 / span 3; padding-left:16px; border-left:1px solid var(--arena-line); align-self:center; gap:5px; }
-      & .arena-lineup .arena-pair { min-width:0; display:flex; flex-direction:column; gap:4px; border:0; padding:0; }
-      & .arena-lineup .arena-card { padding:0; border:0; }
-      & .arena-lineup .tw-card-view[data-corners] .tw-card-art { height:clamp(64px,6vw,90px); aspect-ratio:auto; border-radius:var(--ds-radius-sm); }
-      & .arena-lineup [data-kind=support] .tw-card-view[data-corners] .tw-card-art { height:clamp(40px,4vw,60px); }
-      & .arena-lineup :is(.tw-card-art > span,.tw-card-body,.arena-card-skill,.arena-card > .arena-hint) { display:none; }
-      & .tc-stage-skills { grid-column:1/-1; margin-top:2px; }
+    & .arena-insight-tabs { justify-content:flex-start; gap:20px; }
+    & .arena-insight-tabs button[role=tab] { flex:none; padding:8px 6px; }
+  }
+  @container (min-width:940px) {
+    & .arena-rank-preview {
+      display:grid; grid-template-columns: minmax(0,1fr) minmax(0,.55fr) minmax(0,1.45fr); gap:18px;
+      & .arena-metrics { flex-wrap:wrap; }
+      & .arena-metrics > div { display:grid; gap:4px; }
+      & .tc-song-recap { grid-column:2; grid-row:1; }
+      & .arena-rank { display:grid; grid-template-columns:auto 1fr; align-items:baseline; }
+      & .arena-rank small { grid-column:1/-1; }
     }
-    & .arena-result .arena-lineup:not([data-expanded]) .tw-card-view { overflow:visible; height:auto; }
-    & .arena-lineup > .tc-expand { display:block; grid-column:1/-1; }
+    & .arena-result[data-overview]:not(:has(.arena-lineup[data-expanded])) {
+      display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr); gap:8px 24px;
+      & .arena-insights { display:contents; }
+      & .arena-result-toolbar { grid-column:1/-1; }
+      & :is(.arena-result-header,.arena-rank-preview,.arena-rank-controls,.arena-opponent-editor) { grid-column:1; min-width:0; margin:0; }
+      & .arena-lineup { grid-column:2; grid-row:2 / span 3; padding:0 0 0 18px; border-left:1px solid var(--arena-line); align-self:center; }
+      & .tc-stage-skills { grid-column:1/-1; margin-top:2px; }
+      & .arena-rank-preview { grid-template-columns:minmax(0,1fr); gap:10px; }
+      & .tc-song-recap { grid-column:1; grid-row:2; }
+    }
   }
 }
 

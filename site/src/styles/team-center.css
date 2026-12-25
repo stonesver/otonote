@@ -24,11 +24,6 @@ team-center-nav { display:grid; gap:8px; margin:0 auto 12px; color:var(--theme-t
 .tc-assignments summary { font-size:14px; cursor:pointer; overflow-wrap:anywhere; }
 .tc-assignments summary strong { display:block; color:var(--theme-accent); }
 .preset-portfolio input[type=file] { width:100%; }
-.tc-stage-purpose { margin-bottom:10px; padding-inline:12px; }
-.tc-stage-purpose button { flex:1; padding:10px; background:transparent; border:0; border-bottom:2px solid transparent; color:var(--theme-muted); font:inherit; cursor:pointer; }
-.tc-stage-purpose button[aria-pressed=true] { color:var(--theme-accent); border-color:currentColor; font-weight:650; }
-.tc-stage-purpose label { display:flex; align-items:center; gap:12px; padding-top:10px; }
-.tc-stage-purpose input { flex:1; width:0; min-width:0; padding:8px; border-radius:var(--ds-radius-sm); border:1px solid var(--theme-border); background:var(--theme-surface); color:var(--theme-text); }
 .arena-studio .arena-results-layout.tc-stage-single { grid-template-columns:minmax(0,1fr); }
 .arena-studio .arena-controls .arena-lock { display:flex; flex-direction:row; gap:8px; align-items:center; }
 .tc-target-report { padding:12px; }

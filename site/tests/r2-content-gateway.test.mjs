@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import gateway, {contentKey} from '../../deploy/r2_content_gateway.mjs';
 
 const id = 'a'.repeat(24);
+
+test('deployed gateway checks revocations before any cached response', () => {
+  const file = new URL('../../deploy/r2-content-gateway.wrangler.example.json', import.meta.url);
+  const config = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(config.cache.enabled, false);
+});
 
 test('gateway admits only pointer and immutable public keys', () => {
   assert.deepEqual(contentKey('/content/global/current.json'), {key: 'content/current.json', mutable: true});
@@ -826,7 +833,7 @@ test('revocations apply before the body cache and distinguish shared bytes from 
   assert.equal((await read(f.path)).status, 200);
   advance(1);
   for (const path of [f.path, detail]) {
-    for (const options of [{method:'HEAD'}, {headers:{'If-None-Match':'"verified"'}}, {headers:{Range:'bytes=0-1'}}]) {
+    for (const options of [{}, {method:'HEAD'}, {headers:{'If-None-Match':'"verified"'}}, {headers:{Range:'bytes=0-1'}}]) {
       const result = await read(path, options);
       assert.equal(result.status, 404);
       assert.equal(result.headers.get('Cache-Control'), 'no-store');

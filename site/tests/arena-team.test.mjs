@@ -244,6 +244,16 @@ test('parallel evaluation retains every candidate, song and skill-order sample i
         const serial = await evaluateArenaCandidates(batch), progress = [];
         const parallel = await session.evaluate(batch, { onProgress: p => progress.push(p) });
         assert.deepEqual(parallel, serial);
+        if (scorePrecision === 'screen') {
+          const { scoreComboTeams } = await import('../src/lib/arena-combo-comparison.mjs');
+          const rooms = serial.evaluated[0].songs.map(({ samples }) =>
+            samples.map(({ sections }) => sections.map(section => [section, section])));
+          const compact = await session.evaluate(batch, { screenRooms: rooms });
+          const scores = teams => scoreComboTeams(teams, input.songs, rooms).map(({ songs, ...row }) =>
+            ({ ...row, songs: songs.map(({ power, contest }) => ({ power, contest })) }));
+          assert.deepEqual(scores(compact.evaluated), scores(serial.evaluated));
+          for (const team of compact.evaluated) for (const song of team.songs) assert.ok(!('samples' in song));
+        }
         assert.equal(progress.at(-1).workers, mission === 1 ? 2 : 3);
         assert.equal(progress.at(-1).completed, batch.candidates.length * input.songs.length);
         assert.ok(progress.every((p, i) => !i || p.completed >= progress[i - 1].completed));

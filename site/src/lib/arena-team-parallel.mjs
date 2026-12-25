@@ -4,8 +4,8 @@ import { evaluateArenaCandidates } from './arena-team-search.mjs';
 /** One pool per search. Only teams and precision change between COMBO rounds. */
 export function createArenaCandidateEvaluator({ size, createWorker }) {
   let pool;
-  async function evaluate(input, { onProgress, yieldControl } = {}) {
-    if (size < 2) return evaluateArenaCandidates(input, { onProgress, yieldControl });
+  async function evaluate(input, { onProgress, yieldControl, screenRooms } = {}) {
+    if (size < 2) return evaluateArenaCandidates(input, { onProgress, yieldControl, screenRooms });
     const { candidates, scorePrecision, ...setup } = input;
     // The search worker scores one chunk itself. Bound concurrent replay
     // heaps, especially when COMBO retains incumbents across refinements.
@@ -25,8 +25,8 @@ export function createArenaCandidateEvaluator({ size, createWorker }) {
           total: candidates.length * input.songs.length, candidates: candidates.length, workers: chunks.length });
       };
       return i === chunks.length - 1
-        ? evaluateArenaCandidates({ ...input, candidates: teams }, { onProgress: update, yieldControl })
-        : pool.run({ candidates: teams, scorePrecision }, update);
+        ? evaluateArenaCandidates({ ...input, candidates: teams }, { onProgress: update, yieldControl, screenRooms })
+        : pool.run({ candidates: teams, scorePrecision, screenRooms }, update);
     }));
     return { evaluated: results.flatMap(r => r.evaluated), omitted: results.flatMap(r => r.omitted) };
   }

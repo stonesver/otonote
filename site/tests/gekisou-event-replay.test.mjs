@@ -65,6 +65,27 @@ test('event replay preserves lottery order, RUSH changes, guarantees, expiry and
   }
 });
 
+test('LUCK skips idle skill checks only when changes in LIFE cannot wake an effect', () => {
+  const life = { type: 2001, value: 700 };
+  const effects = [
+    effect({ type: 11003, key: 'entry', condition: [[life, { type: 4011, value: 70 }]],
+      definition: { _effectValue: 100000, _activationTimeSecond: 0 } }),
+    effect({ type: 11001, key: 'gauge', trigger: [[{ type: 7020 }]] }),
+    effect({ type: 11002, key: 'draw', trigger: [[{ type: 7000, value: 3 }]], condition: [[life]] }),
+    effect({ type: 2000, key: 'rush', trigger: [[{ type: 7021 }]],
+      definition: { _skillTriggerType: 2, _activationTimeSecond: 0 } })
+  ];
+  const gated = effect({ type: 2000, key: 'rush-life', trigger: [[{ type: 7021 }]], condition: [[life]],
+    definition: { _skillTriggerType: 2, _activationTimeSecond: 0 } });
+  assert.ok(effects.every(e => e.luckEventOnly));
+  assert.equal(gated.luckEventOnly, false);
+  for (const frameRate of [30, 60, 120]) for (const seed of [0, 29, 12345]) {
+    const inputs = { seed, frameRate, grades: [1, 5, 2, 4, 6], offsets: [-120, 0, 380] };
+    compare(effects, inputs);
+    compare([...effects, gated], inputs);
+  }
+});
+
 test('frame-driven predicates and unaudited operators keep the complete frame traversal', () => {
   const effects = [
     effect({ type: 11002, trigger: [[{ type: 7010, positive: false }]], definition: { _effectValue: 1 } }),

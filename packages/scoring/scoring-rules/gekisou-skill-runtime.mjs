@@ -42,9 +42,14 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
       });
       if (targets.length && !operator.targeted) unsupported('effect target', definition._skillEffectType);
       if (operator.windowExpansion && targets.some(t => t !== 6)) unsupported('window target', targets.join(','));
-      const chanceConditions = Object.values(effect.conditions).flatMap(sets => sets.flatMap(s => s.conditions)).filter(c => c._conditionType === 4011);
+      const predicates = Object.values(effect.conditions).flatMap(sets => sets.flatMap(s => s.conditions));
+      const chanceConditions = predicates.filter(c => c._conditionType === 4011);
       const wake = skill.missionType === 2 ? luckWakeCondition(effect) : null;
-      return { ...effect, wake, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
+      // Entry and draw triggers can consult LIFE only at the event. Band and
+      // section flags stay fixed between draws, and RUSH changes on a draw.
+      const luckEventOnly = skill.missionType === 2 && (wake?._conditionType === 7010 || wake?._conditionType === 7000 ||
+        predicates.every(c => [5000, 7013, 7020, 7021].includes(c._conditionType)));
+      return { ...effect, wake, luckEventOnly, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
         kind: skill.kind, slotIndex: skill.slotIndex, sourceCardId: skill.sourceCardId, band, operator, targets, programs, cumulativeProgram, sustainedCombo,
         hasIntervals: Object.values(programs).some(p => p.intervals.length),
         eventDriven: ([11001, 11002, 11003, 11005, 2000, 3004].includes(definition._skillEffectType) ||

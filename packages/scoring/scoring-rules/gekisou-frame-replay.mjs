@@ -305,7 +305,8 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
   const scheduled = sparse && (fixedInput?.schedule ?? eventFrames ??
     prepareGekisouEventFrames(rules, timeline, ranges, scenario, performanceInput));
   const expirations = sparse && ordinaryExpiryFrames(clock, timeline.skillTimes ?? [], ordinarySkills, skillOrder);
-  const skipIdleEffects = fixedInput?.schedule && allEffects.every(e => !e.hasIntervals);
+  const skipIdleEffects = (fixedInput?.schedule || sparse && allEffects.every(e => e.luckEventOnly)) &&
+    allEffects.every(e => !e.hasIntervals);
   function needsUpdate(frame) {
     for (let i = 0; i < prepared.sections.length; i++)
       if (frame >= prepared.startFrames[i] && frame <= prepared.sections[i].releaseFrame + 1) return true;
@@ -402,19 +403,18 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
       }
       // Skill phase: previous-frame counters/lots, current judgement results.
       ctx.notes = notes; ctx.entering = entering; ctx.closing = closing; ctx.frame = frame; ctx.timeMs = timeMs;
-      // LUCK notes affect gauge, not skill predicates. Without intervals
-      // or LIFE changes, only a lottery, expiry or transition can change
-      // the skill state. Still process every note and pending draw below.
-      if (s.effects.length && (!skipIdleEffects || entering || closing || s.previousLots.length || frame >= s.nextEffectFrame)) {
-        ctx.skipIdleEffects = skipIdleEffects;
+      // Process every note and pending draw. Skip skill checks between draws
+      // only when no interval or change in LIFE can wake an effect.
+      if (s.effects.length && (!skipIdleEffects || entering || closing || s.previousLots.length || frame >= ctx.nextEffectFrame)) {
+        ctx.skipIdleEffects = fixedInput && skipIdleEffects;
         const rush = s.luck.state.rushCombo > 0;
         ctx.rushChanged = rush !== ctx.rush;
         ctx.rush = rush;
         if (entering && skillLife && s.missionType === 2) s.entryLife = [];
         advanceGekisouEffects(s.effects, ctx, maximumLife);
         if (skipIdleEffects) {
-          s.nextEffectFrame = entering || s.countsDirty ? frame + 1 : Infinity;
-          for (const e of s.effects) if (e.executing) s.nextEffectFrame = Math.min(s.nextEffectFrame, e.endFrame);
+          ctx.nextEffectFrame = entering || s.countsDirty ? frame + 1 : Infinity;
+          for (const e of s.effects) if (e.executing) ctx.nextEffectFrame = Math.min(ctx.nextEffectFrame, e.endFrame);
         }
       }
       if (closing) {
@@ -452,7 +452,7 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
         const s = states[i];
         if (!s.entered || s.closed) continue;
         if (s.previousLots.length || s.luck.state.pendingLots && timeMs < s.endMs) { next = frame + 1; break; }
-        if (skipIdleEffects) next = Math.min(next, s.nextEffectFrame ?? Infinity);
+        if (skipIdleEffects) next = Math.min(next, contexts[i].nextEffectFrame ?? Infinity);
         else for (let j = 0; j < s.effects.length; j++) {
           const e = s.effects[j];
           if (e.executing) next = Math.min(next, e.endFrame);

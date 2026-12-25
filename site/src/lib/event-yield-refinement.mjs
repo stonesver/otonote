@@ -2,6 +2,7 @@ import {createCandidateEvaluator} from './formation-candidate-evaluator.mjs';
 import {legalPracticalDraft,practicalNeighbours} from './practical-optimizer.mjs';
 import {compareEventPlans,compareEventRewards} from './event-yield-goals.mjs';
 
+const NEIGHBOUR_LIMIT=12;
 const signature=draft=>draft.slots.map(s=>`${s.memberCardId}|${s.supportCardId}`).join(';');
 
 // With every member and pairing fixed, any conditional order average
@@ -93,8 +94,9 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
  // bound is available, also refine the best challenge team with lower
  // rewards. Its moves compete against that seed, never displacing a
  // stronger winner unless the full 120-order replay outranks it.
- const seeds=[rows[0]],reserves=rows.length>1&&rows[0].reward?.mode==='challenge'?[]:null;
- if(scoreUpperFor&&reserves){
+ const seeds=[rows[0]],reserves=rows.length>1?[]:null;
+ const challenge=rows[0].reward?.mode==='challenge';
+ if(scoreUpperFor&&challenge&&reserves){
   const alternate=rows.find(r=>compareEventRewards(r,rows[0],goal)>0);
   if(alternate)seeds.push(alternate);
  }
@@ -103,20 +105,31 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
   refinement.fullyScored++;
   return row;
  };
- const reserveSwaps=[];
+ const deferred=[];
  for(const seed of seeds){
   let best=seed;
   // A five-card cycle takes four swaps. Only extend the challenge winner's
   // walk while each round still improves it, leaving ordinary songs at two.
-  const limit=reserves&&seed===seeds[0]?4:2;
+  const limit=challenge&&reserves&&seed===seeds[0]?4:2;
   for(let round=0;round<limit&&!signal?.aborted;round++){
    refinement.rounds++;
    const first=best,screened=[];
-   // A swap below the winner's score may still be the best same-reward
-   // reserve. Defer at most ten legal swaps without changing the walk.
-   const prune=(candidate,rewardOrder)=>{
-    if(reserves&&first===seeds[0]&&rewardOrder===0&&candidate.kind==='pairing')reserveSwaps.push(candidate.draft);
-    else refinement.scorePruned++;
+   // A bound below first place can still improve a same-reward reserve.
+   // Keep these candidates out of the winner's screen. For challenge songs
+   // revisit the initial support swaps (at most ten), in their original order.
+   const prune=({draft,kind},rewardOrder,upper)=>{
+    refinement.scorePruned++;
+    if(!reserves||rewardOrder!==0)return;
+    if(challenge){
+     if(first===seeds[0]&&kind==='pairing')deferred.push({draft});
+     return;
+    }
+    if(deferred.length===NEIGHBOUR_LIMIT&&upper<=deferred.at(-1).upper)return;
+    const id=signature(draft);
+    if(deferred.some(r=>r.id===id))return;
+    const index=deferred.findIndex(r=>r.upper<upper);
+    deferred.splice(index<0?deferred.length:index,0,{id,draft,upper});
+    if(deferred.length>NEIGHBOUR_LIMIT)deferred.pop();
    };
    let checked=0;
    for(const neighbour of practicalNeighbours(first.draft,input.inventory)){
@@ -129,7 +142,7 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
      const upper=scoreUpperFor(neighbour.draft),ceiling=rewardCeiling(neighbour.draft,upper);
      const rewardOrder=ceiling?compareEventRewards(ceiling,first,goal):1;
      if(rewardOrder>0||rewardOrder===0&&upper<(first.scoreBasis==='minimumScore'?first.minimumScore:first.expectedScore)){
-      prune(neighbour,rewardOrder);continue;
+      prune(neighbour,rewardOrder,upper);continue;
      }
     }
     screened.push({...transformScore(score(neighbour.draft,'screen'),neighbour.draft),...neighbour});
@@ -138,7 +151,7 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
     await yieldControl();
    }
    screened.sort(compare);
-   const finalists=new Map([...screened.filter(r=>r.kind==='leader'),...screened.slice(0,12)].map(r=>[signature(r.draft),r]));
+   const finalists=new Map([...screened.filter(r=>r.kind==='leader'),...screened.slice(0,NEIGHBOUR_LIMIT)].map(r=>[signature(r.draft),r]));
    for(const [id,candidate] of finalists){
     if(signal?.aborted)break;
     if(rows.some(row=>row.id===id))continue;
@@ -149,7 +162,7 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
     // reachable ranks so nonmonotone rewards cannot hide a winning neighbour.
     if(threshold.scoreBasis==='minimumScore'){
      const ceiling=rewardCeiling(candidate.draft,candidate.minimumScore),order=ceiling?compareEventRewards(ceiling,threshold,goal):1;
-     if(order>0||order===0&&candidate.minimumScore<threshold.minimumScore){prune(candidate,order);continue;}
+     if(order>0||order===0&&candidate.minimumScore<threshold.minimumScore){prune(candidate,order,candidate.minimumScore);continue;}
     }
     const row=replay(candidate.draft,id);
     if(compare(row,threshold)<0){
@@ -162,9 +175,10 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
    if(best===first)break;
   }
  }
- for(const draft of reserveSwaps){
+ for(const {draft,id} of deferred){
   if(signal?.aborted)break;
-  reserves.push(replay(draft));
+  refinement.scorePruned--;
+  reserves.push(replay(draft,id));
   await yieldControl();
  }
  // Ten-order screening can follow different neighbours after a position

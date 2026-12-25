@@ -104,34 +104,44 @@ async function generateSeeds(rules, input, songs, { onProgress, yieldControl = a
   for (const song of seedSongs) {
     const current = { ...input, draft: { ...input.draft, selectedSongId: song.trackId, selectedDifficulty: song.difficulty } };
     const models = await compilePairingModels(rules, current, { yieldControl });
-    for (const focus of [false, true]) for (const task of tasks) {
-      let best;
-      for (const model of models) {
+    for (const focus of [false, true]) {
+      const choices = models.map(model => {
         const edges = focus ? model.edges.filter(edge => focused.has(edge.member)) : model.edges;
-        const priority = task.prefer ? 5 * edges.reduce((max, edge) => Math.max(max, edge.weight), 0) + 1 : 0;
-        const match = await matchArenaSkills({ edges, requiredMembers: [...new Set([model.leader, ...task.members])], requiredSupports: task.supports,
-          weight: task.prefer ? edge => edge.weight + priority * task.prefer(edge) : undefined }, policy, yieldControl, grid);
-        if (!match) continue;
-        const modifiers = teamModifiers(current.draft, match.edges.flatMap(edge => [edge.member, edge.support]));
-        const draft = draftFromPairing({ ...current, draft: { ...current.draft, modifiers } }, model.leader, match.edges, true);
-        const value = power.calculate(draft).total.total;
-        const skillCounts = policy?.counts(match.edges);
-        const preferenceCount = task.prefer ? match.edges.reduce((sum, edge) => sum + task.prefer(edge), 0) : 0;
-        if (!best || preferenceCount > best.preferenceCount || preferenceCount === best.preferenceCount && value > best.value) best = { draft, value, skillCounts, preferenceCount };
-        // Keep every eligible leader for both unrestricted and mission-focused
-        // starting lineups; choosing a captain is not a power-only decision.
-        if (!task.members.length && !task.supports.length) {
-          const id = stableSnapshotHash(draft.slots);
-          if (task.reference) referenceIds?.add(id);
-          if (!candidates.has(id)) candidates.set(id, { id, name: task.prefer ? `${task.name} · 队长比较` : focus ? '计数侧重 · 队长比较' : '综合力起点 · 队长比较', draft, skillCounts });
+        const priority = 5 * edges.reduce((max, edge) => Math.max(max, edge.weight), 0) + 1;
+        return { model, edges, priority };
+      });
+      for (const task of tasks) {
+        const everyLeader = !task.members.length && !task.supports.length;
+        let best;
+        for (const { model, edges, priority } of choices) {
+          const match = await matchArenaSkills({ edges, requiredMembers: [...new Set([model.leader, ...task.members])], requiredSupports: task.supports,
+            weight: task.prefer ? edge => edge.weight + priority * task.prefer(edge) : undefined }, policy, yieldControl, grid);
+          if (!match) continue;
+          // The solver objective can include a preference bonus. Sum the
+          // original edge weights for an upper bound on team power.
+          const preferenceCount = task.prefer ? match.edges.reduce((sum, edge) => sum + task.prefer(edge), 0) : 0;
+          const bound = match.edges.reduce((sum, edge) => sum + edge.weight, 0);
+          if (best && (preferenceCount < best.preferenceCount || preferenceCount === best.preferenceCount && bound <= best.value)) continue;
+          const modifiers = teamModifiers(current.draft, match.edges.flatMap(edge => [edge.member, edge.support]));
+          const draft = draftFromPairing({ ...current, draft: { ...current.draft, modifiers } }, model.leader, match.edges, true);
+          const skillCounts = policy?.counts(match.edges);
+          // Unrestricted tasks retain every eligible leader for replay.
+          if (everyLeader) {
+            const id = stableSnapshotHash(draft.slots);
+            if (task.reference) referenceIds?.add(id);
+            if (!candidates.has(id)) candidates.set(id, { id, name: task.prefer ? `${task.name} · 队长比较` : focus ? '计数侧重 · 队长比较' : '综合力起点 · 队长比较', draft, skillCounts });
+          } else {
+            const value = model.powerIsUpperBound ? power.calculate(draft).total.total : bound;
+            if (!best || preferenceCount > best.preferenceCount || value > best.value) best = { draft, value, skillCounts, preferenceCount };
+          }
         }
+        if (best) {
+          const id = stableSnapshotHash(best.draft.slots);
+          if (!candidates.has(id)) candidates.set(id, { id, name: focus ? `计数侧重 · ${task.name}` : task.name, draft: best.draft, skillCounts: best.skillCounts });
+        }
+        onProgress?.({ phase: 'generate', completed: ++completed, total: seedSongs.length * tasks.length * 2, candidates: candidates.size });
+        await yieldControl();
       }
-      if (best) {
-        const id = stableSnapshotHash(best.draft.slots);
-        if (!candidates.has(id)) candidates.set(id, { id, name: focus ? `计数侧重 · ${task.name}` : task.name, draft: best.draft, skillCounts: best.skillCounts });
-      }
-      onProgress?.({ phase: 'generate', completed: ++completed, total: seedSongs.length * tasks.length * 2, candidates: candidates.size });
-      await yieldControl();
     }
   }
   return [...candidates.values()];

@@ -73,33 +73,49 @@ function distinctCompositions(candidates) {
   });
 }
 
+function replacementScore(power, indices, profile) {
+  let rank = 0;
+  for (const i of indices) rank = rank + profile.powerWeight * power[i] + profile.features[i];
+  return rank;
+}
+
 // Rank replacements using the existing seed profiles, then round-robin over
 // profiles, edit kinds and seeds before taking a second choice from any bucket.
 function refinementNeighbours(seeds, input, legal, excluded, limit, weights) {
-  const powers = new Map(weights.powers.map(([leader, edges]) => [leader, new Map(edges)]));
-  const profiles = weights.profiles.map(profile => ({ ...profile, features: new Map(profile.features) }));
-  const proxy = (draft, profile) => draft.slots.reduce((sum, slot) => {
-    const key = `${slot.memberCardId}|${slot.supportCardId}`;
-    return sum + profile.powerWeight * (powers.get(draft.slots[2].memberCardId).get(key) ?? -1e12) + profile.features.get(key);
-  }, 0);
-  const pools = seeds.map(seed => [...practicalNeighbours(seed.draft, input.inventory)]
-    .filter(c => !excluded.has(signature(c.draft)) && powers.has(c.draft.slots[2].memberCardId) && legal(c.draft)));
+  const { powers, pairIndex, profiles } = weights;
+  // Every profile ranks the same legal neighbours. Resolve five row indices
+  // and the tie-break key once, then sort only references and scalar scores.
+  const pools = seeds.map(seed => {
+    const pool = [];
+    for (const candidate of practicalNeighbours(seed.draft, input.inventory)) {
+      const { draft } = candidate;
+      const key = signature(draft), power = powers.get(draft.slots[2].memberCardId);
+      if (excluded.has(key) || !power || !legal(draft)) continue;
+      const indices = draft.slots.map(slot => pairIndex.get(`${slot.memberCardId}|${slot.supportCardId}`));
+      pool.push({ candidate, key, power, indices });
+    }
+    return pool;
+  });
   const buckets = [];
   for (const profile of profiles) for (const kind of ['member', 'support', 'pairing', 'leader']) for (const neighbours of pools) {
-    const bucket = neighbours.filter(c => c.kind === kind).map(c => ({ ...c, rank: proxy(c.draft, profile), origins: new Set(['score-refinement']) }))
-      .sort((a,b) => b.rank-a.rank || signature(a.draft).localeCompare(signature(b.draft)));
-    if (bucket.length) buckets.push(bucket);
+    const bucket = [];
+    for (const { candidate, key, power, indices } of neighbours) {
+      if (candidate.kind !== kind) continue;
+      bucket.push({ candidate, key, rank: replacementScore(power, indices, profile) });
+    }
+    if (bucket.length) buckets.push(bucket.sort((a,b) => b.rank-a.rank || a.key.localeCompare(b.key)));
   }
   const selected = [];
   for (let index = 0; selected.length < limit; index++) {
     let found = false;
     for (const bucket of buckets) {
-      const candidate = bucket[index];
-      if (!candidate) continue;
+      const entry = bucket[index];
+      if (!entry) continue;
       found = true;
-      const key = signature(candidate.draft);
+      const { key, candidate, rank } = entry;
       if (excluded.has(key)) continue;
-      excluded.add(key); selected.push(candidate);
+      excluded.add(key);
+      selected.push({ ...candidate, rank, origins: new Set(['score-refinement']) });
       if (selected.length === limit) break;
     }
     if (!found) break;
@@ -196,7 +212,7 @@ export async function optimizePractical({ rules, draft, scope = 'selected', inve
   const refine = mode === 'gekisou' && objective !== 'formation_power';
   if (refine && initialBest) {
     stages[3].label = '模拟换卡与配对';
-    const pairs = new Set(prepared.validPairs), windows = new Set(prepared.windows);
+    const pairs = prepared.refinementWeights.pairIndex, windows = new Set(prepared.windows);
     const characters = new Map(rules.tables.MemberCard.map(card => [`member-card-${card._id}`, card._characterID]));
     const legal = d => legalPracticalDraft(d, input, id => characters.get(id), id => windows.has(id), maxWindowCards)
       && d.slots.every(s => pairs.has(`${s.memberCardId}|${s.supportCardId}`));
@@ -389,26 +405,36 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
   if (requiredWindows.length > maxWindowCards) throw new Error('必选扩窗卡超过本次设置的上限，请调整配队条件。');
   const seedRows = [], screenDrafts = new Map();
   const pairingSolvers = new Map();
+  const refinementProfiles = !seedOnly && mode === 'gekisou' && objective !== 'formation_power' ? [] : null;
   const add = (d, profile, kind) => { if (legal(d)) { const key = signature(d); const existing = screenDrafts.get(key);
     if (existing) existing.origins.add(profile.id); else screenDrafts.set(key, { draft: d, origins: new Set([profile.id]), kind }); } };
-  const modelMaps = new Map(), modelsByLeader = new Map(models.map(m => [m.leader, m]));
+  // Solver profiles share the valid-pair iteration order. Build one numeric
+  // row per used leader. Reuse it for refinements and cloned candidate caches.
+  const pairIndex = new Map();
+  for (const key of features.keys()) pairIndex.set(key, pairIndex.size);
+  const powers = new Map(), modelsByLeader = new Map(models.map(m => [m.leader, m]));
   const weightsFor = leader => {
-    if (!modelMaps.has(leader)) modelMaps.set(leader, new Map(modelsByLeader.get(leader)?.edges.map(e => [e.key, e]) ?? []));
-    return modelMaps.get(leader);
+    if (!powers.has(leader)) {
+      const row = new Float64Array(pairIndex.size).fill(-1e12);
+      for (const edge of modelsByLeader.get(leader).edges) row[pairIndex.get(edge.key)] = edge.weight;
+      powers.set(leader, row);
+    }
+    return powers.get(leader);
   };
-  const proxy = (d, profile) => d.slots.reduce((sum, slot) => { const key = `${slot.memberCardId}|${slot.supportCardId}`;
-    return sum + (profile.powerWeight??1)*(weightsFor(d.slots[2].memberCardId).get(key)?.weight ?? -1e12) + scale * (profile.featureWeight??0.4) * profile.feature(features.get(key),slot); }, 0);
   for (const [index, profile] of profiles.entries()) {
     if (signal?.aborted) return null;
-    const featureWeights = new Map();
-    for (const [key, feature] of features)
-      featureWeights.set(key, scale * (profile.featureWeight??0.4) * profile.feature(feature, feature.slot));
+    const featureWeights = new Float64Array(pairIndex.size);
+    let i = 0;
+    for (const feature of features.values())
+      featureWeights[i++] = scale * (profile.featureWeight ?? 0.4) * profile.feature(feature, feature.slot);
+    const ranking = { powerWeight: profile.powerWeight ?? 1, features: featureWeights };
+    refinementProfiles?.push(ranking);
     const rows = grid && mode === 'ordinary' ? { width: input.inventory.supportCardIds.length, maxima: new WeakMap() } : null;
     const weights = eventYield ? null : new WeakMap();
     const weight = edge => {
-      if(!weights)return Math.round((profile.powerWeight??1)*edge.weight+featureWeights.get(edge.key));
+      if(!weights)return Math.round((profile.powerWeight??1)*edge.weight+featureWeights[pairIndex.get(edge.key)]);
       let value=weights.get(edge);
-      if(value===undefined)weights.set(edge,value=Math.round((profile.powerWeight??1)*edge.weight+featureWeights.get(edge.key)));
+      if(value===undefined)weights.set(edge,value=Math.round((profile.powerWeight??1)*edge.weight+featureWeights[pairIndex.get(edge.key)]));
       return value;
     };
     let best;
@@ -442,7 +468,7 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
       await yieldControl();
     }
     report.directions.push({ id: profile.id, label: profile.label, status: best ? 'generated' : 'unavailable' });
-    if (best) { seedRows.push({ draft: best.draft, profile }); add(best.draft, profile, 'seed'); }
+    if (best) { seedRows.push({ draft: best.draft, profile, ranking }); add(best.draft, profile, 'seed'); }
     update(1, index + 1, profiles.length);
   }
   if (!seedRows.length && !report.unsupportedPairs.length && !report.unsupportedLeaders.length) throw new Error('当前筛选与必选条件下无法生成实用候选');
@@ -457,7 +483,9 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
       report.neighbourGenerated++;
       if (legal(candidate.draft)) {
         report.neighbourChecks++;
-        const score = proxy(candidate.draft, seed.profile), previous = winners.get(candidate.kind);
+        const power = weightsFor(candidate.draft.slots[2].memberCardId);
+        const indices = candidate.draft.slots.map(slot => pairIndex.get(`${slot.memberCardId}|${slot.supportCardId}`));
+        const score = replacementScore(power, indices, seed.ranking), previous = winners.get(candidate.kind);
         if (!previous || score > previous.score) winners.set(candidate.kind, { ...candidate, score });
       }
       if (report.neighbourGenerated % 50 === 0) { update(2, report.neighbourGenerated, totalNeighbours); await yieldControl(); }
@@ -468,14 +496,8 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
     }
   }
   update(2, report.neighbourGenerated, totalNeighbours);
-  const refinementWeights = mode === 'gekisou' && objective !== 'formation_power' ? {
-    powers: models.map(model => [model.leader, model.edges.map(edge => [edge.key, edge.weight])]),
-    profiles: profiles.map(profile => ({ powerWeight: profile.powerWeight ?? 1,
-      features: [...features].map(([key, feature]) => {
-        const [memberCardId,supportCardId] = key.split('|');
-        return [key, scale * (profile.featureWeight ?? 0.4) * profile.feature(feature, {memberCardId,supportCardId})];
-      }) }))
-  } : null;
-  return {missions, refinementWeights, validPairs: [...features.keys()], windows: input.inventory.supportCardIds.filter(isWindow),
+  if (refinementProfiles) for (const model of models) weightsFor(model.leader);
+  const refinementWeights = refinementProfiles && { powers, pairIndex, profiles: refinementProfiles };
+  return {missions, refinementWeights, windows: input.inventory.supportCardIds.filter(isWindow),
     rows:[...screenDrafts.values()].map(c=>({slots:c.draft.slots,origins:[...c.origins],kind:c.kind}))};
 }

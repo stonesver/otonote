@@ -91,9 +91,9 @@ function replayLuckSkills(skills, order, times, { clock, maximumLife }, input) {
 }
 
 // Once effective judgements and LIFE at each activation are fixed, ordinary
-// score commands depend only on the slot and its activation position. Run
-// the existing lifecycle for five rotations to cover every such pair.
-function scoreCommandsByPosition(skills, times, replay, life, frameNotes) {
+// score commands depend only on the slot and its activation position.
+// Resolve a single order or cover every position with five rotations.
+function scoreCommandsForHistory(skills, times, replay, life, frameNotes, onlyOrder = null) {
   const { clock, events } = replay;
   const scores = skills.map(({ liveEffects }) => ({ liveEffects, supportEffects: [] }));
   const frames = new Set(times.map(t => clock.indexAt(t)));
@@ -111,12 +111,13 @@ function scoreCommandsByPosition(skills, times, replay, life, frameNotes) {
     }
   }
   const sequence = [...frames].sort((a, b) => a - b).map(frame => [frame, frameNotes.get(frame)?.map(i => events[i]) ?? []]);
-  const table = times.map(() => scores.map(() => []));
+  const table = !onlyOrder && times.map(() => scores.map(() => []));
   for (let shift = 0; shift < scores.length; shift++) {
-    const order = scores.map((_, i) => (i + shift) % scores.length);
+    const order = onlyOrder ?? scores.map((_, i) => (i + shift) % scores.length);
     const ordinary = createOrdinarySkillLifecycle({ skills: scores, skillTimes: times, skillOrder: order,
       clock, life: { at: t => life.get(t) }, skillEndFrame, trace: false });
     for (const [frame, notes] of sequence) ordinary.advance(frame, notes);
+    if (onlyOrder) return ordinary.commands;
     for (const command of ordinary.commands) {
       const slot = Math.floor(command.ownerId / 100);
       table[order.indexOf(slot)][slot].push(command);
@@ -329,8 +330,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
     const eventDriven = !scenario.frames && (rankingOnly || performanceInput && (!singleReplay || singleReplay.trial));
     if (eventDriven && (!fixed || comboOnly)) eventFrames ??= prepareGekisouEventFrames(rules, timeline, ranges, scenario, performanceInput);
     // Healing and timed conversions can alter the history. Keep the exact
-    // activation positions of those slots in the key. With three such slots
-    // there are already 60 histories for 120 orders, so replay directly.
+    // activation positions of those slots in the key.
     const grouped = performanceInput && !fixed && !scenario.frames && !eventAdapters.length && pipeline.context.id == null &&
       !singleReplay && orders.length > 1;
     // Healing cannot affect the score or a skill predicate while every
@@ -354,7 +354,12 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
       ordinarySkills.every(skill => skill.supportEffects.every(e => !e.guardAtMost && e.type !== 12006)) &&
       effects.every(e => !e.active || !e.operator.convert && !e.operator.windowExpansion && e.definition._skillEffectType !== 3004);
     const positions = onlyRecovery ? recoveryLimit ??= recoveryPositions(preparedReplay, timeline.skillTimes) : 5;
-    const reuseHistory = reusable && Math.min(positions, variable.filter(Boolean).length) <= 2;
+    // With three order-sensitive slots the 120 COMBO orders form 60 pairs.
+    // Reuse the first play history but resolve just the second score order,
+    // avoiding a full 5x5 table and note grouping for a single reuse.
+    const changingSlots = variable.filter(Boolean).length;
+    const paired = comboOnly && positions === 5 && changingSlots === 3 && scorePrecision === 'full' && !samplePlan;
+    const reuseHistory = reusable && (paired || Math.min(positions, changingSlots) <= 2);
     const shareOrders = !reuseHistory && rankingOnly && !comboOnly && stableLife && !scenario.frames && !randomSampling && !samplePlan && orders.length > 1;
     const settledCombo = rankingOnly && comboOnly && performanceInput && !eventAdapters.length && pipeline.context.id == null;
     let shared, perfectReplay, history;
@@ -364,8 +369,8 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
         [preparedReplay.clock.at(preparedReplay.clock.indexAt(t)).timeMs, null])) : null;
       const luck = luckSkills ? replayLuckSkills(luckSkills, order, timeline.skillTimes, preparedReplay, fixedInput) : null;
       const inputs = fixed ? luck?.input ?? fixedInput : null;
-      if (cached && !cached.orders) {
-        const table = scoreCommandsByPosition(ordinarySkills, timeline.skillTimes, cached.replay, cached.skillLife, preparedReplay.frameNotes);
+      if (cached && !paired && !cached.orders) {
+        const table = scoreCommandsForHistory(ordinarySkills, timeline.skillTimes, cached.replay, cached.skillLife, preparedReplay.frameNotes);
         cached.orders = prepareComboOrders(reroll ? { ...cached.replay, commands: [] } : cached.replay, table, rules.tables.LiveComboScoreBonus, scenario.confirmationDelayFrames);
         if (reroll) {
           cached.luck = prepareLuckReroll(preparedReplay, cached.replay);
@@ -385,7 +390,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
         const commands = allPerfect && !requiresOrdinarySkillReplay(perfect)
           ? timeline.skillTimes.map(time => perfect.map((_, slot) =>
             liveSkillCommands([slot], perfect, [time], scenario.frameRate, just, replay.clock)))
-          : scoreCommandsByPosition(ordinarySkills, timeline.skillTimes, replay, { get: () => maximumLife }, preparedReplay.frameNotes);
+          : scoreCommandsForHistory(ordinarySkills, timeline.skillTimes, replay, { get: () => maximumLife }, preparedReplay.frameNotes);
         shared = prepareComboOrders(replay, commands, rules.tables.LiveComboScoreBonus, scenario.confirmationDelayFrames);
       }
       if (shareOrders && shared === undefined) {
@@ -402,8 +407,10 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
       // cannot affect either the settled or the final score.
       const comboViews = states.map(s => settledCombo
         ? { history: s.comboHistory, length: s.comboHistory.length } : { history: [], length: 0 });
-      const ordinaryCommands = plan?.commandsFor(order) ?? replay.ordinaryCommands ??
-        luck?.commands ?? liveSkillCommands(order, perfect, timeline.skillTimes, scenario.frameRate, just, replay.clock);
+      const ordinaryCommands = cached && paired
+        ? scoreCommandsForHistory(ordinarySkills, timeline.skillTimes, replay, cached.skillLife, preparedReplay.frameNotes, order)
+        : plan?.commandsFor(order) ?? replay.ordinaryCommands ?? luck?.commands ??
+          liveSkillCommands(order, perfect, timeline.skillTimes, scenario.frameRate, just, replay.clock);
       const commandKey = performanceInput ? null : JSON.stringify(ordinaryCommands.slice().sort(compareScoreFactors).map(({ ownerId, ...c }) => c));
       const cacheKey = !performanceInput && !randomSampling && !trace && !eventAdapters.length && pipeline.context.id == null
         ? (ownerSensitive ? JSON.stringify(ordinaryCommands) : commandKey) : null;
@@ -574,8 +581,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
         for (const { order, seed } of runs()) yield { order, seed, result: run(order, seed) };
         return;
       }
-      // Keep only one note/command history live, even when two activations
-      // vary across twenty distinct positions. Restore the original order
+      // Keep only one note/command history live. Restore the original order
       // before aggregation so seed pairing, ties and rounding are unchanged.
       const groups = new Map(), pending = [];
       for (const { order, seed } of runs()) {

@@ -358,18 +358,21 @@ test('COMBO replay groups preserve LIFE, timed conversions and score commands ac
   t.MemberCard[1]._gekisouSkillID = 19;
   t.SupportCard[0]._supportSkillId01 = 51; // LIFE recovery
   t.SupportCard[1]._supportSkillId01 = 31; // conversion at ordinary skill activation
-  t.SupportCard[2]._supportSkillId01 = 1;
   t.SupportCard[3]._gekisouSupportSkillId01 = 16;
   const miss = t.SkillTarget.find(row => row._skillTargetType === 4 && row._judgement === 1);
   for (const e of t.SupportSkillEffect.filter(e => e._supportSkillID === 31)) e._skillTargetIDs = [miss._id];
   for (const e of t.SkillCondition.filter(e => e._conditionType === 2001)) e._conditionValues = [950];
   const performance = createPerformanceTemplate(rules, chart);
   for (const i of [0, 3, 5, 7, 9]) performance.judgements[i].judgement = 1;
-  const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled' });
-  const full = calculator.calculate(draft, { includeRankingSamples: true }).rankingSamples;
-  assert.ok(new Set(full.map(row => row.noteScore)).size > 5);
-  assert.ok(new Set(full.map(row => row.sections.map(s => s.perfectCount).join())).size > 1);
-  assert.deepEqual(calculator.calculateRankingSamples(draft).rankingSamples, full);
+  // Two moving slots, then a third conversion or a second recovery.
+  for (const thirdSkill of [1, 31, 51]) {
+    t.SupportCard[2]._supportSkillId01 = thirdSkill;
+    const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled' });
+    const full = calculator.calculate(draft, { includeRankingSamples: true }).rankingSamples;
+    assert.ok(new Set(full.map(row => row.noteScore)).size > 5);
+    assert.ok(new Set(full.map(row => row.sections.map(s => s.perfectCount).join())).size > 1);
+    assert.deepEqual(calculator.calculateRankingSamples(draft).rankingSamples, full);
+  }
 });
 
 test('a late LUCK input wakes scoring when it changes the combo tier of an early note', () => {

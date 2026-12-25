@@ -89,48 +89,63 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
   for(const field of ['scoreCalculations',precision==='full'?'fullScoreCalculations':'screenScoreCalculations'])counters[field]=(counters[field]??0)+1;
   return raw;
  };
- for(let round=0;round<2&&!signal?.aborted;round++){
-  refinement.rounds++;
-  const first=rows[0],screened=[];
-  let checked=0;
-  for(const neighbour of practicalNeighbours(first.draft,input.inventory)){
-   if(signal?.aborted)break;
-   if(!legalPracticalDraft(neighbour.draft,input,characterFor))continue;
-   checked++;
-   if(checked%50===0){onProgress({phase:'event-stability',stage:'提高同收益队伍的稳定性',round:round+1,completed:checked});await yieldControl();}
-   if(compareEventRewards(rewardCeiling(neighbour.draft),first,goal)>0){refinement.rewardPruned++;continue;}
-   if(scoreUpperFor){
-    const upper=scoreUpperFor(neighbour.draft),ceiling=rewardCeiling(neighbour.draft,upper);
-    const rewardOrder=ceiling?compareEventRewards(ceiling,first,goal):1;
-    if(rewardOrder>0||rewardOrder===0&&upper<(first.scoreBasis==='minimumScore'?first.minimumScore:first.expectedScore)){
-     refinement.scorePruned++;continue;
+ // A tighter leader bound can skip incidental runners-up. Where a score
+ // bound is available, also refine the best challenge team with lower
+ // rewards. Its moves compete against that seed, never displacing a
+ // stronger winner unless the full 120-order replay outranks it.
+ const seeds=[rows[0]];
+ if(scoreUpperFor&&rows[0].reward?.mode==='challenge'){
+  const alternate=rows.find(r=>compareEventRewards(r,rows[0],goal)>0);
+  if(alternate)seeds.push(alternate);
+ }
+ for(const seed of seeds){
+  let best=seed;
+  for(let round=0;round<2&&!signal?.aborted;round++){
+   refinement.rounds++;
+   const first=best,screened=[];
+   let checked=0;
+   for(const neighbour of practicalNeighbours(first.draft,input.inventory)){
+    if(signal?.aborted)break;
+    if(!legalPracticalDraft(neighbour.draft,input,characterFor))continue;
+    checked++;
+    if(checked%50===0){onProgress({phase:'event-stability',stage:'提高同收益队伍的稳定性',round:round+1,completed:checked});await yieldControl();}
+    if(compareEventRewards(rewardCeiling(neighbour.draft),first,goal)>0){refinement.rewardPruned++;continue;}
+    if(scoreUpperFor){
+     const upper=scoreUpperFor(neighbour.draft),ceiling=rewardCeiling(neighbour.draft,upper);
+     const rewardOrder=ceiling?compareEventRewards(ceiling,first,goal):1;
+     if(rewardOrder>0||rewardOrder===0&&upper<(first.scoreBasis==='minimumScore'?first.minimumScore:first.expectedScore)){
+      refinement.scorePruned++;continue;
+     }
     }
+    screened.push({...transformScore(score(neighbour.draft,'screen'),neighbour.draft),...neighbour});
+    refinement.screened++;
+    onProgress({phase:'event-stability',stage:'提高同收益队伍的稳定性',round:round+1,completed:checked});
+    await yieldControl();
    }
-   screened.push({...transformScore(score(neighbour.draft,'screen'),neighbour.draft),...neighbour});
-   refinement.screened++;
-   onProgress({phase:'event-stability',stage:'提高同收益队伍的稳定性',round:round+1,completed:checked});
-   await yieldControl();
+   screened.sort(compare);
+   const finalists=new Map([...screened.filter(r=>r.kind==='leader'),...screened.slice(0,12)].map(r=>[signature(r.draft),r]));
+   for(const [id,candidate] of finalists){
+    if(signal?.aborted)break;
+    // A reserve can move back to the winner. It needs a distinct team.
+    if(rows.some(row=>row.id===id))continue;
+    // The ten-order minimum is an upper bound on the full minimum. Check all
+    // reachable ranks so nonmonotone rewards cannot hide a winning neighbour.
+    if(best.scoreBasis==='minimumScore'){
+     const ceiling=rewardCeiling(candidate.draft,candidate.minimumScore),order=ceiling?compareEventRewards(ceiling,best,goal):1;
+     if(order>0||order===0&&candidate.minimumScore<best.minimumScore){refinement.scorePruned++;continue;}
+    }
+    const row={...transformScore(score(candidate.draft,'full'),candidate.draft),draft:candidate.draft,id,
+     origins:['event-stability-refinement'],delta:null,comparison:null};
+    refinement.fullyScored++;
+    if(compare(row,best)<0){
+     best=row;
+     rows.push(row);rows.sort(compare);
+     if(rows[0]===row)onProgress({phase:'practical-result',bestCandidate:row});
+    }
+    await yieldControl();
+   }
+   if(best===first)break;
   }
-  screened.sort(compare);
-  const finalists=new Map([...screened.filter(r=>r.kind==='leader'),...screened.slice(0,12)].map(r=>[signature(r.draft),r]));
-  for(const [id,candidate] of finalists){
-   if(signal?.aborted)break;
-   // The ten-order minimum is an upper bound on the full minimum. Check all
-   // reachable ranks so nonmonotone rewards cannot hide a winning neighbour.
-   if(rows[0].scoreBasis==='minimumScore'){
-    const ceiling=rewardCeiling(candidate.draft,candidate.minimumScore),order=ceiling?compareEventRewards(ceiling,rows[0],goal):1;
-    if(order>0||order===0&&candidate.minimumScore<rows[0].minimumScore){refinement.scorePruned++;continue;}
-   }
-   const row={...transformScore(score(candidate.draft,'full'),candidate.draft),draft:candidate.draft,id,
-    origins:['event-stability-refinement'],delta:null,comparison:null};
-   refinement.fullyScored++;
-   if(compare(row,rows[0])<0){
-    rows.unshift(row);rows.sort(compare);
-    onProgress({phase:'practical-result',bestCandidate:rows[0]});
-   }
-   await yieldControl();
-  }
-  if(rows[0]===first)break;
  }
  return [...new Map(rows.map(row=>[row.id,row])).values()].sort(compare).slice(0,results.length);
 }

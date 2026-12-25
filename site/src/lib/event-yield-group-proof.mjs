@@ -74,6 +74,8 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   if(!cardBonuses.has(id))cardBonuses.set(id,model.cardBonus(kind,Number(id.split('-').at(-1)),draft.modifiers.growth?.[id]?.rank??1));
   return cardBonuses.get(id);
  };
+ const bonusOf={rewardBP:e=>e.bonus.rewardBP,eventPointBP:e=>e.bonus.eventPointBP};
+ const combinedBonus=e=>e.bonus.rewardBP+e.bonus.eventPointBP;
  const pairBonus=e=>{
   if(e.bonus)return e.bonus;
   const a=cardBonus('member',e.member),b=cardBonus('support',e.support);
@@ -230,14 +232,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  };
  // Blended envelopes use the same required cards and skill categories as
  // their components. Cache each category once, including during tightening.
- const cachedGain=(indexFor,compute)=>{
-  const values=new Float64Array(skillSignatures.size*(input.basis==='minimumScore'?6:1)).fill(NaN);
-  return edge=>{
-   const index=indexFor(edge);
-   if(Number.isNaN(values[index]))values[index]=compute(edge);
-   return values[index];
-  };
- };
+ const gainCount=skillSignatures.size*(input.basis==='minimumScore'?6:1);
  const mergedFor=(group,charts,rank,state,witness)=>{
   const members=input.basis==='minimumScore'?[...state.memberRequired].sort():[];
   const envelopes=charts.map(e=>envelopeFor(e,rank,members,witness,state.supportRequired));
@@ -253,14 +248,13 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
    for(const [i,id] of (kind==='member'?members:state.supportRequired).entries())fixed[cardIndex.get(id)]=i;
    gainIndex=kind==='member'?edge=>edge.profile*6+fixed[edge.memberIndex]:edge=>edge.profile*6+fixed[edge.supportIndex];
   }
-  const gainFor=cachedGain(gainIndex,edge=>{
+  const gainFor=edge=>{
    let max=envelopes[0].gainFor(edge);
    for(let i=1;i<envelopes.length;i++)max=Math.max(max,envelopes[i].gainFor(edge));
    return max;
-  });
+  };
   const bound=createBonusConstrainedScoreEnvelopeBound({baseCoefficient:Math.max(...envelopes.map(e=>e.baseCoefficient)),
-   gainFor,integerScore:false,cutoff:1,cacheGains:false});
-  bound.gainIndex=gainIndex;
+   gainFor,gainIndex,gainCount,integerScore:false,cutoff:1});
   if(group.merged.size>=64)group.merged.delete(group.merged.keys().next().value);
   group.merged.set(key,bound);return bound;
  };
@@ -458,7 +452,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
    const supports=baseInput.inventory.supportCardIds;
    const memberDomains=new Map();
    const cardDomains=new Map(),matchingDomains=new Map();
-   const initial={leader,required:c.lockedPairs.map(p=>`${p.memberCardId}|${p.supportCardId}`),forbidden:[],
+   const initial={leader,maxRelevantRank:7,required:c.lockedPairs.map(p=>`${p.memberCardId}|${p.supportCardId}`),forbidden:[],
     memberRequired:[...new Set([leader,...c.requiredMemberIds,...c.lockedPairs.map(p=>p.memberCardId)])],
     supportRequired:[...new Set([...c.requiredSupportIds,...c.lockedPairs.map(p=>p.supportCardId)])],memberExcluded:[],supportExcluded:[],charts:group.entries};
    const states=[initial];
@@ -532,7 +526,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
     // Independent bonus maxima and the shortest chart form a lexicographic
     // upper tuple, even if these quantities cannot be realized together.
     let cheapCanWin=false;
-    for(let rank=2;rank<=7;rank++){
+    for(let rank=2;rank<=state.maxRelevantRank;rank++){
      const total={badges:totalAt(rank,'rewardBP',maxBP.rewardBP),eventPoints:totalAt(rank,'eventPointBP',maxBP.eventPointBP)};
      const comparison=compare({reward:{scoreRank:rank},total,song:{seconds:shortest}},firstFor(state.charts));
      if(comparison<0||tiePass&&comparison===0){cheapCanWin=true;break;}
@@ -556,7 +550,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
     let unresolved=false,splitEdges;
     const proofOnly=tiePass||individualProofs&&state.charts.length===1
      &&state.charts[0].heuristicScores>=HEURISTIC_SCORES_PER_CHART;
-    for(let rank=7;rank>=2;rank--){
+    for(let rank=state.maxRelevantRank;rank>=2;rank--){
      const first=firstFor(state.charts);if(goal==='grade'&&rank<first.reward.scoreRank)continue;
      const domains=[];
      if(tiePass){
@@ -616,7 +610,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
        if(!constrainedPower){excluded=true;break;}
        if(relaxation){
         const available=constrained,forced=constrainedPower.edges.filter(e=>state.required.includes(e.key));
-        const bonusFor=e=>a*e.bonus[primary]+b*e.bonus[secondary];
+        const bonusFor=a&&b?combinedBonus:bonusOf[a?primary:secondary];
         // A bonus domain fixes edges, leader, mandatory vertices and bonuses.
         // Reuse topology across chart envelopes, with a small per-leader cap.
         let matchingCache=matchingDomains.get(bonusDomain);
@@ -666,9 +660,9 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
           if(individualProofs)splitEdges=witness.edges;
           if(next===current)break;
           const previous=current.envelope,target=next.envelope;
-          const gainFor=cachedGain(relaxation.gainIndex,e=>(previous.gainFor(e)+target.gainFor(e))*.5*(1+1e-12));
+          const gainFor=e=>(previous.gainFor(e)+target.gainFor(e))*.5*(1+1e-12);
           current=createBonusConstrainedScoreEnvelopeBound({baseCoefficient:Math.max(previous.baseCoefficient,target.baseCoefficient),
-           gainFor,cacheGains:false,integerScore:false,cutoff:1});
+           gainFor,gainIndex:previous.gainIndex,gainCount,integerScore:false,cutoff:1});
           const before=current.stats.matchingCalls;
           const tightened=current(available,forced,leader,constrainedPower,0,bonusFor,threshold,state,1,matchingCache);
           stats.jointBoundMatchingCalls+=current.stats.matchingCalls-before;
@@ -685,7 +679,14 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
       if(gradeExcluded)break;
       if(!excluded){if(compare(firstFor(state.charts),first)<0){retry=true;break;}unresolved=true;break;}
      }
-     if(unresolved)break;if(retry)rank++;
+     if(unresolved){
+      // Every higher grade was excluded for this entire chart/card
+      // domain. Children only remove teams and incumbents can only
+      // improve. Start a fresh ceiling for every leader and tie pass.
+      if(individualProofs)state.maxRelevantRank=rank;
+      break;
+     }
+     if(retry)rank++;
     }
     if(!unresolved){stats.prunedPartitions++;continue;}
     const bonusChoices=[];
@@ -736,7 +737,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
       sum.rewardBP+=e.bonus.rewardBP;sum.eventPointBP+=e.bonus.eventPointBP;return sum;
      },{rewardBP:0,eventPointBP:0});
      let floor=Infinity;
-     for(let rank=2;rank<=7;rank++){
+     for(let rank=2;rank<=state.maxRelevantRank;rank++){
       const total={badges:totalAt(rank,'rewardBP',bonus.rewardBP),eventPoints:totalAt(rank,'eventPointBP',bonus.eventPointBP)};
       const comparison=compare({reward:{scoreRank:rank},total,song:entry.candidate},winner);
       if(comparison<0||tiePass&&comparison===0)

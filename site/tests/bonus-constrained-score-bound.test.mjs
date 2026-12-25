@@ -229,7 +229,8 @@ test('proof probes preserve grade exclusion and the final branching witness with
   const cache={lastWitnessOnly:true,buffer};
   for(const threshold of [0,40,70,1000])for(const cutoff of [400,920,1300,5000]){
    const options={baseCoefficient:1,gainFor:e=>e.support*.03,integerScore:false};
-   const reference=createBonusConstrainedScoreEnvelopeBound(options),fast=createBonusConstrainedScoreEnvelopeBound(options);
+   const reference=createBonusConstrainedScoreEnvelopeBound(options);
+   const fast=createBonusConstrainedScoreEnvelopeBound({...options,gainIndex:e=>e.support,gainCount:width});
    const args=[edges,[],0,solution,0,e=>e.bonus,threshold,{},cutoff];
    const upper=fast(...args,cache),expected=reference(...args);
    assert.equal(upper<cutoff,expected<cutoff);

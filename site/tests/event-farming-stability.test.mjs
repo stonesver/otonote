@@ -87,3 +87,34 @@ test('reward pruning keeps a lower-bonus replacement that earns more at a nonmon
  assert.equal(row.reward.scoreRank,6);
  assert.ok(row.total.badges>first.total.badges);
 });
+
+test('a challenge runner-up can improve without repeating or displacing the winning team',async()=>{
+ const {rules,draft,chart,inventory,candidate}=eventYieldOracleFixture();
+ rules.tables.LiveScoreRank.forEach(r=>r._requiredScore=r._liveScoreRank-2);
+ rules.tables.EventEffect=[1,7].map((id,i)=>({...rules.tables.EventEffect[1],_id:i+1,_supportCardId:id,
+  ...Object.fromEntries([1,2,3,4,5].map(rank=>[`_rank${rank}EffectValue`,i?5000:10000]))}));
+ inventory.supportCardIds.push('support-card-7');
+ inventory.growth['support-card-7']={level:1,rank:1};
+ draft.modifiers.growth=structuredClone(inventory.growth);
+ const input=resolveSearchInput(rules,draft,{scope:'owned',inventory,constraints:{
+  leaderId:draft.slots[2].memberCardId,lockedPairs:draft.slots.slice(1)}});
+ const model=createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:1});
+ const eventAdapters=[model.challengeAdapter(rules)];
+ const transformScore=createEventYieldRewardTransform({model,candidate,basis:'expectedScore',mode:'challenge',
+  challengeCost:200,startingCP:0,includeChallenge:false,metric:'eventPoints'});
+ const evaluator=createCandidateEvaluator({rules,chart,objective:'expected_song_score',eventAdapters});
+ const seed=id=>{
+  const team=structuredClone(input.draft);
+  team.slots[0].supportCardId=`support-card-${id}`;
+  return {...transformScore(evaluator.score(team),team),draft:team,
+   id:team.slots.map(s=>s.memberCardId+'|'+s.supportCardId).join(';')};
+ };
+ const results=[seed(1),seed(6)];
+ const [winner,alternate]=await refineEventYieldTeams({rules,chart,input,eventAdapters,results,transformScore,
+  goal:'eventPoints',scoreUpperFor:()=>Infinity});
+ assert.equal(winner.id,results[0].id);
+ assert.equal(alternate.id,seed(7).id);
+ assert.equal(alternate.total.eventPoints,results[1].total.eventPoints);
+ assert.ok(alternate.total.badges>results[1].total.badges);
+ assert.equal(alternate.orderCount,120);
+});

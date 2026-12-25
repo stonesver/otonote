@@ -103,18 +103,23 @@ test('a challenge runner-up can improve without repeating or displacing the winn
  const transformScore=createEventYieldRewardTransform({model,candidate,basis:'expectedScore',mode:'challenge',
   challengeCost:200,startingCP:0,includeChallenge:false,metric:'eventPoints'});
  const evaluator=createCandidateEvaluator({rules,chart,objective:'expected_song_score',eventAdapters});
- const seed=id=>{
+ const seed=(id,swap=false)=>{
   const team=structuredClone(input.draft);
   team.slots[0].supportCardId=`support-card-${id}`;
+  if(swap)[team.slots[1],team.slots[3]]=[team.slots[3],team.slots[1]];
   return {...transformScore(evaluator.score(team),team),draft:team,
    id:team.slots.map(s=>s.memberCardId+'|'+s.supportCardId).join(';')};
  };
- const results=[seed(1),seed(6)];
- const [winner,alternate]=await refineEventYieldTeams({rules,chart,input,eventAdapters,results,transformScore,
-  goal:'eventPoints',scoreUpperFor:()=>Infinity});
- assert.equal(winner.id,results[0].id);
- assert.equal(alternate.id,seed(7).id);
- assert.equal(alternate.total.eventPoints,results[1].total.eventPoints);
- assert.ok(alternate.total.badges>results[1].total.badges);
- assert.equal(alternate.orderCount,120);
+ // The search and the local refinement may emit the same five pairs
+ // in different non-leader positions. That is still the winning team.
+ for(const swap of [false,true]){
+  const results=[seed(1,swap),seed(6)];
+  const [winner,alternate]=await refineEventYieldTeams({rules,chart,input,eventAdapters,results,transformScore,
+   goal:'eventPoints',scoreUpperFor:()=>Infinity});
+  assert.equal(winner.id,results[0].id);
+  assert.equal(alternate.id,seed(7).id);
+  assert.equal(alternate.total.eventPoints,results[1].total.eventPoints);
+  assert.ok(alternate.total.badges>results[1].total.badges);
+  assert.equal(alternate.orderCount,120);
+ }
 });

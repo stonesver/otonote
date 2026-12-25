@@ -126,19 +126,21 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
    const finalists=new Map([...screened.filter(r=>r.kind==='leader'),...screened.slice(0,12)].map(r=>[signature(r.draft),r]));
    for(const [id,candidate] of finalists){
     if(signal?.aborted)break;
-    // A reserve can move back to the winner. It needs a distinct team.
     if(rows.some(row=>row.id===id))continue;
+    // A reserve may converge on a permutation of the winner. Keep all
+    // improvements over the round's seed until distinct teams are selected.
+    const threshold=seed===seeds[0]?best:first;
     // The ten-order minimum is an upper bound on the full minimum. Check all
     // reachable ranks so nonmonotone rewards cannot hide a winning neighbour.
-    if(best.scoreBasis==='minimumScore'){
-     const ceiling=rewardCeiling(candidate.draft,candidate.minimumScore),order=ceiling?compareEventRewards(ceiling,best,goal):1;
-     if(order>0||order===0&&candidate.minimumScore<best.minimumScore){refinement.scorePruned++;continue;}
+    if(threshold.scoreBasis==='minimumScore'){
+     const ceiling=rewardCeiling(candidate.draft,candidate.minimumScore),order=ceiling?compareEventRewards(ceiling,threshold,goal):1;
+     if(order>0||order===0&&candidate.minimumScore<threshold.minimumScore){refinement.scorePruned++;continue;}
     }
     const row={...transformScore(score(candidate.draft,'full'),candidate.draft),draft:candidate.draft,id,
      origins:['event-stability-refinement'],delta:null,comparison:null};
     refinement.fullyScored++;
-    if(compare(row,best)<0){
-     best=row;
+    if(compare(row,threshold)<0){
+     if(compare(row,best)<0)best=row;
      rows.push(row);rows.sort(compare);
      if(rows[0]===row)onProgress({phase:'practical-result',bestCandidate:row});
     }
@@ -147,5 +149,16 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
    if(best===first)break;
   }
  }
- return [...new Map(rows.map(row=>[row.id,row])).values()].sort(compare).slice(0,results.length);
+ // Ten-order screening can follow different neighbours after a position
+ // change. Deduplicate only after refinement: challenge finalists replay
+ // all orders, so moving non-leaders alone is not a different reserve.
+ const distinct=new Map();
+ for(const row of rows){
+  const {slots}=row.draft;
+  const key=row.reward?.mode==='challenge'
+   ? slots[2].memberCardId+':'+slots.map(s=>s.memberCardId+'|'+s.supportCardId).sort().join(';')
+   : row.id;
+  if(!distinct.has(key))distinct.set(key,row);
+ }
+ return [...distinct.values()].slice(0,results.length);
 }

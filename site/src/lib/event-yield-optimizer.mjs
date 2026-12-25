@@ -101,7 +101,9 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
  if(!['ordinary','challenge','trial'].includes(mode))throw Error('收益配队仅支持普通、试炼与挑战；激奏需要团队结算档位');
  if(!['owned','selected','reference'].includes(scope)||!['badges','eventPoints','grade'].includes(goal))throw Error('Invalid event search options');
  if(!Number.isInteger(budget)||budget<1||budget>10000||!Number.isInteger(startingCP)||startingCP<0||startingCP>1000000)throw Error('Invalid farming budget');
- if(await bindEventCandidateCache(candidateCache,rules))scoreCache?.clear();
+ // A new worker can have chart scores in storage before it has prepared
+ // any pairings. The score binding below checks its own rules and chart.
+ await bindEventCandidateCache(candidateCache,rules);
  ({draft,scope,inventory}=prepareEventSearchInput({rules,draft,scope,inventory,rewardCards,rewardGrowth,rewardGrowthOverride}));
  if(mode!=='challenge'&&(!Number.isInteger(liveBoost)||liveBoost<1||liveBoost>10||budget<liveBoost))throw Error('收益配队需消耗至少 1 火，预算不少于单次耗火');
  const model=createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId});
@@ -236,7 +238,7 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
        onProgress?.({phase:'event-witness',stage:'尝试全局收益上界见证',completed:(models??[]).indexOf(model)+1,total:models.length});
        await yieldControl();if(signal?.aborted)break;
      }
-     prepared={slots:best?draftFromPairing(input,best.model.leader,best.matching.edges).slots:null};
+     prepared={slots:best?draftFromPairing(input,best.model.leader,best.matching.edges,true).slots:null};
      if(witnessKey&&!signal?.aborted)candidateCache.set(witnessKey,prepared);
    }
    bonusCeiling=ceiling;
@@ -367,11 +369,19 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
    return plays*reward[currency]+(continuation?.[currency]??0);
  };
  const minimumBonus=createMinimumBonus(totalAt,bonusCeiling);
+ // Count distinct optional teams, including cache hits. A fresh and a
+ // repeated search then visit the same witnesses. Required partition
+ // checks bypass this limit and always use the complete score.
+ const optionalWitnesses=new Set();
  const updateWitness=async(leader,matching,requirements,requiredScore=false)=>{
-   if(!requiredScore&&report.witnessFullScoreCalculations>=12)return;
+   if(!requiredScore&&optionalWitnesses.size>=24)return;
    const actual=matching.edges.reduce((sum,e)=>{const b=pairBonus(e);return {rewardBP:sum.rewardBP+b.rewardBP,eventPointBP:sum.eventPointBP+b.eventPointBP};},{rewardBP:0,eventPointBP:0});
    if(actual[primary]<requirements[0]||actual[secondary]<requirements[1])return;
-   const team=draftFromPairing(input,leader,matching.edges),id=team.slots.map(s=>`${s.memberCardId}|${s.supportCardId}`).join(';'),key='full:'+id;
+   const team=draftFromPairing(input,leader,matching.edges,true),id=team.slots.map(s=>`${s.memberCardId}|${s.supportCardId}`).join(';'),key='full:'+id;
+   if(!requiredScore){
+     if(optionalWitnesses.has(id))return;
+     optionalWitnesses.add(id);
+   }
    let raw=scoreCache.get(key);
    if(raw){report.witnessScoreCacheHits++;result.practical.scoreCacheHits++;}
    else {report[requiredScore?'partitionFullScoreCalculations':'witnessFullScoreCalculations']++;result.practical.fullScoreCalculations++;result.practical.scoreCalculations++;
@@ -463,7 +473,7 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
              constrainedPower,0,bonusFor,min,state,grade._requiredScore,domain.matchingCache);
            conditionalMatchingCalls+=conditional.stats.matchingCalls-before;witnesses=conditional.witnesses;
          }else{
-           upper=bound.withMinimumBonus(state,constrained,constrainedPower,()=>draftFromPairing(input,leader,constrainedPower.edges),bonusFor,min,grade._requiredScore);
+           upper=bound.withMinimumBonus(state,constrained,constrainedPower,()=>draftFromPairing(input,leader,constrainedPower.edges,true),bonusFor,min,grade._requiredScore);
            witnesses=bound.bonusConstraintWitnesses;
          }
          witnesses=witnesses.filter(w=>w.bonus>=min).sort((x,y)=>y.weight-x.weight);
@@ -507,7 +517,7 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
        await yieldControl();continue;
      }
      const fixed={...state,required:power.edges.map(e=>e.key)};
-     const scoreUpper=bound(fixed,{...nodeModel,edges:power.edges},power,()=>draftFromPairing(input,leader,power.edges));
+     const scoreUpper=bound(fixed,{...nodeModel,edges:power.edges},power,()=>draftFromPairing(input,leader,power.edges,true));
      const actual=power.edges.reduce((sum,e)=>{const b=pairBonus(e);return {rewardBP:sum.rewardBP+b.rewardBP,eventPointBP:sum.eventPointBP+b.eventPointBP};},{rewardBP:0,eventPointBP:0});
      const candidateUpper=upperCandidate({...actual,scoreUpper,tieScoreUpper:scoreUpper});
      // The representative is removed by Lawler partitioning, so either score

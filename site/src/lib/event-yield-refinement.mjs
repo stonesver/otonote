@@ -43,7 +43,7 @@ export function createEventTeamScoreUpper(bound,formation,draft){
  };
 }
 
-/** Improve a reward winner after grade-based pruning has finished. Two local
+/** Improve a reward winner after grade-based pruning has finished. Local
  * rounds screen reward-competitive legal card, pairing and leader changes. Leaders
  * and the twelve leading neighbours are replayed over all 120 orders. This
  * preserves reward certificates; it does not prove globally optimal scores. */
@@ -93,16 +93,31 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
  // bound is available, also refine the best challenge team with lower
  // rewards. Its moves compete against that seed, never displacing a
  // stronger winner unless the full 120-order replay outranks it.
- const seeds=[rows[0]];
- if(scoreUpperFor&&rows[0].reward?.mode==='challenge'){
+ const seeds=[rows[0]],reserves=rows.length>1&&rows[0].reward?.mode==='challenge'?[]:null;
+ if(scoreUpperFor&&reserves){
   const alternate=rows.find(r=>compareEventRewards(r,rows[0],goal)>0);
   if(alternate)seeds.push(alternate);
  }
+ const replay=(draft,id=signature(draft))=>{
+  const row={...transformScore(score(draft,'full'),draft),draft,id,origins:['event-stability-refinement'],delta:null,comparison:null};
+  refinement.fullyScored++;
+  return row;
+ };
+ const reserveSwaps=[];
  for(const seed of seeds){
   let best=seed;
-  for(let round=0;round<2&&!signal?.aborted;round++){
+  // A five-card cycle takes four swaps. Only extend the challenge winner's
+  // walk while each round still improves it, leaving ordinary songs at two.
+  const limit=reserves&&seed===seeds[0]?4:2;
+  for(let round=0;round<limit&&!signal?.aborted;round++){
    refinement.rounds++;
    const first=best,screened=[];
+   // A swap below the winner's score may still be the best same-reward
+   // reserve. Defer at most ten legal swaps without changing the walk.
+   const prune=(candidate,rewardOrder)=>{
+    if(reserves&&first===seeds[0]&&rewardOrder===0&&candidate.kind==='pairing')reserveSwaps.push(candidate.draft);
+    else refinement.scorePruned++;
+   };
    let checked=0;
    for(const neighbour of practicalNeighbours(first.draft,input.inventory)){
     if(signal?.aborted)break;
@@ -114,7 +129,7 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
      const upper=scoreUpperFor(neighbour.draft),ceiling=rewardCeiling(neighbour.draft,upper);
      const rewardOrder=ceiling?compareEventRewards(ceiling,first,goal):1;
      if(rewardOrder>0||rewardOrder===0&&upper<(first.scoreBasis==='minimumScore'?first.minimumScore:first.expectedScore)){
-      refinement.scorePruned++;continue;
+      prune(neighbour,rewardOrder);continue;
      }
     }
     screened.push({...transformScore(score(neighbour.draft,'screen'),neighbour.draft),...neighbour});
@@ -134,24 +149,30 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
     // reachable ranks so nonmonotone rewards cannot hide a winning neighbour.
     if(threshold.scoreBasis==='minimumScore'){
      const ceiling=rewardCeiling(candidate.draft,candidate.minimumScore),order=ceiling?compareEventRewards(ceiling,threshold,goal):1;
-     if(order>0||order===0&&candidate.minimumScore<threshold.minimumScore){refinement.scorePruned++;continue;}
+     if(order>0||order===0&&candidate.minimumScore<threshold.minimumScore){prune(candidate,order);continue;}
     }
-    const row={...transformScore(score(candidate.draft,'full'),candidate.draft),draft:candidate.draft,id,
-     origins:['event-stability-refinement'],delta:null,comparison:null};
-    refinement.fullyScored++;
+    const row=replay(candidate.draft,id);
     if(compare(row,threshold)<0){
      if(compare(row,best)<0)best=row;
      rows.push(row);rows.sort(compare);
      if(rows[0]===row)onProgress({phase:'practical-result',bestCandidate:row});
-    }
+    }else reserves?.push(row);
     await yieldControl();
    }
    if(best===first)break;
   }
  }
+ for(const draft of reserveSwaps){
+  if(signal?.aborted)break;
+  reserves.push(replay(draft));
+  await yieldControl();
+ }
  // Ten-order screening can follow different neighbours after a position
  // change. Deduplicate only after refinement: challenge finalists replay
  // all orders, so moving non-leaders alone is not a different reserve.
+ // A fully replayed team can improve the next rank without beating its
+ // seed. Keep it out of the visited rows until both local walks finish.
+ if(reserves?.length){rows.push(...reserves);rows.sort(compare);}
  const distinct=new Map();
  for(const row of rows){
   const {slots}=row.draft;

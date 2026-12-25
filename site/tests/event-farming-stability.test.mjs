@@ -88,19 +88,17 @@ test('reward pruning keeps a lower-bonus replacement that earns more at a nonmon
  assert.ok(row.total.badges>first.total.badges);
 });
 
-test('a challenge runner-up can improve without repeating or displacing the winning team',async()=>{
- const {rules,draft,chart,inventory,candidate}=eventYieldOracleFixture();
+// Hold the challenge grade and leader fixed while varying legal supports.
+function challengeReserveFixture({rules,draft,chart,inventory,candidate},basis,supports,lockedPairs=draft.slots.slice(1)){
  rules.tables.LiveScoreRank.forEach(r=>r._requiredScore=r._liveScoreRank-2);
- rules.tables.EventEffect=[1,7].map((id,i)=>({...rules.tables.EventEffect[1],_id:i+1,_supportCardId:id,
-  ...Object.fromEntries([1,2,3,4,5].map(rank=>[`_rank${rank}EffectValue`,i?5000:10000]))}));
- inventory.supportCardIds.push('support-card-7');
- inventory.growth['support-card-7']={level:1,rank:1};
+ inventory.supportCardIds=draft.slots.map(s=>s.supportCardId).concat(supports.map(id=>'support-card-'+id));
+ for(const id of inventory.supportCardIds)inventory.growth[id]={level:1,rank:1};
  draft.modifiers.growth=structuredClone(inventory.growth);
  const input=resolveSearchInput(rules,draft,{scope:'owned',inventory,constraints:{
-  leaderId:draft.slots[2].memberCardId,lockedPairs:draft.slots.slice(1)}});
+  leaderId:draft.slots[2].memberCardId,lockedPairs}});
  const model=createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:1});
  const eventAdapters=[model.challengeAdapter(rules)];
- const transformScore=createEventYieldRewardTransform({model,candidate,basis:'expectedScore',mode:'challenge',
+ const transformScore=createEventYieldRewardTransform({model,candidate,basis,mode:'challenge',
   challengeCost:200,startingCP:0,includeChallenge:false,metric:'eventPoints'});
  const evaluator=createCandidateEvaluator({rules,chart,objective:'expected_song_score',eventAdapters});
  const seed=(id,swap=false)=>{
@@ -110,16 +108,67 @@ test('a challenge runner-up can improve without repeating or displacing the winn
   return {...transformScore(evaluator.score(team),team),draft:team,
    id:team.slots.map(s=>s.memberCardId+'|'+s.supportCardId).join(';')};
  };
+ const refine=(results,scoreUpperFor=()=>Infinity)=>refineEventYieldTeams({rules,chart,input,eventAdapters,results,transformScore,
+  goal:'eventPoints',scoreUpperFor});
+ return {seed,refine};
+}
+
+test('a challenge runner-up can improve without repeating or displacing the winning team',async()=>{
+ const f=eventYieldOracleFixture(),{rules}=f;
+ rules.tables.EventEffect=[1,7].map((id,i)=>({...rules.tables.EventEffect[1],_id:i+1,_supportCardId:id,
+  ...Object.fromEntries([1,2,3,4,5].map(rank=>[`_rank${rank}EffectValue`,i?5000:10000]))}));
+ const {seed,refine}=challengeReserveFixture(f,'expectedScore',[6,7]);
  // The search and the local refinement may emit the same five pairs
  // in different non-leader positions. That is still the winning team.
  for(const swap of [false,true]){
   const results=[seed(1,swap),seed(6)];
-  const [winner,alternate]=await refineEventYieldTeams({rules,chart,input,eventAdapters,results,transformScore,
-   goal:'eventPoints',scoreUpperFor:()=>Infinity});
+  const [winner,alternate]=await refine(results);
   assert.equal(winner.id,results[0].id);
   assert.equal(alternate.id,seed(7).id);
   assert.equal(alternate.total.eventPoints,results[1].total.eventPoints);
   assert.ok(alternate.total.badges>results[1].total.badges);
   assert.equal(alternate.orderCount,120);
  }
+});
+
+test('fully replayed challenge teams below first place can fill distinct reserve positions',async()=>{
+ const f=eventYieldOracleFixture();
+ f.rules.tables.EventEffect=[];
+ const {seed,refine}=challengeReserveFixture(f,'maximumScore',[7,8]);
+ const first=seed(1),middle=seed(7),last=seed(8);
+ assert.ok(first.expectedScore>middle.expectedScore&&middle.expectedScore>last.expectedScore);
+ const rows=await refine([first,last,seed(8,true)]);
+ assert.deepEqual(rows.map(row=>row.id),[first.id,middle.id,last.id]);
+ assert.equal(rows[1].orderCount,120);
+});
+
+test('a legal challenge support swap can be the best reserve below the winning minimum',async()=>{
+ const f=eventYieldOracleFixture();
+ f.rules.tables.EventEffect=[];
+ const {seed,refine}=challengeReserveFixture(f,'minimumScore',[],f.draft.slots.slice(2));
+ const first=seed(1);
+ // The same swap can be eliminated by the score bound or the ten-order screen.
+ for(const upper of [Infinity,first.minimumScore-1]){
+  const [winner,other]=await refine([first,seed(1,true)],()=>upper);
+  assert.equal(winner.id,first.id);
+  assert.ok(other&&other.minimumScore<first.minimumScore);
+  assert.equal(other.orderCount,120);
+  assert.deepEqual(other.total,first.total);
+  assert.deepEqual(other.draft.slots.map(s=>s.supportCardId),
+   ['support-card-2','support-card-1','support-card-3','support-card-4','support-card-5']);
+ }
+});
+
+test('challenge refinement can repair a five-support cycle at the same reward',async()=>{
+ const f=eventYieldOracleFixture();
+ f.rules.tables.EventEffect=[];
+ const correct=f.draft.slots.map(s=>s.supportCardId);
+ f.draft.slots.forEach((s,i)=>s.supportCardId=correct[(i+1)%correct.length]);
+ const {seed,refine}=challengeReserveFixture(f,'maximumScore',[],[]);
+ const first=seed(2);
+ const [winner]=await refine([first,seed(2,true)]);
+ assert.deepEqual(winner.total,first.total);
+ assert.ok(winner.expectedScore>first.expectedScore);
+ assert.deepEqual(winner.draft.slots.map(s=>s.supportCardId),correct);
+ assert.equal(winner.orderCount,120);
 });

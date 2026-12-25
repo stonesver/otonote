@@ -4,6 +4,7 @@ import { fixture, compileTestEffect } from './fixtures/gekisou-skill-fixture.mjs
 import { replayGekisouFrames } from '../../packages/scoring/scoring-rules/gekisou-frame-replay.mjs';
 import { createGekisouSongCalculator, gekisouOrderSeed } from '../../packages/scoring/scoring-rules/gekisou-song-score.mjs';
 import { skillOrdersFor } from '../../packages/scoring/scoring-rules/skill-order-sampling.mjs';
+import { createPerformanceScenario } from '../../packages/scoring/scoring-rules/performance-scenarios.mjs';
 import { createPerformanceTemplate } from '../../packages/scoring/scoring-rules/formal-performance-replay.mjs';
 
 const { rules } = fixture();
@@ -129,6 +130,37 @@ test('LUCK mixed grades preserve delayed combo, timed conversion, lottery and ra
   }
 });
 
+test('LUCK entry grants see the LIFE after a shield backdated over same-frame damage', () => {
+  const { rules, chart, draft } = fixture({ missions: [1, 2, 3] });
+  const t = rules.tables;
+  const id = 900010;
+  t.SkillCondition.push({ _id: id, _conditionType: 2001, _conditionValues: [1010], _isPositive: true, _conditionTargetIDs: [] });
+  t.SkillConditionSet.push({ _id: id, _group: id, _conditionIds: [id] });
+  t.GekisouSkillEffect.push({ ...t.GekisouSkillEffect.find(row => row._id === 900004),
+    _id: id, _skillEffectType: 11003, _skillConditionGroup: id, _activationTimeSecond: 0, _effectValue: 10000 });
+  t.SupportCard[0]._supportSkillId01 = 51;
+  for (const row of t.SupportSkillEffect.filter(e => e._supportSkillID === 51)) {
+    row._effectValue = 100; row._skillConditionGroup = 0;
+  }
+  chart.feverRanges[1].start = 7.99;
+  chart.notes[7].tick = 7996;
+  const performance = createPerformanceTemplate(rules, chart);
+  performance.judgements[0].judgement = performance.judgements[7].judgement = 1;
+  const plan = skillOrdersFor('full').filter(order => [0, 4].includes(order.indexOf(0)))
+    .map((order, i) => ({ order, seed: gekisouOrderSeed(i, 321) }));
+  const expected = plan.map(({ order, seed }) => {
+    const result = createGekisouSongCalculator(rules, chart, { performance: { ...performance, skillOrder: order } })
+      .replaySample(draft, { seed, includeTrace: true });
+    const { skillTransitions } = result.skillPlayback.variants[0];
+    assert.equal(skillTransitions.some(e => e.action === 'gauge'), order[0] === 0);
+    return { noteScore: result.noteScore, sections: result.sections.map(
+      ({ index, missionType, noteScore, just, combo, luckPoints, perfectCount }) =>
+        ({ index, missionType, noteScore, just, combo, luckPoints, perfectCount })) };
+  });
+  const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled' });
+  assert.deepEqual(calculator.calculateRankingSamples(draft, { samplePlan: plan }).rankingSamples, expected);
+});
+
 test('LUCK scoring gaps preserve RUSH changes, early factors, delayed awards and rounding across orders', () => {
   const { rules, chart, draft } = fixture();
   const t = rules.tables;
@@ -249,6 +281,34 @@ test('COMBO score groups match individual notes across threshold recounts and se
   }
 });
 
+test('COMBO ranking keeps delayed tier changes and distinct early heals after LIFE runs out', () => {
+  const { rules, chart, draft } = fixture({ missions: [1, 1, 1], copies: 0 });
+  const t = rules.tables;
+  for (const [i, id] of [51, 52, 53].entries()) {
+    t.SupportCard[i]._supportSkillId01 = id;
+    for (const row of t.SupportSkillEffect.filter(e => e._supportSkillID === id)) {
+      row._effectValue = 100 + i * 200;
+      row._skillConditionGroup = 0;
+    }
+  }
+  for (const row of t.LiveSkillEffect) row._effectValue = 1500 + row._id * 137;
+  t.LiveComboScoreBonus.find(row => row._comboBonusType === 0)._requiredComboCount = 2;
+  chart.notes = Array.from({ length: 200 }, (_, i) => ({ ...chart.notes[0], id: 'late-' + i, tick: 700 + i * 54 }));
+  for (const misses of [19, 26]) {
+    const performance = createPerformanceTemplate(rules, chart);
+    for (const [i, note] of performance.judgements.entries()) {
+      if (i >= 8 && i < 8 + misses + 4 && ![18, 21, 24, 27].includes(i)) note.judgement = 1;
+      if (i % 23 === 0) note.inputFrame += 12;
+    }
+    const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled',
+      scenario: { confirmationDelayFrames: [82, 0, 13] } });
+    const full = calculator.calculate(draft, { includeRankingSamples: true, includeTrace: true });
+    assert.equal(full.bestSample.performance.life, 0);
+    assert.ok(new Set(full.rankingSamples.map(row => row.noteScore)).size > 1);
+    assert.deepEqual(calculator.calculateRankingSamples(draft).rankingSamples, full.rankingSamples);
+  }
+});
+
 test('early COMBO inputs recheck the LIFE tier on entry to the authored score bucket', () => {
   const tier = compileTestEffect(rules, { type: 12000, missionType: 1,
     trigger: [[{ type: 7005, value: 1 }, { type: 2001, value: 800, positive: false }]],
@@ -289,4 +349,92 @@ test('COMBO replay groups preserve LIFE, timed conversions and score commands ac
   assert.ok(new Set(full.map(row => row.noteScore)).size > 5);
   assert.ok(new Set(full.map(row => row.sections.map(s => s.perfectCount).join())).size > 1);
   assert.deepEqual(calculator.calculateRankingSamples(draft).rankingSamples, full);
+});
+
+test('a late LUCK input wakes scoring when it changes the combo tier of an early note', () => {
+  const { rules, chart, draft } = fixture({ copies: 0 });
+  const tier = rules.tables.LiveComboScoreBonus.find(row => row._comboBonusType === 0);
+  tier._requiredComboCount = 2;
+  tier._bonusFactor = .25;
+  chart.notes = [6448, 6526, 6605, 6683, 8280, 10040, 11440]
+    .map((tick, i) => ({ ...chart.notes[0], id: 'tap-' + i, tick }));
+  const performance = createPerformanceTemplate(rules, chart, { frameRate: 120 });
+  // The third note arrives first. The second arrives on frame 788 and
+  // raises its multiplier just before the third note's authored bucket.
+  [786, 788, 784, 804].forEach((frame, i) => { performance.judgements[i].inputFrame = frame; });
+  const calculator = createGekisouSongCalculator(rules, chart, {
+    performance, performanceOrder: 'sampled', scorePrecision: 'screen', scenario: { seed: 1 }
+  });
+  const single = calculator.replaySample(draft, { seed: gekisouOrderSeed(0, 1) });
+  const batch = calculator.calculate(draft, { includeRankingSamples: true });
+  // The fixture has no score effects and no lottery during the late input.
+  for (const sample of batch.rankingSamples) assert.equal(sample.noteScore, single.noteScore);
+  assert.deepEqual(calculator.calculateRankingSamples(draft).rankingSamples, batch.rankingSamples);
+});
+
+test('shared histories match independent replays for mixed missions, cumulative skills and timed conversions', () => {
+  for (const missions of [[2, 2, 2], [1, 2, 3], [2, 1, 2], [3, 3, 3]]) {
+    const { rules, chart, draft } = fixture({ missions, copies: 0 });
+    const t = rules.tables;
+    t.SupportCard[2]._supportSkillId01 = 1;
+    Object.assign(t.SupportSkillEffect.find(e => e._supportSkillID === 1 && e._level === 1), {
+      _skillEffectType: 2001, _effectValue: 2000, _maxEffectValue: 12000, _skillConditionGroup: 0,
+      _activationTimeSecond: 4, _skillCumulativeConditionID: 990
+    });
+    t.SkillCumulativeCondition.push({ _id: 990, _skillCumulativeConditionType: 1000,
+      _conditionValues: [4], _conditionTargetIDs: [41, 46], _maxCumulativeCount: 6 });
+    t.MemberCard[1]._gekisouSkillID = 19;
+    t.MemberCard[2]._gekisouSkillID = 14;
+    t.SupportCard[0]._supportSkillId01 = 31;
+    t.SupportCard[1]._supportSkillId01 = 51;
+    for (const e of t.LiveSkillEffect) e._effectValue = 1500 + e._id * 17;
+    t.LiveSettings.find(row => row._key === 'gekisou_luck_gauge_max')._value = '12';
+    chart.notes = Array.from({ length: 128 }, (_, i) => ({ ...chart.notes[0], id: 'tap-' + i, tick: 800 + i * 84 }));
+    const performance = createPerformanceTemplate(rules, chart, { frameRate: 60 });
+    const scenario = { seed: 324, ranks: [3, 2, 4], confirmationDelayFrames: [0, 12, 70] };
+    for (const [i, note] of performance.judgements.entries()) {
+      note.inputFrame += [5, -2, 0][i % 3];
+      if (i % 4 === 0) note.judgement = 4;
+      if (missions.includes(1) && i % 21 === 0) note.judgement = 1;
+    }
+    const calculator = createGekisouSongCalculator(rules, chart, {
+      performance, performanceOrder: 'sampled', scorePrecision: 'screen', scenario
+    });
+    const batch = calculator.calculate(draft, { includeRankingSamples: true });
+    const plan = skillOrdersFor('screen').map((order, i) => ({ order, seed: gekisouOrderSeed(i, scenario.seed) }));
+    const runs = plan.map(({ order, seed }) => createGekisouSongCalculator(rules, chart, {
+      performance: { ...performance, skillOrder: order }, scenario
+    }).replaySample(draft, { seed, includeTrace: true }));
+    const expected = runs.map(({ noteScore, sections }) => ({ noteScore, sections: sections.map(
+      ({ index, missionType, noteScore, just, combo, luckPoints, perfectCount }) =>
+        ({ index, missionType, noteScore, just, combo, luckPoints, perfectCount })) }));
+    assert.equal(batch.expectedScore, runs.reduce((sum, row) => sum + row.score, 0) / runs.length);
+    assert.deepEqual(batch.rankingSamples, expected);
+    assert.deepEqual(calculator.calculateRankingSamples(draft, { samplePlan: plan }).rankingSamples, expected);
+  }
+});
+
+test('a shared trial and ranking replay starts every JUST expansion from the original timing', () => {
+  const { rules, chart, draft } = fixture({ missions: [3, 3, 3], copies: 0 });
+  const t = rules.tables;
+  const window = t.GekisouSupportSkillEffect.find(e => e._skillEffectType === 4004);
+  t.SupportCard.push({ ...t.SupportCard[0], _id: 6, _gekisouSupportSkillId01: window._gekisouSupportSkillID });
+  const expanded = structuredClone(draft);
+  expanded.slots[0].supportCardId = 'support-card-6';
+  // Three ms is just outside the original two-ms JUST window.
+  const performance = createPerformanceScenario(rules, chart, { profile: 'ideal', timingBiasMs: 3 });
+  const calculator = createGekisouSongCalculator(rules, chart, { performance });
+  const seed = 123, samplePlan = [{ order: performance.skillOrder, seed }];
+  for (const team of [draft, expanded, draft, expanded]) {
+    const dense = calculator.replaySample(team, { seed, includeTrace: true });
+    const trial = calculator.calculateTrial(team, seed, false);
+    const counts = calculator.calculateTrial(team, seed, true);
+    const [ranking] = calculator.calculateRankingSamples(team, { samplePlan }).rankingSamples;
+    const expected = dense.sections.map(s => s.just);
+    assert.deepEqual(expected, team === expanded ? [1, 1, 1] : [0, 0, 0]);
+    assert.equal(trial.score, dense.score);
+    assert.equal(ranking.noteScore, dense.noteScore);
+    assert.deepEqual(counts.performance, dense.performance);
+    for (const sample of [trial, counts, ranking]) assert.deepEqual(sample.sections.map(s => s.just), expected);
+  }
 });

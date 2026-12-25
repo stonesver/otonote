@@ -151,7 +151,11 @@ test('indexed Master lookup keeps strict numeric field matching',()=>{
 
 test('job-local pair models reuse only identical inputs and honor cancellation',async()=>{
   const {rules,draft}=fixture(),input=resolveSearchInput(rules,draft),modelCache={};
+  const grouped=await compilePairingModels(rules,input,{modelCache,groupedRows:true});
   const first=await compilePairingModels(rules,input,{modelCache});
+  assert.deepEqual(first.map(m=>m.edges),grouped.map(m=>m.rows.flat()));
+  assert.equal(first[0].edges[0],grouped[0].rows[0][0]);
+  assert.equal(await compilePairingModels(rules,input,{modelCache,groupedRows:true}),grouped);
   const second=await compilePairingModels(rules,structuredClone(input),{modelCache});assert.equal(second,first);
   const changed=structuredClone(input);changed.draft.modifiers.characterRanks={1:50};
   const third=await compilePairingModels(rules,changed,{modelCache});assert.notEqual(third,first);

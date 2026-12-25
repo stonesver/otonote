@@ -11,7 +11,7 @@ export function createCandidateEvaluator({rules,chart,mode='ordinary',objective=
   // This cache belongs to this exact calculator context (chart, rules, samples
   // and precision). Include the whole draft so growth/account changes cannot hit.
   const work={calculations:0,cacheHits:0}, cache=existing.scoreCache;
-  const calculator = existing.calculator ?? createFormationCalculator(rules,{eventAdapters});
+  let calculator = existing.calculator;
   const song = existing.song ?? (metrics[objective] ? performanceScenario
     ? createScenarioSongCalculator(rules,chart,{mode,performanceScenario,scenario:gekisouScenario,scorePrecision,eventAdapters}) : mode==='gekisou'
     ? createGekisouSongCalculator(rules,chart,{scenario:gekisouScenario,scorePrecision,eventAdapters}) : createFormalSongCalculator(rules,chart,{scorePrecision,eventAdapters,sparseFactors}) : null);
@@ -19,7 +19,8 @@ export function createCandidateEvaluator({rules,chart,mode='ordinary',objective=
     const key=cache ? stableSnapshotHash(candidate) : null;
     if(cache?.has(key)){work.cacheHits++;return cache.get(key);}
     work.calculations++;
-    const power=calculator.calculate(candidate), result=song?.calculate(candidate);
+    const result=song?.calculate(candidate,{includeFormation:true});
+    const power=result?.formation??(calculator??=createFormationCalculator(rules,{eventAdapters})).calculate(candidate);
     const value={power:power.total.total,value:result ? result.apTimingPlan?.score ?? result.apTimingScreen?.score ?? result[metrics[objective]] : power.total.total,breakdown:power.breakdown,
       ...(result ? {scorePrecision:result.scorePrecision,orderCount:result.orderCount,expectedScore:result.expectedScore,minimumScore:result.minimumScore,maximumScore:result.maximumScore,
         scoreDistribution:result.scoreDistribution,inputHash:result.inputHash,performanceScenario:result.performanceScenario??performanceScenario,apTimingPlan:result.apTimingPlan,apTimingScreen:result.apTimingScreen,

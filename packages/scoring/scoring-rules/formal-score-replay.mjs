@@ -1,11 +1,28 @@
 import { createFrameClock, skillEndFrame } from './formal-frame-clock.mjs';
 const f32 = Math.fround;
-const floatFields = ['combo', 'general', 'just', 'perfect', 'great', 'good'];
-const intFields = ['power', 'luck'];
-const factorFields = [...floatFields, ...intFields];
+const validFactor = value => value === undefined || Number.isFinite(value);
 const emptyDelta = () => ({ power: 0, combo: 0, general: 0, just: 0, perfect: 0, great: 0, good: 0, luck: 0 });
 export const scoreFrame = timeMs => Math.max(0, Math.ceil(f32(f32(timeMs) / 40)));
 const byTime = (a, b) => a.timeMs - b.timeMs;
+const byNote = (a, b) => byTime(a, b) || (a.nativeNoteId ?? a.sourceIndex ?? 0) - (b.nativeNoteId ?? b.sourceIndex ?? 0);
+// Most 40 ms buckets contain two simultaneous notes, already in order.
+// Rewinds visit the same buckets repeatedly. Avoid a sort buffer for these
+// tiny lists and keep insertion order for identical timestamps and IDs.
+function orderBucket(entries, count, compare) {
+  if (count > 16) {
+    entries.length = count;
+    return entries.sort(compare);
+  }
+  for (let i = 1; i < count; i++) {
+    const value = entries[i];
+    let j = i;
+    while (j && compare(entries[j - 1], value) > 0) {
+      entries[j] = entries[j - 1];
+      j--;
+    }
+    entries[j] = value;
+  }
+}
 const byOwner = (a, b) => byTime(a, b) || a.ownerId - b.ownerId;
 export const compareScoreFactors = (a, b) => byOwner(a, b) || (a.sequence ?? 0) - (b.sequence ?? 0);
 
@@ -19,14 +36,16 @@ export const compareScoreFactors = (a, b) => byOwner(a, b) || (a.sequence ?? 0) 
 export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true, _checkpoint, compact }) {
   if (!Number.isSafeInteger(musicLengthMs) || musicLengthMs < 0) throw new Error('Invalid score replay length');
   const lastFrame = scoreFrame(musicLengthMs) + 49;
-  const frameOf = compact ? time => compact.index[Math.min(lastFrame, scoreFrame(time))]
+  const frameOf = compact?.index ? time => compact.index[Math.min(lastFrame, scoreFrame(time))]
     : time => Math.min(lastFrame, scoreFrame(time));
   const buckets = _checkpoint?.buckets ?? compact?.buckets ?? [], notes = _checkpoint?.notes ?? [];
   // Consecutive score-only orders consume their totals before the next one
   // starts. Keep bucket storage local to that one prepared timeline.
-  if (compact && !_checkpoint) for (const bucket of buckets) if (bucket) {
-    bucket.notes.length = bucket.factors.length = 0;
-    bucket.delta = null;
+  const occupied = !_checkpoint && compact ? (compact.occupied ??= []) : null;
+  if (occupied && !_checkpoint) for (const bucket of occupied) {
+    // Preserve the backing arrays. Every replay overwrites its own prefix.
+    bucket.noteCount = bucket.factorCount = 0;
+    clearDelta(bucket);
     bucket.score = bucket.fixed = 0;
     bucket.hasFixed = false;
   }
@@ -34,46 +53,78 @@ export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true
   let previous = _checkpoint?.previous ?? -1, changed = _checkpoint?.changed ?? Infinity,
     total = _checkpoint?.total ?? 0, sequence = _checkpoint?.sequence ?? 0, pendingFixed = _checkpoint?.pendingFixed;
   const bucketAt = frame => {
-    return buckets[frame] ??= { factors: [], notes: [], delta: null, score: 0, fixed: 0 };
+    if (!buckets[frame]) {
+      const bucket = buckets[frame] = { factors: [], notes: [], factorCount: 0, noteCount: 0, spare: null, delta: null, score: 0, fixed: 0, hasFixed: false };
+      occupied?.push(bucket);
+    }
+    return buckets[frame];
   };
-  function register(command, kind) {
-    if (!Number.isSafeInteger(command.timeMs)) throw new Error('Invalid score command timestamp');
-    const frame = frameOf(command.timeMs), entry = { ...command, sequence: sequence++ };
-    bucketAt(frame)[kind].push(entry);
-    changed = Math.min(changed, frame);
-    return entry;
-  }
   function addFactor(command) {
     if (!Number.isSafeInteger(command.ownerId)) throw new Error('Invalid factor owner');
-    for (const key of factorFields) if (command[key] !== undefined && !Number.isFinite(command[key])) throw new Error('Invalid factor delta');
-    if (!compact) { register(command, 'factors'); return; }
+    if (!validFactor(command.general) || !validFactor(command.luck) || !validFactor(command.combo) ||
+        !validFactor(command.just) || !validFactor(command.perfect) || !validFactor(command.great) ||
+        !validFactor(command.good) || !validFactor(command.power)) throw new Error('Invalid factor delta');
     if (!Number.isSafeInteger(command.timeMs)) throw new Error('Invalid score command timestamp');
     // Stable sort preserves insertion order for equal owners and times.
-    const frame = frameOf(command.timeMs);
-    bucketAt(frame).factors.push(command);
+    const frame = frameOf(command.timeMs), bucket = bucketAt(frame);
+    bucket.factors[bucket.factorCount++] = compact ? command : { ...command, sequence: sequence++ };
     changed = Math.min(changed, frame);
   }
   function addNote(note) {
-    // Score-only callers do not inspect sequence/result fields. Stable sorting
-    // preserves registration order for tied native IDs without copying notes.
-    if (!retainNotes) {
-      if (!Number.isSafeInteger(note.timeMs)) throw new Error('Invalid score command timestamp');
-      const frame = frameOf(note.timeMs);
-      bucketAt(frame).notes.push(note); sequence++; changed = Math.min(changed, frame);
-      return note;
-    }
-    const entry = register(note, 'notes');
-    notes.push(entry);
+    if (!Number.isSafeInteger(note.timeMs)) throw new Error('Invalid score command timestamp');
+    const frame = frameOf(note.timeMs), bucket = bucketAt(frame);
+    // Score-only callers never mutate a note or read its sequence.
+    const entry = retainNotes ? { ...note, sequence } : note;
+    sequence++;
+    bucket.notes[bucket.noteCount++] = entry;
+    changed = Math.min(changed, frame);
+    if (retainNotes) notes.push(entry);
     return entry;
   }
-  function apply(command, delta) {
-    for (const key of floatFields) if (command[key] !== undefined) {
-      state[key] = f32(state[key] + command[key]);
-      delta[key] = f32(delta[key] + command[key]);
+  function clearDelta(bucket) {
+    if (compact && bucket.delta) {
+      // A rewind must subtract the completed f32 diff before it can be
+      // reused. No in-progress diff is shared with a forked replay.
+      const delta = bucket.spare = bucket.delta;
+      delta.power = delta.luck = delta.combo = delta.general = 0;
+      delta.just = delta.perfect = delta.great = delta.good = 0;
     }
-    for (const key of intFields) if (command[key] !== undefined) {
-      state[key] = (state[key] + command[key]) | 0;
-      delta[key] = (delta[key] + command[key]) | 0;
+    bucket.delta = null;
+  }
+  function apply(command, delta) {
+    // Keep the f32 and signed-integer additions in their native lanes.
+    // Direct field access avoids boxing each intermediate during rewinds.
+    if (command.general !== undefined) {
+      state.general = f32(state.general + command.general);
+      delta.general = f32(delta.general + command.general);
+    }
+    if (command.luck !== undefined) {
+      state.luck = (state.luck + command.luck) | 0;
+      delta.luck = (delta.luck + command.luck) | 0;
+    }
+    if (command.combo !== undefined) {
+      state.combo = f32(state.combo + command.combo);
+      delta.combo = f32(delta.combo + command.combo);
+    }
+    if (command.just !== undefined) {
+      state.just = f32(state.just + command.just);
+      delta.just = f32(delta.just + command.just);
+    }
+    if (command.perfect !== undefined) {
+      state.perfect = f32(state.perfect + command.perfect);
+      delta.perfect = f32(delta.perfect + command.perfect);
+    }
+    if (command.great !== undefined) {
+      state.great = f32(state.great + command.great);
+      delta.great = f32(delta.great + command.great);
+    }
+    if (command.good !== undefined) {
+      state.good = f32(state.good + command.good);
+      delta.good = f32(delta.good + command.good);
+    }
+    if (command.power !== undefined) {
+      state.power = (state.power + command.power) | 0;
+      delta.power = (delta.power + command.power) | 0;
     }
   }
   function calculate(timeMs) {
@@ -87,9 +138,16 @@ export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true
         // Native subtracts each bucket's accumulated diff ONCE. Restoring a
         // state snapshot, or reversing individual commands, loses f32 residue.
         if (bucket.delta) {
-          for (const key of floatFields) state[key] = f32(state[key] - bucket.delta[key]);
-          for (const key of intFields) state[key] = (state[key] - bucket.delta[key]) | 0;
-          bucket.delta = null;
+          const { delta } = bucket;
+          state.general = f32(state.general - delta.general);
+          state.luck = (state.luck - delta.luck) | 0;
+          state.combo = f32(state.combo - delta.combo);
+          state.just = f32(state.just - delta.just);
+          state.perfect = f32(state.perfect - delta.perfect);
+          state.great = f32(state.great - delta.great);
+          state.good = f32(state.good - delta.good);
+          state.power = (state.power - delta.power) | 0;
+          clearDelta(bucket);
         }
         bucket.score = 0;
       }
@@ -98,19 +156,22 @@ export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true
     for (let frame = previous + 1; frame <= target; frame++) {
       const bucket = buckets[frame];
       if (!bucket) continue;
-      if (bucket.factors.length > 1) bucket.factors.sort(compact ? byOwner : compareScoreFactors);
+      if (bucket.factorCount > 1) orderBucket(bucket.factors, bucket.factorCount, compact ? byOwner : compareScoreFactors);
       // A captured native stream can supply its actual ID. Projected charts
       // retain the explicit ideal source order, not a fabricated native ID.
-      if (bucket.notes.length > 1) bucket.notes.sort((a, b) => byTime(a, b) || (a.nativeNoteId ?? a.sourceIndex ?? 0) - (b.nativeNoteId ?? b.sourceIndex ?? 0) || (retainNotes ? a.sequence - b.sequence : 0));
+      if (bucket.noteCount > 1) orderBucket(bucket.notes, bucket.noteCount, byNote);
       let cursor = 0;
-      for (const note of bucket.notes) {
-        while (cursor < bucket.factors.length && bucket.factors[cursor].timeMs <= note.timeMs) apply(bucket.factors[cursor++], bucket.delta ??= emptyDelta());
+      if (bucket.factorCount) bucket.delta = bucket.spare ?? emptyDelta();
+      for (let i = 0; i < bucket.noteCount; i++) {
+        const note = bucket.notes[i];
+        while (cursor < bucket.factorCount && bucket.factors[cursor].timeMs <= note.timeMs) apply(bucket.factors[cursor++], bucket.delta);
         const result = scoreNote(note, state);
         if (retainNotes) note.result = result;
-        if (!Number.isSafeInteger(result.score) || result.score < 0) throw new Error('Invalid replay note score');
-        bucket.score += result.score;
+        const score = !retainNotes && typeof result === 'number' ? result : result.score;
+        if (!Number.isSafeInteger(score) || score < 0) throw new Error('Invalid replay note score');
+        bucket.score += score;
       }
-      while (cursor < bucket.factors.length) apply(bucket.factors[cursor++], bucket.delta ??= emptyDelta());
+      while (cursor < bucket.factorCount) apply(bucket.factors[cursor++], bucket.delta);
       bucket.score += bucket.fixed;
       total += bucket.score;
     }
@@ -134,7 +195,7 @@ export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true
     fork({ scoreNote: nextScoreNote = scoreNote } = {}) {
       const copied = retainNotes ? structuredClone({buckets,notes,state,previous,changed,total,sequence,pendingFixed})
         : { buckets: Object.fromEntries(Object.entries(buckets).map(([key,bucket])=>[key,{
-          ...bucket, factors:[...bucket.factors], notes:[...bucket.notes], delta:bucket.delta&&{...bucket.delta}
+          ...bucket, spare:null, factors:bucket.factors.slice(0,bucket.factorCount), notes:bucket.notes.slice(0,bucket.noteCount), delta:bucket.delta&&{...bucket.delta}
         }])), notes:[], state:{...state}, previous, changed, total, sequence, pendingFixed };
       return createScoreReplay({musicLengthMs,scoreNote:nextScoreNote,retainNotes,compact,_checkpoint:copied});
     },
@@ -150,7 +211,8 @@ export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true
       // Array order retains those ties; future commands always come last.
       return JSON.stringify([state,previous,changed,pendingFixed,Object.entries(buckets).map(([frame,bucket])=>[
         frame,bucket.delta,bucket.score,bucket.fixed,bucket.hasFixed,
-        bucket.factors.map(({sequence,...factor})=>factor),bucket.notes.map(note=>note.scoreIndex)
+        (compact ? bucket.factors.slice(0, bucket.factorCount) : bucket.factors).map(({sequence,...factor})=>factor),
+        (compact ? bucket.notes.slice(0, bucket.noteCount) : bucket.notes).map(note=>note.scoreIndex)
       ])]);
     }
   };
@@ -198,19 +260,24 @@ export function createScoreTimelineReplay(events, frameRate = 60) {
  * frameActions run after scoring; callers can update count-history views,
  * query endpoints, or enqueue a fixed award without a second scoring engine.
  */
-export function replayScoreTimeline({ events, commands, frameRate = 60, scoreNote, frameActions = [], clock: clockInput = null, beforeInputs = () => {}, retainNotes = true, preparedNotes = null }) {
+export function replayScoreTimeline({ events, commands, frameRate = 60, scoreNote, frameActions = [], clock: clockInput = null, beforeInputs = () => {}, retainNotes = true, preparedNotes = null, scratch = null }) {
   const clock = clockInput ?? createFrameClock({ frameRate });
-  const arrivals = preparedNotes?.arrivals ?? new Map();
+  const timeAt = clock.timeAt ?? (frame => clock.at(frame).timeMs);
+  const compact = preparedNotes && !retainNotes ? preparedNotes.compact ?? scratch : null;
+  const arrivals = compact ? compact.arrivals ??= new Map() : new Map();
   // COMBO orders on the same timeline share the arrival lists. Empty
   // positions must not add a clock update when the next order skips them.
   const active = [];
   function enqueue(frame, kind, value) {
     if (!Number.isSafeInteger(frame) || frame < 0) throw new Error('Invalid arrival frame');
-    if (!arrivals.has(frame)) arrivals.set(frame, { notes: [], before: [], skill: [], after: [], actions: [] });
-    const entry = arrivals.get(frame);
-    if (preparedNotes?.arrivals && !entry.active) {
+    let entry = arrivals.get(frame);
+    if (!entry) {
+      entry = { frame, notes: [], before: [], skill: [], after: [], actions: [], active: false };
+      arrivals.set(frame, entry);
+    }
+    if (!entry.active) {
       entry.active = true;
-      active.push([frame, entry]);
+      active.push(entry);
     }
     entry[kind].push(value);
   }
@@ -222,40 +289,43 @@ export function replayScoreTimeline({ events, commands, frameRate = 60, scoreNot
   }
   for (const action of frameActions) enqueue(action.frame, 'actions', action.run);
   const musicLengthMs = Math.max(preparedNotes?.musicLengthMs ?? Math.max(0, ...events.map(e => e.timeMs)), ...commands.map(c => c.timeMs));
-  const replay = createScoreReplay({ musicLengthMs, scoreNote, retainNotes, compact: preparedNotes?.compact });
+  const replay = createScoreReplay({ musicLengthMs, scoreNote, retainNotes, compact });
   let previousFrame = -1;
-  const dynamicFrames = (preparedNotes?.arrivals ? active : [...arrivals]).sort((a,b)=>a[0]-b[0]), noteFrames = preparedNotes?.frames ?? [];
+  const dynamicFrames = active.sort((a,b)=>a.frame-b.frame), noteFrames = preparedNotes?.frames ?? [];
   const empty = { notes: [], before: [], skill: [], after: [], actions: [] };
   let dynamicIndex = 0, noteIndex = 0;
   while (dynamicIndex < dynamicFrames.length || noteIndex < noteFrames.length) {
-    const frame = Math.min(dynamicFrames[dynamicIndex]?.[0] ?? Infinity, noteFrames[noteIndex]?.[0] ?? Infinity);
-    const entries = dynamicFrames[dynamicIndex]?.[0] === frame ? dynamicFrames[dynamicIndex++][1] : empty;
+    const frame = Math.min(dynamicFrames[dynamicIndex]?.frame ?? Infinity, noteFrames[noteIndex]?.[0] ?? Infinity);
+    const entries = dynamicFrames[dynamicIndex]?.frame === frame ? dynamicFrames[dynamicIndex++] : empty;
     const inputNotes = noteFrames[noteIndex]?.[0] === frame ? noteFrames[noteIndex++][1] : entries.notes;
     if (frame > previousFrame + 1) {
       // A query can leave the cursor in the past, and an after-score command
       // can invalidate a bucket. Flush on the actual next frame, not on the
       // previous frame again or only when the next judgement arrives.
-      if (previousFrame >= 0) replay.calculate(clock.at(previousFrame + 1).timeMs);
-      if (frame > previousFrame + 2) replay.calculate(clock.at(frame - 1).timeMs);
+      if (previousFrame >= 0) replay.calculate(timeAt(previousFrame + 1));
+      if (frame > previousFrame + 2) replay.calculate(timeAt(frame - 1));
     }
-    entries.before.forEach(replay.addFactor);
+    for (let i = 0; i < entries.before.length; i++) replay.addFactor(entries.before[i]);
     beforeInputs(inputNotes, frame);
-    inputNotes.forEach(replay.addNote);
-    replay.calculate(clock.at(frame).timeMs);
+    for (let i = 0; i < inputNotes.length; i++) replay.addNote(inputNotes[i]);
+    replay.calculate(timeAt(frame));
     if (entries.skill.length) {
-      entries.skill.forEach(replay.addFactor);
-      replay.calculate(clock.at(frame).timeMs);
+      for (let i = 0; i < entries.skill.length; i++) replay.addFactor(entries.skill[i]);
+      replay.calculate(timeAt(frame));
     }
-    entries.after.forEach(replay.addFactor);
+    for (let i = 0; i < entries.after.length; i++) replay.addFactor(entries.after[i]);
     for (const run of entries.actions) run(replay);
-    if (entries.active) {
-      entries.before.length = entries.skill.length = entries.after.length = entries.actions.length = 0;
+    if (compact && entries.active) {
+      if (entries.before.length) entries.before.length = 0;
+      if (entries.skill.length) entries.skill.length = 0;
+      if (entries.after.length) entries.after.length = 0;
+      if (entries.actions.length) entries.actions.length = 0;
       entries.active = false;
     }
     previousFrame = frame;
   }
   // Include authored timestamps ahead of early AP input and delayed releases.
-  replay.calculate(Math.max(musicLengthMs, clock.at(previousFrame + 1).timeMs));
+  replay.calculate(Math.max(musicLengthMs, timeAt(previousFrame + 1)));
   return replay;
 }
 
@@ -266,14 +336,13 @@ export function replayScoreTimeline({ events, commands, frameRate = 60, scoreNot
 // first note in each constant-factor gap. The native replay still handles
 // owner order, command arrivals and float32 undo. Only the final factors
 // are shared; the calculator scores every note with its own combo and weight.
-export function createIdealFactorReplay(events,frameRate){
+export function createIdealFactorReplay(events,frameRate,clock=createFrameClock({frameRate})){
  const frames=events.map(event=>scoreFrame(event.timeMs));
  function lowerBound(frame){
   let lo=0,hi=frames.length;
   while(lo<hi){const mid=(lo+hi)>>>1;if(frames[mid]<frame)lo=mid+1;else hi=mid;}
   return lo;
  }
- const clock=createFrameClock({frameRate});
  const notesAt=events.map(event=>clock.indexAt(event.timeMs));
  const arrivals=[];
  return (commands,factors)=>{
@@ -333,7 +402,7 @@ export function createIdealFactorReplay(events,frameRate){
    const start=lowerBound(bucket),end=lowerBound(bucket+1);
    for(let i=Math.max(start,notes.at(-1).scoreIndex+1);i<=end&&i<events.length;i++)notes.push(events[i]);
   }
-  replayScoreTimeline({events:notes,commands,frameRate,retainNotes:false,scoreNote(note,state){
+  replayScoreTimeline({events:notes,commands,clock,frameRate,retainNotes:false,scoreNote(note,state){
    factors[note.scoreIndex]=Math.fround(state.general+state.perfect);
    return {score:0};
   }});

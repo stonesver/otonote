@@ -43,14 +43,22 @@ export function normalizePerformanceScenario(input = {}) {
       : `整体偏差 ${timingBiasMs} 毫秒，波动在 ±${timingSpreadMs} 毫秒内均匀抽样，另有 ${Number((missRate * 100).toFixed(4))}% 漏击。${difficultRanges.length ? `另设 ${difficultRanges.length} 处难段，分别放大时机波动。` : ''}${samples} 组参考样本，不代表个人实测水平。` };
 }
 
+// A pool evaluates several independent players against one immutable
+// authored chart. Normalize its release exactly as in explicit validation.
+export function preparePlayerSamples(rules, chart, player) {
+  const timeline = prepareFormalChart(rules, { ...chart, sourceReleaseId: chart.sourceReleaseId ?? rules.sourceReleaseId });
+  const inputs = Array.from({ length: player.samples }, (_, i) => createPerformanceScenario(rules, chart, player, i, timeline));
+  return { timeline, inputs };
+}
+
 /** Generate once per chart/sample, never per candidate. Raw offsets are before
  * any card's window expansion or converter; RNG is separate from game luck. */
-export function createPerformanceScenario(rules, chart, input = {}, sampleIndex = 0) {
+export function createPerformanceScenario(rules, chart, input = {}, sampleIndex = 0, timeline = null) {
   const scenario = normalizePerformanceScenario(input);
   if (scenario.profile === 'ap_timing') throw new Error('AP 微操需要结合队伍搜索，不能生成与队伍无关的发挥样本');
   if (scenario.profile === 'explicit') return structuredClone(scenario.performance);
   requireInteger(sampleIndex, 'player sample index', 0, 15);
-  const timeline = prepareFormalChart(rules, { ...chart, sourceReleaseId: chart.sourceReleaseId ?? rules.sourceReleaseId });
+  timeline ??= prepareFormalChart(rules, { ...chart, sourceReleaseId: chart.sourceReleaseId ?? rules.sourceReleaseId });
   const random = createScoringRandom((scenario.seed + Math.imul(sampleIndex, 2654435761)) >>> 0);
   const clock = createFrameClock({ frameRate: scenario.frameRate });
   return { version: TIMING_PERFORMANCE_VERSION, chartId: timeline.chartId, chartHash: timeline.chartHash, frameRate: scenario.frameRate,

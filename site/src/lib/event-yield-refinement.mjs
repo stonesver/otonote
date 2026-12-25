@@ -4,12 +4,51 @@ import {compareEventPlans,compareEventRewards} from './event-yield-goals.mjs';
 
 const signature=draft=>draft.slots.map(s=>`${s.memberCardId}|${s.supportCardId}`).join(';');
 
+// With every member and pairing fixed, any conditional order average
+// still bounds the minimum. Keep the authoritative replay for survivors.
+export function eventTeamScoreUpper(bound,team,power){
+ const edges=team.slots.map(({memberCardId:member,supportCardId:support})=>({key:member+'|'+support,member,support}));
+ return bound.teamScoreUpper(power,edges);
+}
+
+// A local move changes one card, the leader or a pairing. Reuse the exact
+// integer pair contributions for this one song and account. Each leader
+// predicate sees all five members, even for an exchanged support.
+export function createEventTeamScoreUpper(bound,formation,draft){
+ const weights=formation.eventPairWeights(draft),rows=new Map();
+ const slots=Array.from({length:5},()=>({memberCardId:null,supportCardId:null}));
+ let roster,leaderPower;
+ return team=>{
+  const edges=[];
+  let power=0;
+  for(const {memberCardId:member,supportCardId:support} of team.slots){
+   if(!rows.has(member)){
+    slots[0].memberCardId=member;
+    rows.set(member,{base:formation.calculateSlot({...draft,slots},0),pairs:new Map()});
+   }
+   const {base,pairs}=rows.get(member);
+   if(!pairs.has(support))pairs.set(support,{member,support,key:member+'|'+support,weight:weights.pair(member,base,support)});
+   const edge=pairs.get(support);
+   edges.push(edge);
+   power+=edge.weight;
+  }
+  // Support exchanges do not change any leader target or cumulative count.
+  if(!roster||edges.some((edge,i)=>edge.member!==roster[i].id)){
+   roster=edges.map(({member:id})=>({id,member:formation.card(id,'member')}));
+   const leader=team.slots[2].memberCardId;
+   leaderPower=0;
+   for(const {id} of roster)leaderPower+=weights.leaderBonus(id,leader,roster);
+  }
+  return bound.teamScoreUpper(power+leaderPower,edges);
+ };
+}
+
 /** Improve a reward winner after grade-based pruning has finished. Two local
  * rounds screen reward-competitive legal card, pairing and leader changes. Leaders
  * and the twelve leading neighbours are replayed over all 120 orders. This
  * preserves reward certificates; it does not prove globally optimal scores. */
 export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],results,transformScore,goal,
- scoreCache=new Map(),screenEvaluator,counters={},scoreUpperFor,cardBonus,signal,yieldControl=async()=>{},onProgress=()=>{}}){
+ scoreCache=new Map(),screenEvaluator,fullEvaluator,counters={},scoreUpperFor,cardBonus,signal,yieldControl=async()=>{},onProgress=()=>{}}){
  const compare=(a,b)=>compareEventPlans(a,b,goal),rows=[...results].sort(compare);
  if(!rows.length)return rows;
  const characters=new Map(rules.tables.MemberCard.map(r=>[`member-card-${r._id}`,r._characterID])),characterFor=id=>characters.get(id);
@@ -40,6 +79,7 @@ export async function refineEventYieldTeams({rules,chart,input,eventAdapters=[],
  };
  const evaluators=new Map();
  if(screenEvaluator)evaluators.set('screen',screenEvaluator);
+ if(fullEvaluator)evaluators.set('full',fullEvaluator);
  const score=(draft,precision)=>{
   const key=precision+':'+signature(draft);
   if(scoreCache.has(key)){counters.scoreCacheHits=(counters.scoreCacheHits??0)+1;return scoreCache.get(key);}

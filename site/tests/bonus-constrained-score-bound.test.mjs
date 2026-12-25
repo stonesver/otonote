@@ -176,10 +176,12 @@ test('a fractional bonus-feasible point stops futile dual probes without becomin
 
 test('conditional card envelopes equal independent card-subset enumeration under mandatory characters',()=>{
  const choose=(rows,n)=>n===0?[[]]:rows.flatMap((row,i)=>choose(rows.slice(i+1),n-1).map(tail=>[row,...tail]));
- for(let seed=1;seed<=12;seed++){
+ for(let seed=1;seed<=16;seed++){
   const members=Array.from({length:7},(_,i)=>({id:`m${i}`,group:i===6?0:i,value:(i*17+seed*13)%59}));
   const supports=Array.from({length:7},(_,i)=>({id:`s${i}`,value:(i*23+seed*7)%71}));
   const edges=members.flatMap(m=>supports.map(s=>({key:m.id+'|'+s.id,member:m.id,support:s.id,character:m.group})));
+  if(seed>12)for(const row of [...members,...supports])row.value=row.value%4*50;
+  const cards=edges.filter(e=>e.member==='m0'||e.support==='s0');
   const value=(kind,id)=>(kind==='member'?members:supports).find(r=>r.id===id).value;
   for(const state of [{memberRequired:[],supportRequired:[]},{memberRequired:['m0','m3'],supportRequired:['s2']},
     {memberRequired:['m0','m6'],supportRequired:[]},{memberRequired:['absent'],supportRequired:[]},
@@ -189,7 +191,8 @@ test('conditional card envelopes equal independent card-subset enumeration under
    const maximum=(sets,id)=>Math.max(-Infinity,...sets.filter(team=>!id||team.some(r=>r.id===id)).map(sum));
    for(const threshold of [0,150,300,500]){
     const expected=edges.filter(e=>maximum(ms,e.member)+maximum(ss)>=threshold&&maximum(ss,e.support)+maximum(ms)>=threshold);
-    assert.deepEqual(constrainBonusCards(edges,state,value,threshold).map(e=>e.key),expected.map(e=>e.key));
+    assert.deepEqual(constrainBonusCards(edges,state,value,threshold),expected);
+    assert.deepEqual(constrainBonusCards(edges,state,value,threshold,cards),expected);
    }
   }
  }
@@ -198,10 +201,11 @@ test('conditional card envelopes equal independent card-subset enumeration under
 test('grouped bonus sums equal independent five-card subset enumeration',()=>{
  const choose=(rows,n)=>n===0?[[]]:rows.flatMap((row,i)=>choose(rows.slice(i+1),n-1).map(tail=>[row,...tail]));
  for(let seed=0;seed<12;seed++){
-  const members=Array.from({length:8},(_,i)=>({id:`m${i}`,character:i===7?0:i,rewardBP:(i+seed)%3*100,eventPointBP:(i*seed)%4*50}));
+  const members=Array.from({length:8},(_,i)=>({id:`m${i}`,character:i===7?0:i,rewardBP:i===5&&seed===11?100003:(i+seed)%3*100,eventPointBP:(i*seed)%4*50}));
   const supports=Array.from({length:8},(_,i)=>({id:`s${i}`,rewardBP:(i*seed)%3*100,eventPointBP:(i+seed)%2*50}));
   const cardBonus=(kind,id)=>(kind==='member'?members:supports).find(row=>row.id===id);
   for(const state of [{memberRequired:[],supportRequired:[]},{memberRequired:['m0','m2'],supportRequired:['s3']},
+    {memberRequired:['m6'],supportRequired:['s7']},
     {memberRequired:['m0','m1','m2','m3','m4'],supportRequired:['s0','s1','s2','s3','s4']}]){
    const allowed=members.filter(m=>m.id!=='m7'||!state.memberRequired.includes('m0'));
    const edges=allowed.flatMap(m=>supports.map(s=>({member:m.id,support:s.id,character:m.character})));

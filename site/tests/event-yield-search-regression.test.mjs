@@ -46,6 +46,17 @@ test('minimum-score proof finishes without enumerating thousands of average-scor
  assert.equal(result.results[0].reward.scoreRank,6);
  assert.deepEqual(result.results[0].total,{badges:33000,eventPoints:33000});
  assert.ok(result.stats.visited<100,JSON.stringify(result.stats));
+ // A per-chart certificate finishes the tied reward domain separately.
+ // This inventory is missing cards, includes uneven growth and has a
+ // target grade just above every attainable minimum.
+ for(const goal of ['badges','eventPoints']){
+  const proof=await proveEventYieldGroups({rules:f.rules,eventId:1,input:f,candidates:[f.candidate],goal,initialRows:initial.results,
+   individualProofs:true,loadChart:async()=>f.chart,getScoreCache:async()=>new Map()});
+  assert.equal(proof.certificate.perChartBestProven,true);
+  assert.equal(proof.results[0].minimumScore,maxMinimum);
+  assert.deepEqual(proof.results[0].total,result.results[0].total);
+  assert.equal(song.calculate(proof.results[0].draft).minimumScore,maxMinimum);
+ }
  // Single-chart and continuation challenges must use the same minimum-score
  // information as grouped ordinary searches. The oracle above applies here
  // too: this fixture has no event power effects or challenge song override.

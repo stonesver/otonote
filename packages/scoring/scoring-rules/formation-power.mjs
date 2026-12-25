@@ -206,14 +206,16 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
       return slot.total.total + cardPowerPoints(bonus(base, rates)).total
         + (link ? cardPowerPoints(bonus(base, [link, link, link])).total : 0);
     }
-    function leaderBonus(memberId, leaderId) {
+    function leaderBonus(memberId, leaderId, roster) {
       if (!leaders.has(leaderId)) {
         const member = card(leaderId, 'member');
         const memberGrowth = resolveGrowth(member, 'Member', draft.modifiers?.growth?.[leaderId]);
         leaders.set(leaderId, { member, effects: effectsForLeader({ member, memberGrowth }) });
       }
       const leader = leaders.get(leaderId), member = card(memberId, 'member');
-      const rates = effectRates(member, leader.effects, member === leader.member ? [leader] : [{member}, leader], true);
+      // A pairing relaxation does not know all five members. A complete
+      // neighbour does, so evaluate its conditional leader at the real count.
+      const rates = effectRates(member, leader.effects, roster ?? (member === leader.member ? [leader] : [{member}, leader]), !roster);
       return cardPowerPoints(bonus(bases.get(memberId), rates)).total;
     }
     return { pair, leaderBonus };

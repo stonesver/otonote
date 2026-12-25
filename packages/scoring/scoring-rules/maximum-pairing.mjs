@@ -188,6 +188,15 @@ function bindPairing(topology,edges,candidates,forced,needM,needS,scratch){
   const {indices,count}=topology,remaining=count-forced.length;
   const weights=scratch??new Float64Array(edges.length);
   const forcedIndices=forced.map(e=>edges.indexOf(e));
+  const members=Array.from(needM),supports=Array.from(needS);
+  function covers(selected,field,required){
+    for(const id of required){
+      let i=0;
+      while(i<selected.length&&selected[i][field]!==id)i++;
+      if(i===selected.length)return false;
+    }
+    return true;
+  }
   // Linear probes supply integer vectors in edge order. Their construction
   // already computes maximumWeight; other callers retain normal validation.
   return function solve(weight,maximumWeight,nested=false){
@@ -205,10 +214,24 @@ function bindPairing(topology,edges,candidates,forced,needM,needS,scratch){
     if(!Number.isSafeInteger(reward*(2*count+1)))throw new Error('Matching weights exceed safe integer range');
     if(maximumWeight===undefined)for(const index of indices)if(!Number.isSafeInteger(values[index]))throw new Error('Pairing weight must be an integer');
     const chosen=solvePairing(topology,remaining,values,reward);if(chosen===null)return null;
-    const selected=[...forced];let total=forcedIndices.reduce((sum,i)=>sum+values[i],0);
-    for(const i of chosen){selected.push(candidates[i]);total+=values[indices[i]];}
-    if([...needM].some(id=>!selected.some(e=>e.member===id))||[...needS].some(id=>!selected.some(e=>e.support===id)))return null;
-    return {edges:selected.sort((a,b)=>a.key.localeCompare(b.key)),weight:total};
+    const selected=new Array(count);
+    let total=0;
+    for(let i=0;i<forced.length;i++){selected[i]=forced[i];total+=values[forcedIndices[i]];}
+    for(let i=0;i<chosen.length;i++){
+      const index=chosen[i];
+      selected[forced.length+i]=candidates[index];
+      total+=values[indices[index]];
+    }
+    if(!covers(selected,'member',members)||!covers(selected,'support',supports))return null;
+    // The five-edge result is published in stable key order. Insertion
+    // sorting avoids allocating a sort buffer for every dual probe.
+    for(let i=1;i<count;i++){
+      const edge=selected[i];
+      let j=i;
+      while(j&&selected[j-1].key.localeCompare(edge.key)>0){selected[j]=selected[j-1];j--;}
+      selected[j]=edge;
+    }
+    return {edges:selected,weight:total};
   };
 }
 

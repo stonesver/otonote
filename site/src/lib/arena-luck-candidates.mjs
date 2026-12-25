@@ -1,7 +1,7 @@
 import { arenaSlotReplacements } from './arena-team-replacements.mjs';
 import { createFormationCalculator } from './scoring-rules/formation-power.mjs';
 import { resolveSearchInput } from './scoring-rules/formation-input.mjs';
-import { maximumPairing } from './scoring-rules/maximum-pairing.mjs';
+import { createGridPairingFactory } from './scoring-rules/maximum-pairing.mjs';
 import { compilePairingModels, draftFromPairing } from './inventory-optimizer.mjs';
 import { createTeamDraft } from './team-draft.mjs';
 import { stableSnapshotHash } from './scoring-engine.mjs';
@@ -109,6 +109,7 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
     const music = t.LiveMusic.find(m => `music-${m._id}` === song.trackId);
     return [JSON.stringify([music._musicType, music._bestMusicTagIDs]), song];
   })).values()];
+  const grid = createGridPairingFactory({ compact: false });
   const generated = [];
   let completed = 0;
   outer: for (const song of seedSongs) {
@@ -119,10 +120,11 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
       let best;
       for (const model of models) {
         const edges = focus ? model.edges.filter(e => focused.has(e.member)) : model.edges;
-        const match = maximumPairing({ edges: task.supportPool ? edges.filter(e => task.supportPool.has(e.support)) : edges,
-          requiredMembers: [...new Set([model.leader, ...task.members])], requiredSupports: task.supports });
+        const match = grid(task.supportPool ? edges.filter(e => task.supportPool.has(e.support)) : edges,
+          [...new Set([model.leader, ...task.members])], task.supports)();
         if (!match) continue;
-        const draft = draftFromPairing(current, model.leader, match.edges), value = power.calculate(draft).total.total;
+        const draft = draftFromPairing(current, model.leader, match.edges, true);
+        const value = model.powerIsUpperBound ? power.calculate(draft).total.total : match.weight;
         const candidate = { id: stableSnapshotHash(draft.slots), name: task.family, family: focus ? `LUCK 成员 · ${task.family}` : task.family, draft, power: value };
         if (!best || value > best.power) best = candidate;
         if (!task.members.length && !task.supports.length) generated.push(candidate);

@@ -48,7 +48,8 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
         kind: skill.kind, slotIndex: skill.slotIndex, sourceCardId: skill.sourceCardId, band, operator, targets, programs, cumulativeProgram, sustainedCombo,
         hasIntervals: Object.values(programs).some(p => p.intervals.length),
         eventDriven: ([11001, 11002, 11003, 11005, 2000, 3004].includes(definition._skillEffectType) ||
-          skill.missionType === 1 && [12000, 12004, 12006, 2001].includes(definition._skillEffectType)) &&
+          skill.missionType === 1 && [12000, 12004, 12006, 2001].includes(definition._skillEffectType) ||
+          skill.missionType === 3 && [13000, 13002, 13005, 4004, 2001].includes(definition._skillEffectType)) &&
           !programs._skillTriggerConditionGroup.idleEventful &&
           !programs._skillReleaseConditionGroup.idleRandom && !programs._effectExecuteLimitResetConditionGroup.idleRandom,
         active: [programs._skillConditionGroup, programs._skillTriggerConditionGroup].every(p => p.possible({ band, life: maximumLife, dynamic })),
@@ -97,7 +98,7 @@ function endEffect(e, ctx, timeMs) {
   ctx.factor(e, 0, timeMs);
   e.executing = false; e.endMs = timeMs;
   e.windows.at(-1).endMs = timeMs;
-  ctx.dirty(); ctx.trace(e, 'end');
+  ctx.dirty(e); ctx.trace(e, 'end');
 }
 
 function consumeEvent(program, e, ctx) {
@@ -117,13 +118,17 @@ export function advanceGekisouEffects(effects, ctx, maximumLife) {
   for (const e of effects) {
     if (e.sustainedCombo) e.triggerSnapshot = e.programs._skillTriggerConditionGroup.match(ctx);
   }
-  for (const e of effects) {
+  for (let i = 0; i < effects.length; i++) {
+    const e = effects[i];
     if (ctx.skipIdleEffects && e.wake && !ctx.entering && !ctx.closing && !(e.executing && ctx.frame >= e.endFrame)) {
       if (e.wake._conditionType === 7010) continue;
       if (e.wake._conditionType === 7000 && !ctx.section.previousLots.some(lot => lot.result === e.wake._conditionValues[0])) continue;
       if (e.wake._conditionType === 7021 && !ctx.rushChanged) continue;
     }
     if (e !== effects[0] && !e.sustainedCombo) ctx.life = ctx.lifeReplay?.at(ctx.timeMs) ?? maximumLife;
+    // An entry shield can be backdated ahead of damage on this frame.
+    // Each later grant must reroll with the LIFE it actually observed.
+    if (ctx.entering && ctx.section.entryLife) ctx.life = ctx.section.entryLife[i] ??= ctx.life;
     advanceGekisouEffect(e, ctx, e.triggerSnapshot);
   }
 }
@@ -185,7 +190,7 @@ export function advanceGekisouEffect(e, ctx, snapshot) {
       e.endMs = e.endFrame === ctx.frame + 1 ? nextMs : timeMs + Math.ceil(e.durationRawMs);
     }
     e.windows.push({ startMs: timeMs, endMs: e.endMs });
-    ctx.dirty(); e.operator.start?.(e, event, timeMs); ctx.trace(e, 'start', undefined, timeMs);
+    ctx.dirty(e); e.operator.start?.(e, event, timeMs); ctx.trace(e, 'start', undefined, timeMs);
     if (e.operator.instant) e.executing = false;
   }
   e.wasMatched = Boolean(matched && eligible);

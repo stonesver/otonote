@@ -11,12 +11,17 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
   const byId = (name) => new Map(t[name].map((r) => [r._id, r]));
   const conditions = byId("SkillCondition"), targets = byId("SkillTarget");
   const characters = byId("Character");
+  const conditionSets = new Map(), byLevel = new Map();
+  for (const row of t.SkillConditionSet) {
+    if (!conditionSets.has(row._group)) conditionSets.set(row._group, []);
+    conditionSets.get(row._group).push(row);
+  }
   const life = Number(t.LiveSettings.find((r) => r._key === "life_base")._value);
   function conditionFor(group, bandId) {
     // The existing static path validates the release's condition vocabulary.
     const active = matches(group, bandId);
     if (!group) return { kind: 'always', active: true };
-    const set = t.SkillConditionSet.find(r => r._group === group);
+    const set = conditionSets.get(group)[0];
     const condition = conditions.get(set._conditionIds[0]);
     return condition._conditionType === 2001
       ? { kind: 'life_at_least', threshold: condition._conditionValues[0], positive: condition._isPositive }
@@ -31,7 +36,7 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
   }
   function matches(group, bandId) {
     if (!group) return true;
-    const sets = t.SkillConditionSet.filter((r) => r._group === group);
+    const sets = conditionSets.get(group) ?? [];
     if (!sets.length) throw new Error(`Missing skill condition group ${group}`);
     if (sets.length !== 1 || sets[0]._conditionIds.length !== 1) throw new UnsupportedSkillMechanismError(`Unsupported skill condition group ${group}`);
     const condition = conditions.get(sets[0]._conditionIds[0]);
@@ -48,8 +53,11 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
   }
   function effects(table, idField, id, level) {
     if (!id || !level) return [];
+    const key = `${table}|${id}|${level}`;
+    if (byLevel.has(key)) return byLevel.get(key);
     const rows = t[table].filter((r) => r[idField] === id && r._level === level);
     if (!rows.length) throw new Error(`Missing skill ${id} level ${level}`);
+    byLevel.set(key, rows);
     return rows;
   }
   function mechanism(row, kind) {
@@ -57,7 +65,7 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
     if (row._effectExecuteLimitResetConditionGroup) fail('_effectExecuteLimitResetConditionGroup');
     // Condition 1020 compares the final judgement against an inclusive ceiling.
     function atMost(field) {
-      const sets = t.SkillConditionSet.filter(r => r._group === row[field]);
+      const sets = conditionSets.get(row[field]) ?? [];
       const condition = sets.length === 1 && sets[0]._conditionIds.length === 1 ? conditions.get(sets[0]._conditionIds[0]) : null;
       if (condition?._conditionType !== 1020 || !condition._isPositive || condition._conditionValues.length
         || condition._conditionTargetIDs.length !== 1) fail(field);

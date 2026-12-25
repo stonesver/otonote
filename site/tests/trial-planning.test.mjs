@@ -485,6 +485,24 @@ test('personal score breaks ties without using free-play score or offsetting fai
  assert.ok(compareTrial(report(2,100,0),report(1,150,9000))<0);
 });
 
+test('trial lineup cache respects song type overrides and matches independent searches',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {createTrialEvaluator,evaluateTrialChart}=await import('../src/lib/trial-search.mjs');
+ const {rules,chart,draft}=fixture({missions:[1,2,3],copies:0});
+ const t=rules.tables,second={...chart,id:'music-chart-10000203',trackId:'music-100002'};
+ t.Event.push({_id:8,_eventType:2});
+ t.TryMusic=[{_eventId:8,_liveMusicId:100001,_liveMusicType:1},{_eventId:8,_liveMusicId:100002,_liveMusicType:2}];
+ t.LiveMusic[1]={...t.LiveMusic[0],_id:100002};
+ t.MemberCard[0]._cardType=1;
+ t.MemberCard.push({...t.MemberCard[0],_id:91,_cardType:2});
+ const request={tasks:[{...tasks[0],target:900000}],mode:'trial',scope:'reference',draft,profile:'ideal'};
+ const evaluate=createTrialEvaluator(rules,request);
+ await evaluate(chart,chart);
+ const actual=await evaluate(second,second);
+ assert.equal(actual.results[0].joint,5);
+ assert.deepEqual(actual,await evaluateTrialChart(rules,request,second,second));
+});
+
 test('worker replays every compatible chart once, including charts beyond the former six',async()=>{
  const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
  const {rules,chart,draft}=fixture({missions:[3,1,2],copies:0});

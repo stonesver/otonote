@@ -59,7 +59,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
       ...(e.cumulative ? {cumulative:e.cumulative,updates:Number.isInteger(e.cumulative.maximum)&&e.cumulative.maximum>=0
         ? Math.min(song.timeline.events.length,e.cumulative.maximum) : song.timeline.events.length} : {}) }));
     const signature = JSON.stringify(effects);
-    if(!canonical.has(signature))canonical.set(signature,{signature,effects,absolute:effects.reduce((n,e)=>n+Math.abs(e.value),0),
+    if(!canonical.has(signature))canonical.set(signature,{signature:canonical.size,effects,absolute:effects.reduce((n,e)=>n+Math.abs(e.value),0),
       commands:2*effects.reduce((n,e)=>n+(e.dynamic?e.updates+1:1),0),
       magnitude:2*effects.reduce((n,e)=>n+Math.abs(e.value)*(e.dynamic?e.updates+1:1),0)});
     profiles.set(key,canonical.get(signature));
@@ -74,16 +74,23 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
   const uniqueProfiles = [...canonical.values()];
   const applicationLimit = inputWindows ? inputWindows.applicationLimit
     : localRewinds ? ordinaryReplayApplicationLimit(song.timeline, uniqueProfiles, frameRate) : Infinity;
-  const supportBudget=entries=>{
+  const supportBudget=()=>{
     const counts=new Map(),magnitudes=new Map();
-    for(const [support,p] of entries){counts.set(support,Math.max(counts.get(support)??0,p.commands));magnitudes.set(support,Math.max(magnitudes.get(support)??0,p.magnitude));}
     const top=map=>[...map.values()].sort((a,b)=>b-a).slice(0,5).reduce((a,b)=>a+b,0);
-    // Every legal team uses each support at most once. Independent per-support
-    // maxima relax all member/pair constraints without cloning a rare dynamic
-    // support into every slot. Magnitudes keep a binary64 outward allowance.
-    return {commands:top(counts),magnitude:top(magnitudes)*(1+1e-12)};
+    // Each support is used at most once. Independent maxima relax all
+    // member/pair constraints without duplicating a rare dynamic support.
+    return {
+      add(support,p){
+        if(!counts.has(support)||p.commands>counts.get(support))counts.set(support,p.commands);
+        if(!magnitudes.has(support)||p.magnitude>magnitudes.get(support))magnitudes.set(support,p.magnitude);
+      },
+      total:()=>({commands:top(counts),magnitude:top(magnitudes)*(1+1e-12)})
+    };
   };
-  const globalBudget=supportBudget(profileIndex ? profileIndex.supportProfiles.map(([id,index])=>[id,compiled.get(index)]) : [...profiles].map(([key,p])=>[key.split('|')[1]??key,p]));
+  const global=supportBudget();
+  if(profileIndex)for(const [id,index] of profileIndex.supportProfiles)global.add(id,compiled.get(index));
+  else for(const [key,p] of profiles)global.add(key.split('|')[1]??key,p);
+  const globalBudget=global.total();
   let bucketCommands=Infinity;
   const replayError = (absolute, options, limit, budget) => {
     // A cumulative handle can be replaced once per judgement frame. Both its
@@ -259,9 +266,18 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     const forced = solution.edges.filter(e => fixed.has(e.key));
     const used = field => new Set(forced.map(e => e[field]));
     const members = used('member'), supports = used('support'), characters = used('character');
-    const available = model.edges.filter(e => fixed.has(e.key) || !banned.has(e.key)
+    const available = !fixed.size && !banned.size ? model.edges : model.edges.filter(e => fixed.has(e.key) || !banned.has(e.key)
       && !members.has(e.member) && !supports.has(e.support) && !characters.has(e.character));
-    const types = new Map(available.map(e => { const p = profileFor(e); return [p.signature, p]; }));
+    const types = new Map(), maxima = new Map(), costs = supportBudget();
+    let fixedAbsolute = 0, leaderBest = -Infinity, leaderCharacter;
+    for (const e of available) {
+      const p = profileFor(e);
+      types.set(p.signature, p);
+      costs.add(e.support, p);
+      if (fixed.size && fixed.has(e.key)) fixedAbsolute += p.absolute;
+      else if (p.absolute > (maxima.get(e.character) ?? -1)) maxima.set(e.character, p.absolute);
+      if (e.member === state.leader) { leaderBest = Math.max(leaderBest, p.absolute); leaderCharacter = e.character; }
+    }
     // All legal teams in this subspace have exactly the same command stream at
     // a given power. Positive native multiplications/floors are monotone in
     // power; the maximum-power feasible team therefore supplies an exact bound.
@@ -270,19 +286,11 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
       const value=remember(key, () => { bound.stats.fullScoreCalculations++; return song.calculate(draftForSolution())[metric]; });
       return includePriority?{upper:value,priority:value}:value;
     }
-    const maxima = new Map();
-    let fixedAbsolute = 0, leaderBest = -Infinity, leaderCharacter;
-    for (const e of available) {
-      const p = profileFor(e);
-      if (fixed.has(e.key)) fixedAbsolute += p.absolute;
-      else maxima.set(e.character, Math.max(maxima.get(e.character) ?? 0, p.absolute));
-      if (e.member === state.leader) { leaderBest = Math.max(leaderBest, p.absolute); leaderCharacter = e.character; }
-    }
     let remaining = 5 - forced.length;
     if (!members.has(state.leader)) { fixedAbsolute += leaderBest; remaining--; maxima.delete(leaderCharacter); }
     const absolute = fixedAbsolute + [...maxima.values()].sort((a,b) => b-a).slice(0,remaining).reduce((a,b) => a+b,0);
     const factor = Math.min(legacyFactor, upward((1 + 2 * absolute) * 1.0001));
-    const budget=supportBudget(available.map(e=>[e.support,profileFor(e)]));
+    const budget=costs.total();
     const signatures = [...types.keys()].sort(), envelopeKey = JSON.stringify([absolute, signatures,budget.commands,budget.magnitude]);
     const options = [...types.values()];
     const active = () => remember(`active:${JSON.stringify(signatures)}`, () => {
@@ -312,7 +320,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     const timedBound=(prefix,envelope)=>envelope===null?Infinity:remember(`${prefix}score:${envelopeKey}:${solution.weight}`, () => { const factors=envelope.factors; return song.upperBound(solution.weight, (_, index) => factors[index], { eventContext: input.draft.modifiers?.event }); });
     if(envelope===null)return includePriority?{upper:Infinity,priority:Infinity}:Infinity;
     if(minimumBonus)return bonusBound?bonusBound(available,forced,state.leader,solution,envelope.error,minimumBonus.forEdge,minimumBonus.value,state,cutoff):Infinity;
-    const joint=jointBound ? jointBound(available,forced,state.leader,solution,envelope.error,!state.forbidden.length,cutoff) : Infinity;
+    const joint=jointBound ? jointBound(available,forced,state.leader,solution,envelope.error,!state.forbidden.length,cutoff,state.supportRequired) : Infinity;
     if (!includePriority && joint <= cutoff) return joint;
     const timed=timedBound('',envelope);
     const assignment=assignedGain(available,forced,state.leader,solution.weight);
@@ -342,7 +350,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
   // Each prefix occupies masks of exactly one cardinality. Keep their
   // first-insertion order for ties, with three bits per selected position.
   const maskCosts=new Float64Array(32),paths=new Uint16Array(32);
-  function assignPositions(costs){
+  function assignPositions(costs, onlyCost=false){
     maskCosts.fill(Infinity);maskCosts[0]=0;
     for(let k=0;k<costs.length;k++){
       const row=costs[k];
@@ -354,6 +362,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
         }
       }
     }
+    if(onlyCost)return maskCosts[31];
     const final=positionMasks[costs.length];
     let chosen=final[0];
     for(const mask of final)if(maskCosts[mask]<maskCosts[chosen])chosen=mask;
@@ -406,7 +415,10 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
       if(position!==undefined)return gains[position];
       // Unrecognized optional edges cannot belong to a five-forced-member
       // team. Keep a conservative value even if a caller includes them.
-      return remaining.length?remaining.reduce((sum,i)=>sum+gains[i],0)/remaining.length:Math.max(...gains);
+      if(!remaining.length)return Math.max(...gains);
+      let sum=0;
+      for(let i=0;i<remaining.length;i++)sum+=gains[remaining[i]];
+      return sum/remaining.length;
     };
     if(conditionalGains.size>=64)conditionalGains.delete(conditionalGains.keys().next().value);
     gainFor.assignmentKey=kind+':'+members.map((member,i)=>member+'@'+positions[i]).join('|');
@@ -425,6 +437,17 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     if(!Number.isFinite(baseCoefficient))return null;
     const gainFor=metric==='minimumScore'?minimumGainFor(requiredMembers,witness,requiredSupports):bonusBound.envelope.gainFor;
     return {baseCoefficient,gainFor:edge=>gainFor(edge)/threshold*(1+1e-10),assignmentKey:gainFor.assignmentKey??metric};
+  };
+  // A complete pairing fixes all five skills. For the minimum over 120
+  // orders take the cheapest position assignment directly. No conditional
+  // envelope or cached witness is needed for this one team.
+  bound.teamScoreUpper=(power,edges)=>{
+    if(!bonusBound)return Infinity;
+    if(normalizedBase===undefined)bound.normalizedPowerEnvelope(1);
+    const {gainFor,positionGainsFor}=bonusBound.envelope;
+    const gain=metric==='minimumScore'?assignPositions(edges.map(positionGainsFor),true)
+      :edges.reduce((sum,e)=>sum+gainFor(e),0);
+    return power*(normalizedBase+gain)*(1+1e-10);
   };
   bound.stats={fullScoreCalculations:0};
   bound.withPriority=(...args)=>bound(...args,true);

@@ -11,7 +11,7 @@ import { createGekisouSongCalculator } from '../../packages/scoring/scoring-rule
 import { createPerformanceScenario, normalizePerformanceScenario } from '../../packages/scoring/scoring-rules/performance-scenarios.mjs';
 import { skillOrdersFor } from '../../packages/scoring/scoring-rules/skill-order-sampling.mjs';
 import { arenaRankingSample } from '../../packages/scoring/scoring-rules/arena-comparison.mjs';
-import { createCalculationWorkerPool } from '../src/lib/calculation-worker-pool.mjs';
+import { createArenaLuckWorkers } from '../src/lib/arena-team-parallel.mjs';
 import { arenaSongPreview } from '../src/lib/arena-team-preview.mjs';
 
 function input() {
@@ -238,18 +238,21 @@ test('LUCK identifies an empty reference scenario and propagates invalid skill d
 
 test('LUCK workers preserve serial samples, recommendation and independent validation', async () => {
   const { Worker } = await import('node:worker_threads');
-  const data = input(), serial = createArenaLuckSearch(data, { candidateLimit: 3, neighbourLimit: 2 });
-  const parallel = createArenaLuckSearch(data, { candidateLimit: 3, neighbourLimit: 2, createEvaluator: input => {
-    const pool = createCalculationWorkerPool({ size: 2, createWorker: () => {
+  const data = input(), assigned = [];
+  data.songs = Array.from({ length: 3 }, (_, i) => ({ ...data.songs[0], weight: i + 1 }));
+  const serial = createArenaLuckSearch(data, { candidateLimit: 3, neighbourLimit: 2 });
+  const parallel = createArenaLuckSearch(data, { candidateLimit: 3, neighbourLimit: 2,
+    createEvaluator: input => createArenaLuckWorkers(input, { size: 2, createWorker: () => {
       const worker = new Worker(new URL('./fixtures/arena-luck-worker.mjs', import.meta.url));
-      worker.postMessage({ type: 'initialize', input });
-      return { postMessage: data => worker.postMessage(data), terminate: () => worker.terminate(),
+      return { postMessage: data => {
+        if (data.type === 'initialize') assigned.push(data.input.songs.map(Boolean));
+        worker.postMessage(data);
+      }, terminate: () => worker.terminate(),
         addEventListener: (type, fn) => worker.on(type, type === 'message' ? data => fn({ data }) : fn) };
-    } });
-    return { run: task => pool.run(task), width: 2, close: pool.close };
-  } });
+    } }) });
   try {
     const a = await serial.run(), b = await parallel.run();
+    assert.deepEqual(assigned, [[true, false, true], [false, true, false]]);
     assert.deepEqual(b.candidates, a.candidates);
     assert.deepEqual(b.validation, a.validation);
     assert.deepEqual(b.sampling, a.sampling);
@@ -606,13 +609,13 @@ test('opponent-only disagreement grows reference samples to the ceiling without 
 test('large song pools pause between songs, resume partial blocks, and never publish a partial pool', async () => {
   const data = input();
   data.songs = Array.from({ length: 50 }, (_, i) => ({ ...data.songs[0], weight: i + 1 }));
-  const jobs = new Set(); let paused = false, validationPaused = false, session;
+  const jobs = new Set(); let paused = false, validationPaused = false, session, released = 0;
   session = createArenaLuckSearch(data, { candidateLimit: 1, neighbourLimit: 0,
     onProgress: p => {
       if (p.phase === 'luck-screen' && !paused) { paused = true; session.stop(); }
       if (p.phase === 'luck-validate' && !validationPaused) { validationPaused = true; session.stop(); }
     },
-    createEvaluator: () => ({ width: 2, close() {}, async run({ candidate, start, end, phase, songIndex }) {
+    createEvaluator: () => ({ width: 2, close() { released++; }, async run({ candidate, start, end, phase, songIndex }) {
       assert.ok(end - start <= 6);
       const key = `${candidate.id}/${phase}/${songIndex}/${start}/${end}`;
       assert.ok(!jobs.has(key), `repeated song job ${key}`); jobs.add(key);
@@ -622,6 +625,7 @@ test('large song pools pause between songs, resume partial blocks, and never pub
     } }) });
   try {
     const partial = await session.run();
+    assert.equal(released, 1);
     assert.equal([...jobs].filter(key => !key.startsWith('reference-')).length, 2);
     assert.equal(partial.candidates.length, 0);
     assert.equal(partial.search.canContinue, true);

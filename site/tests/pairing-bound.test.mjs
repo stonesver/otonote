@@ -135,10 +135,10 @@ test('grid kernels preserve augmenting paths across interleaved shapes and tied 
  for(const compact of [false,true]){
   const grid=createGridPairingFactory({compact}),jobs=[];
   for(let i=0;i<80;i++){
-   const width=5+random(10),height=5+random(8);
+   const width=5+random(10),height=5+random(8),characters=5+i%(height-4);
    const members=Array.from({length:height},(_,i)=>i);
    const edges=members.flatMap(member=>Array.from({length:width},(_,support)=>({
-    key:member+'|'+support,member,support,character:member<5?member:2+member%3,
+    key:member+'|'+support,member,support,character:member<characters?member:2+member%(characters-2),
     weight:random(7)-3+(support===0?30:0)
    })));
    const requiredMembers=[0,1],requiredSupports=[width-1];

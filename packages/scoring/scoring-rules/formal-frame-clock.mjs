@@ -13,10 +13,14 @@ export function createFrameClock({ frameRate = 60, frames = null, phaseMs = 0 } 
       return { timeMs: frame.timeMs, deltaSeconds: f32(frame.deltaSeconds) };
     });
   }
-  function at(index) {
+  function timeAt(index) {
     if (!Number.isSafeInteger(index) || index < 0) throw new Error('无效的帧序号');
     if (frames && index >= frames.length) throw new Error('逐帧时钟未覆盖结算和技能结束，请补齐尾帧');
-    return frames?.[index] ?? { timeMs: Math.floor(index * 1000 / frameRate + phaseMs), deltaSeconds: f32(1 / frameRate) };
+    return frames ? frames[index].timeMs : Math.floor(index * 1000 / frameRate + phaseMs);
+  }
+  function at(index) {
+    const timeMs = timeAt(index);
+    return frames?.[index] ?? { timeMs, deltaSeconds: f32(1 / frameRate) };
   }
   function indexAt(timeMs) {
     if (!Number.isFinite(timeMs)) throw new Error('无效的输入时刻');
@@ -26,7 +30,7 @@ export function createFrameClock({ frameRate = 60, frames = null, phaseMs = 0 } 
     at(lo);
     return lo;
   }
-  return { at, indexAt, frameRate, frames, phaseMs, kind: frames ? 'explicit_frames' : 'ideal' };
+  return { at, timeAt, indexAt, frameRate, frames, phaseMs, kind: frames ? 'explicit_frames' : 'ideal' };
 }
 
 // MusicStopwatch.Update 0x6a63bb8 / get_ElapsedMilliseconds 0x6a63b6c.

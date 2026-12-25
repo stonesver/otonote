@@ -230,6 +230,9 @@ export async function optimizePractical({ rules, draft, scope = 'selected', inve
   for (const id of refine ? retainedOrigins : [...retainedOrigins, ...missions.map(t => `mission-${t}`), ...(missions.includes(3) ? ['window'] : [])]) choose(screened.find(c => c.origins.has(id)));
   if (refine) for (const c of distinctCompositions(screened)) choose(c);
   for (const c of screened) choose(c);
+  // Each precision owns the chart, player inputs and replay buffers.
+  // The following stages only need the selected scores and drafts.
+  evaluators.delete('screen');
   if (screened.some(c=>c.origins.has('current'))) {
     const value = rawScore(input.draft,'full');
     if (value) baselineResult = { ...transformScore(value,input.draft), draft: input.draft };
@@ -248,6 +251,7 @@ export async function optimizePractical({ rules, draft, scope = 'selected', inve
   }
   if (signal?.aborted) return result('cancelled');
   if (verificationScenario && results.length) {
+    evaluators.delete('full');
     const checked = [];
     for (const candidate of results) {
       if (signal?.aborted) return result('cancelled');
@@ -349,13 +353,13 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
         if (objective === 'formation_power') skill = { liveEffects: [], extensionMs: 0 };
         else {
           skill = resolver(pair)[0]; dynamicResolver?.(pair);
-          if (mode === 'gekisou') gekisou = compileGekisouEffects(rules, pair, Boolean(performanceScenario), missions);
+          if (mode === 'gekisou') gekisou = compileGekisouEffects(rules, pair, Boolean(performanceScenario), missions, calculator);
         }
       } catch (error) {
         report.unsupportedPairs.push({ memberCardId: m, supportCardId: s, ...skillMechanismIssue(error) });
         continue;
       }
-      features.set(`${m}|${s}`, { cumulative:skill.liveEffects.filter(e=>e.active&&e.cumulative).reduce((n,e)=>n+e.rate*e.durationMs/1000,0), live: skill.liveEffects.filter(e => e.active).reduce((n, e) => n + e.rate * e.durationMs / 1000, 0),
+      features.set(`${m}|${s}`, { slot: pair.slots[0], cumulative:skill.liveEffects.filter(e=>e.active&&e.cumulative).reduce((n,e)=>n+e.rate*e.durationMs/1000,0), live: skill.liveEffects.filter(e => e.active).reduce((n, e) => n + e.rate * e.durationMs / 1000, 0),
         extension: skill.extensionMs / 1000, attribute: members.get(m)._cardType === music?._musicType ? 1 : 0,
         missions: mode === 'gekisou' && objective !== 'formation_power'
           ? effectFeatures(gekisou.filter(e => e.active).map(e => ({ mission: e.missionType, effect: e.definition }))).missions
@@ -366,9 +370,9 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
   }
   // Exclude before seed generation so an unsupported high-power card cannot
   // occupy every seed and hide otherwise valid alternatives. Keep constraints.
-  const grid=eventYield&&mode==='ordinary'&&!report.unsupportedPairs.length&&!input.constraints.lockedPairs.length
+  const grid=!report.unsupportedPairs.length&&!input.constraints.lockedPairs.length
     ?createGridPairingFactory({compact:false}):null;
-  if(!grid)models = models.map(model => ({ ...model, edges: model.edges.filter(e => features.has(e.key)) }));
+  if(report.unsupportedPairs.length)models = models.map(model => ({ ...model, edges: model.edges.filter(e => features.has(e.key)) }));
   const scale = Math.max(1, ...(models[0]?.edges ?? []).map(e => e.weight));
   const featureMax = field => Math.max(1, ...[...features.values()].map(f => f[field]));
   const liveMax = featureMax('live'), extensionMax = featureMax('extension'), cumulativeMax=featureMax('cumulative');
@@ -396,10 +400,10 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
     return sum + (profile.powerWeight??1)*(weightsFor(d.slots[2].memberCardId).get(key)?.weight ?? -1e12) + scale * (profile.featureWeight??0.4) * profile.feature(features.get(key),slot); }, 0);
   for (const [index, profile] of profiles.entries()) {
     if (signal?.aborted) return null;
-    const featureWeights = new Map([...features].map(([key, feature]) => {
-      const [memberCardId,supportCardId] = key.split('|');
-      return [key, scale * (profile.featureWeight??0.4) * profile.feature(feature,{memberCardId,supportCardId})];
-    }));
+    const featureWeights = new Map();
+    for (const [key, feature] of features)
+      featureWeights.set(key, scale * (profile.featureWeight??0.4) * profile.feature(feature, feature.slot));
+    const rows = grid && mode === 'ordinary' ? { width: input.inventory.supportCardIds.length, maxima: new WeakMap() } : null;
     const weights = eventYield ? null : new WeakMap();
     const weight = edge => {
       if(!weights)return Math.round((profile.powerWeight??1)*edge.weight+featureWeights.get(edge.key));
@@ -420,8 +424,8 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
           (b.weight + scale * 0.4 * profile.feature(features.get(b.key))) - (a.weight + scale * 0.4 * profile.feature(features.get(a.key))));
         for (const edge of ranked) { if (allowedWindows.size >= maxWindowCards) break; allowedWindows.add(edge.support); }
       }
-      const edges = grid?model.edges:model.edges.filter(e => !isWindow(e.support) || allowedWindows.has(e.support));
-      if (best && pairingProfileBound(edges,model.leader,5,weight) <= best.weight) {
+      const edges = mode==='ordinary'?model.edges:model.edges.filter(e => !isWindow(e.support) || allowedWindows.has(e.support));
+      if (best && pairingProfileBound(edges,model.leader,5,weight,rows) <= best.weight) {
         report.prunedLeaders=(report.prunedLeaders??0)+1; await yieldControl(); continue;
       }
       // Profiles change weights, not topology. Keep separate solvers for each
@@ -429,7 +433,7 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
       if (!pairingSolvers.has(model)) pairingSolvers.set(model, new Map());
       const solvers = pairingSolvers.get(model), key = JSON.stringify([windowId, [...allowedWindows].sort()]);
       if (!solvers.has(key)) solvers.set(key, grid
-        ? grid(edges,[...new Set([...input.constraints.requiredMemberIds,model.leader])],input.constraints.requiredSupportIds)
+        ? grid(edges,[...new Set([...input.constraints.requiredMemberIds,model.leader])],[...new Set([...input.constraints.requiredSupportIds,...(windowId?[windowId]:[])])])
         : createMaximumPairing({ edges,
         required: input.constraints.lockedPairs.map(p => `${p.memberCardId}|${p.supportCardId}`),
         requiredMembers: [...input.constraints.requiredMemberIds, model.leader], requiredSupports: [...input.constraints.requiredSupportIds, ...(windowId ? [windowId] : [])] }));

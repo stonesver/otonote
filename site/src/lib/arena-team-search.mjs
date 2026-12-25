@@ -1,9 +1,10 @@
+import { createGridPairingFactory } from './scoring-rules/maximum-pairing.mjs';
 import { arenaComboCombinations, arenaSlotReplacements } from './arena-team-replacements.mjs';
 import { comboReference, compareComboTeams, screenComboSeeds, scoreComboTeams, summarizeComboPool } from './arena-combo-comparison.mjs';
 import { applyArenaContext, arenaTeamMission } from '../../../packages/scoring/scoring-rules/arena-context.mjs';
-import { arenaRankingSample, rankArenaCandidates } from '../../../packages/scoring/scoring-rules/arena-comparison.mjs';
-import { createGekisouSongCalculator } from './scoring-rules/gekisou-song-score.mjs';
-import { createPerformanceScenario, normalizePerformanceScenario } from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
+import { createArenaRankingSampler, rankArenaCandidates } from '../../../packages/scoring/scoring-rules/arena-comparison.mjs';
+import { createGekisouSongCalculator, createGekisouTeamResolver } from './scoring-rules/gekisou-song-score.mjs';
+import { preparePlayerSamples, normalizePerformanceScenario } from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
 import { createFormationCalculator } from './scoring-rules/formation-power.mjs';
 import { resolveSearchInput } from './scoring-rules/formation-input.mjs';
 import { compilePairingModels, draftFromPairing } from './inventory-optimizer.mjs';
@@ -94,6 +95,7 @@ async function generateSeeds(rules, input, songs, { onProgress, yieldControl = a
   const focusedCharacters = new Set(members.map(id => power.card(id, 'member')._characterID));
   const focused = new Set(input.inventory.memberCardIds.filter(id => members.includes(id) || !focusedCharacters.has(power.card(id, 'member')._characterID)));
   const candidates = new Map();
+  const grid = createGridPairingFactory({ compact: false });
   const seedSongs = [...new Map(songs.map(song => {
     const music = t.LiveMusic.find(m => `music-${m._id}` === song.trackId);
     return [JSON.stringify([music._musicType, music._bestMusicTagIDs]), song];
@@ -108,10 +110,10 @@ async function generateSeeds(rules, input, songs, { onProgress, yieldControl = a
         const edges = focus ? model.edges.filter(edge => focused.has(edge.member)) : model.edges;
         const priority = task.prefer ? 5 * edges.reduce((max, edge) => Math.max(max, edge.weight), 0) + 1 : 0;
         const match = await matchArenaSkills({ edges, requiredMembers: [...new Set([model.leader, ...task.members])], requiredSupports: task.supports,
-          weight: task.prefer ? edge => edge.weight + priority * task.prefer(edge) : undefined }, policy, yieldControl);
+          weight: task.prefer ? edge => edge.weight + priority * task.prefer(edge) : undefined }, policy, yieldControl, grid);
         if (!match) continue;
         const modifiers = teamModifiers(current.draft, match.edges.flatMap(edge => [edge.member, edge.support]));
-        const draft = draftFromPairing({ ...current, draft: { ...current.draft, modifiers } }, model.leader, match.edges);
+        const draft = draftFromPairing({ ...current, draft: { ...current.draft, modifiers } }, model.leader, match.edges, true);
         const value = power.calculate(draft).total.total;
         const skillCounts = policy?.counts(match.edges);
         const preferenceCount = task.prefer ? match.edges.reduce((sum, edge) => sum + task.prefer(edge), 0) : 0;
@@ -140,8 +142,11 @@ export async function evaluateArenaCandidates({ rules, context, songs, performan
   // Retain one song's replay setup per worker, independent of pool size.
   // Candidate/song/sample order in the returned matrix remains unchanged.
   for (const [s, song] of songs.entries()) {
-    const calculators = Array.from({ length: performance.samples }, (_, sample) => createGekisouSongCalculator(rules, song.chart, {
-      performance: createPerformanceScenario(rules, song.chart, performance, sample), performanceOrder: 'sampled',
+    const { timeline, inputs } = preparePlayerSamples(rules, song.chart, performance);
+    const resolveTeam = createGekisouTeamResolver(rules);
+    let rankSample;
+    const calculators = inputs.map(input => createGekisouSongCalculator(rules, song.chart, {
+      timeline, resolveTeam, performance: input, performanceOrder: 'sampled',
       scenario: { ranks: Array(3).fill(context.participantCount), frameRate: performance.frameRate }, scorePrecision
     }));
     for (const [index, candidate] of evaluated.entries()) {
@@ -152,10 +157,8 @@ export async function evaluateArenaCandidates({ rules, context, songs, performan
           const result = calculator.calculateRankingSamples({ ...candidate.draft, selectedSongId: song.trackId, selectedDifficulty: song.difficulty });
           if (result.randomSampling) throw Error('当前任务比较暂不支持带随机效果的候选');
           power = result.power;
-          const missions = result.rankingSamples[0].sections.map(section => section.missionType);
-          for (const sample of result.rankingSamples) {
-            samples.push(arenaRankingSample(rules, sample, missions, context.participantCount, sectionCache));
-          }
+          rankSample ??= createArenaRankingSampler(rules, result.rankingSamples[0].sections.map(section => section.missionType), context.participantCount);
+          for (const sample of result.rankingSamples) samples.push(rankSample(sample, sectionCache));
           await yieldControl();
         }
         candidate.songs.push({ power, samples });

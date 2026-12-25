@@ -12,7 +12,16 @@ function finiteNumber(value, name) {
   return value;
 }
 
-export function calculateFormalNoteCore({
+export function calculateFormalNoteCore(params) {
+  return resolveNote(params, true);
+}
+
+// Score-only replays do not retain the intermediate rounding trace.
+export function calculateFormalNoteScore(params) {
+  return resolveNote(params, false);
+}
+
+function resolveNote({
   totalPower,
   scoreAdjustmentFactor,
   musicScoreLevelFactor,
@@ -26,7 +35,7 @@ export function calculateFormalNoteCore({
   lifeOnusFactor,
   assistModeNoteScoreFactor,
   currentLife
-}) {
+}, detailed) {
   // This runs for every note, including rollback. Validate directly without
   // allocating an object and thirteen Object.entries pairs on each call.
   finiteNumber(totalPower, 'totalPower');
@@ -76,5 +85,5 @@ export function calculateFormalNoteCore({
   if (!Number.isInteger(score) || score < -0x80000000 || score > 0x7fffffff) {
     throw new RangeError("note score is outside int32");
   }
-  return { score, firstFloor, beforeFirstFloor: base, beforeSecondFloor: result };
+  return detailed ? { score, firstFloor, beforeFirstFloor: base, beforeSecondFloor: result } : score;
 }

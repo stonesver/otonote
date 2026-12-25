@@ -286,7 +286,8 @@ export default {
         const epoch = visibility?.epoch ?? null;
         // The precise writer covered the formerly active epoch. Permissions
         // retired by older epoch-only withdrawals still need the legacy check.
-        const coveredMedia = listed && shared?.sha256 && visibility?.previousEpoch === access.epoch;
+        const coveredMedia = revoked?.preciseReleases.has(match[1]) && shared?.sha256
+          && visibility?.previousEpoch === access.epoch;
         if (access.epoch !== epoch && !coveredMedia) {
           // Keep old image/audio URLs only for identical bytes that the clean
           // snapshot independently permits. Old aggregate JSON stays closed.

@@ -75,20 +75,22 @@ test('a region without a visibility record matches an unset epoch', async () => 
   assert.equal((await read(env, '/rendered/releases/jp-pair/payloads/x.json')).status, 200);
 });
 
-test('revoked render releases fall back in their own region and invalid policies retry', async () => {
-  const env = environment({}, {global:'global-pair', jp:'jp-pair'}, {});
-  env.RENDER_RELEASES = {global:epoch('a'), jp:epoch('b')};
-  const policy = {schemaVersion:1, region:'global', updatedAt:10, blobs:[], paths:[], releases:[epoch('a')]};
-  env.CONTENT.get = async key => key === 'content/reviews/global/revoked.json' ? {json:async () => policy} : null;
-  policy.paths = null;
-  const failed = await read(env, '/global/en/music/');
-  assert.equal(failed.status, 503);
-  assert.equal(failed.headers.get('Cache-Control'), 'no-store');
-  policy.paths = [];
-  const shell = await read(env, '/global/en/music/');
-  assert.equal(await shell.text(), 'shell');
-  assert.equal(shell.headers.get('Cache-Control'), 'no-store');
-  assert.equal((await read(env, '/rendered/releases/global-pair/data.json')).status, 404);
-  assert.equal(await (await read(env, '/jp/en/music/')).text(), 'page');
-  assert.equal((await read(env, '/rendered/releases/jp-pair/data.json')).status, 200);
-});
+for (const list of ['releases', 'legacyReleases']) {
+  test(`${list} fall back in their own region and invalid policies retry`, async () => {
+    const env = environment({}, {global:'global-pair', jp:'jp-pair'}, {});
+    env.RENDER_RELEASES = {global:epoch('a'), jp:epoch('b')};
+    const policy = {schemaVersion:1, region:'global', updatedAt:10, blobs:[], paths:[], releases:[], [list]:[epoch('a')]};
+    env.CONTENT.get = async key => key === 'content/reviews/global/revoked.json' ? {json:async () => policy} : null;
+    policy.paths = null;
+    const failed = await read(env, '/global/en/music/');
+    assert.equal(failed.status, 503);
+    assert.equal(failed.headers.get('Cache-Control'), 'no-store');
+    policy.paths = [];
+    const shell = await read(env, '/global/en/music/');
+    assert.equal(await shell.text(), 'shell');
+    assert.equal(shell.headers.get('Cache-Control'), 'no-store');
+    assert.equal((await read(env, '/rendered/releases/global-pair/data.json')).status, 404);
+    assert.equal(await (await read(env, '/jp/en/music/')).text(), 'page');
+    assert.equal((await read(env, '/rendered/releases/jp-pair/data.json')).status, 200);
+  });
+}

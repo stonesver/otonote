@@ -117,7 +117,7 @@ def has_access(bucket, pointer, region):
     from tools.item_publication import epoch
     record = json.loads(item[0])
     token = record.pop('epoch', None)
-    if token != epoch(bucket, region) or identifier in read_revocations(bucket, region)[0]['releases']:
+    if token != epoch(bucket, region) or identifier in revoked_releases(read_revocations(bucket, region)[0]):
         return False
     return record == {'schemaVersion': 1, 'releaseId': identifier, 'region': region, 'manifestSha256': pointer['sha256']}
 
@@ -432,6 +432,10 @@ def decide_allowlist(bucket, row, etag, action, target, stamp, early, updates, n
     return queue_allowlist(bucket, row, etag, action, keys, stamp)
 
 
+def revoked_releases(policy):
+    return set(policy['releases']).union(policy.get('legacyReleases', ()))
+
+
 def read_revocations(bucket, region):
     from tools.r2_content import check_public_path
     key = f'content/reviews/{region}/revoked.json'
@@ -443,7 +447,8 @@ def read_revocations(bucket, region):
             or type(value['updatedAt']) is not int or value['updatedAt'] <= 0
             or not all(isinstance(value[k], list) for k in ('blobs', 'paths', 'releases'))
             or not all(SHA256.fullmatch(h) for h in value['blobs'])
-            or not all(RELEASE.fullmatch(r) for r in value['releases'])):
+            or not isinstance(value.get('legacyReleases', []), list)
+            or not all(RELEASE.fullmatch(r) for r in revoked_releases(value))):
         raise ValueError('invalid revocation policy')
     for path in value['paths']:
         check_public_path(path)
@@ -533,7 +538,7 @@ def withdrawal_effective(bucket, row):
         return True
     policy, _ = read_revocations(bucket, row['region'])
     return (policy.get('pendingWithdrawal', {}).get('id') == identity
-            or (row['public'] is not None and row['public']['manifest'].split('/')[3] in policy['releases']))
+            or (row['public'] is not None and row['public']['manifest'].split('/')[3] in revoked_releases(policy)))
 
 
 def require_cancelable(bucket, row):

@@ -34,6 +34,7 @@ export function reviewControl(bucket, key, ttlMs, read, ctx, cacheMissing = fals
 export function parseRevoked(value, region) {
   const list = (entries, accepts) => Array.isArray(entries)
     && entries.every(entry => typeof entry === 'string' && accepts(entry));
+  const release = id => /^[0-9a-f]{24}$/.test(id);
   const path = name => /^(?:manifest\.json|(?:en|zh-CN|public|recognition)\/[A-Za-z0-9_./()-]+)$/.test(name)
     && !/\.(?:apk|secret|credentials)$/i.test(name)
     && name.split('/').every(part => part && !part.startsWith('.'));
@@ -41,8 +42,11 @@ export function parseRevoked(value, region) {
       || !Number.isSafeInteger(value.updatedAt) || value.updatedAt <= 0
       || !list(value.blobs, sha => /^[0-9a-f]{64}$/.test(sha))
       || !list(value.paths, path)
-      || !list(value.releases, id => /^[0-9a-f]{24}$/.test(id))) {
+      || !list(value.releases, release)
+      || (value.legacyReleases !== undefined && !list(value.legacyReleases, release))) {
     throw Error('Invalid revocation policy');
   }
-  return {blobs: new Set(value.blobs), paths: new Set(value.paths), releases: new Set(value.releases)};
+  return {blobs: new Set(value.blobs), paths: new Set(value.paths),
+    releases: new Set([...value.releases, ...(value.legacyReleases ?? [])]),
+    preciseReleases: new Set(value.releases)};
 }

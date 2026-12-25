@@ -730,9 +730,25 @@ async function checkArenaResults(browser,base) {
   await member.getByRole('button').click();
   await page.getByRole('dialog',{name:'卡片技能详情'}).waitFor();
   await page.keyboard.press('Escape');
+  await page.setViewportSize({width:320,height:700});
+  await press('修改条件');
+  await press('LUCK ×3');
+  await press('推荐队伍');
+  const dock=stage.locator('.arena-run');
+  const checkDock=async()=>assert.ok(await dock.evaluate(bar=>{
+    const status=bar.querySelector('[data-arena-status]').getBoundingClientRect();
+    const actions=bar.querySelector('.arena-dock-actions').getBoundingClientRect();
+    return status.height>0 && status.bottom<=actions.top
+      && bar.scrollWidth<=bar.clientWidth;
+  }),'mobile arena progress has its own row above the actions without overflow');
+  await dock.getByRole('button',{name:'保存队伍'}).waitFor({timeout:90000});
+  await checkDock();
+  await press('停止');
+  await dock.getByRole('button',{name:'继续计算'}).waitFor();
+  await checkDock();
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log('PASS arena: section targets, candidate details, stable tabs and mobile card skills');
+  console.log('PASS arena: section targets, candidate details, stable tabs, mobile card skills and calculation dock');
 }
 
 // Run with --trial against the Global HMT event 8 snapshot (mixed Lv.1 and trial-only EX LIFE).

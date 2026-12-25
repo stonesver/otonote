@@ -271,7 +271,7 @@ function sameShardPath(f) {
   }
 }
 
-test('concurrent cold reads do not charge the same cached shard repeatedly', async () => {
+test('concurrent cold reads share one verified descriptor, manifest and shard', async () => {
   const f = sharedFixture();
   const bytes = encode({schemaVersion: 1, releaseId: id, files: {[f.path]: f.entry},
     padding: 'x'.repeat(1024 * 1024)});
@@ -283,11 +283,58 @@ test('concurrent cold reads do not charge the same cached shard repeatedly', asy
   assert.ok(responses.every(response => response.status === 200));
   const controlReads = () => f.calls.filter(([key]) =>
     key.startsWith('content/storage/') || key.endsWith('/manifest.json')).length;
-  const before = controlReads();
+  assert.equal(controlReads(), 3);
   for (let i = 0; i < 3; i++) {
     assert.equal((await gateway.fetch(new Request(f.url, {method: 'HEAD'}), f.env)).status, 200);
   }
-  assert.equal(controlReads(), before, 'warm requests must keep the verified controls cached');
+  assert.equal(controlReads(), 3, 'warm requests must keep the verified controls cached');
+});
+
+test('sharing an index keeps withdrawal decisions separate for each image', async t => {
+  const advance = clock(t), f = sharedFixture(), other = sameShardPath(f);
+  const removed = {...f.entry, sha256: hash('removed')};
+  replaceShardFiles(f, {[f.path]: f.entry, [other]: removed});
+  f.env.PUBLICATION_REVIEW = 'required';
+  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'global',
+    manifestSha256:f.descriptor.manifestSha256}));
+  const policy = 'content/reviews/global/revoked.json';
+  const revoke = sha => f.objects.set(policy, encode({schemaVersion:1, region:'global', updatedAt:1,
+    blobs:[sha], paths:[], releases:[]}));
+  const read = path => gateway.fetch(new Request(f.url.replace(f.path, path)), f.env);
+  revoke(removed.sha256);
+  const [allowed, denied] = await Promise.all([read(f.path), read(other)]);
+  assert.equal(await allowed.text(), 'abcdef');
+  assert.equal(denied.status, 404);
+  assert.equal(denied.headers.get('Cache-Control'), 'no-store');
+  assert.ok(!f.calls.some(([key]) => key.endsWith(removed.sha256)));
+  revoke(f.entry.sha256);
+  advance(5000);
+  assert.equal((await read(f.path)).status, 404);
+  assert.equal(f.calls.filter(([key]) => key === f.descriptorKey).length, 1);
+});
+
+test('a failed manifest check affects only waiters on the same bucket and allows retry', async () => {
+  const f = sharedFixture(), other = sharedFixture(), key = `content/releases/${id}/manifest.json`;
+  const original = f.objects.get(key);
+  f.objects.set(key, encode({invalid:true}));
+  const read = fixture => gateway.fetch(new Request(fixture.url), fixture.env);
+  const burst = Promise.all(Array.from({length:8}, () => read(f)));
+  assert.equal((await read(other)).status, 200);
+  assert.ok((await burst).every(r => r.status === 503 && r.headers.get('Cache-Control') === 'no-store'));
+  assert.equal(f.calls.filter(([name]) => name === key).length, 1);
+  f.objects.set(key, original);
+  assert.equal((await read(f)).status, 200);
+});
+
+test('a failed shard read can be retried without reloading the verified descriptor', async () => {
+  const f = sharedFixture(), key = `content/storage/${id}/${f.h}.json`;
+  const original = f.objects.get(key);
+  f.objects.delete(key);
+  assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 503);
+  f.objects.set(key, original);
+  assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 200);
+  assert.equal(f.calls.filter(([name]) => name === f.descriptorKey).length, 1);
+  assert.equal(f.calls.filter(([name]) => name === key).length, 2);
 });
 
 test('shared lookup validates only the requested entry in a large authenticated shard', async () => {

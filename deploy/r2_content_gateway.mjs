@@ -43,7 +43,9 @@ async function hash(bytes) {
 }
 
 function cacheFor(bucket) {
-  if (!bucketCaches.has(bucket)) bucketCaches.set(bucket, {entries: new Map(), bytes: 0, lookups: new Map(), lookupBytes: 0});
+  if (!bucketCaches.has(bucket)) bucketCaches.set(bucket, {
+    entries: new Map(), bytes: 0, lookups: new Map(), lookupBytes: 0, pending: new Map(),
+  });
   return bucketCaches.get(bucket);
 }
 
@@ -148,7 +150,22 @@ function sharedPath(path) {
   return path.startsWith('public/');
 }
 
-async function sharedObject(bucket, id, path) {
+// The first request owns the R2 streams through validation. Peers share only
+// the parsed index. Discard the in-flight read even on absence or failure.
+function mediaIndex(cache, key, ctx, load) {
+  const stored = cache.entries.get(key);
+  if (stored) return stored.value;
+  const pending = cache.pending.get(key);
+  if (pending) return pending;
+  const read = load();
+  cache.pending.set(key, read);
+  const clear = () => cache.pending.delete(key);
+  const settled = read.then(clear, clear);
+  ctx?.waitUntil(settled);
+  return read;
+}
+
+async function sharedObject(bucket, id, path, ctx) {
   const cache = cacheFor(bucket);
   // Only positive, authenticated immutable mappings enter this bounded LRU.
   // Keep hot paths after a large shard is evicted; still HEAD/GET and verify
@@ -161,12 +178,11 @@ async function sharedObject(bucket, id, path) {
     return hit.value;
   }
   const descriptorKey = `content/storage/${id}/descriptor.json`;
-  let descriptor = cache.entries.get(descriptorKey)?.value;
-  if (!descriptor) {
+  const descriptor = await mediaIndex(cache, descriptorKey, ctx, async () => {
     const bytes = await control(bucket, descriptorKey);
     // Never cache absence: a release may be in the middle of publication.
     if (bytes === null) return null;
-    descriptor = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
+    const descriptor = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
     if (!record(descriptor) || descriptor.schemaVersion !== 1 || !SHARED_LAYOUTS.includes(descriptor.layout)
         || descriptor.releaseId !== id || (typeof descriptor.manifestSha256 !== 'string' || !SHA256.test(descriptor.manifestSha256))
         || (typeof descriptor.inventorySha256 !== 'string' || !SHA256.test(descriptor.inventorySha256)) || !record(descriptor.shards)
@@ -180,22 +196,22 @@ async function sharedObject(bucket, id, path) {
     const manifest = await control(bucket, `content/releases/${id}/manifest.json`);
     if (manifest === null || await hash(manifest) !== descriptor.manifestSha256)
       throw Error('Storage descriptor does not match release manifest');
-    remember(cache, descriptorKey, descriptor, bytes.byteLength);
-  }
+    return remember(cache, descriptorKey, descriptor, bytes.byteLength);
+  });
+  if (!descriptor) return null;
   const prefix = (await hash(utf8.encode(path)))[0];
   const expected = descriptor.shards[prefix];
   if (!expected) return {missing: true};
   const shardKey = `content/storage/${id}/${prefix}.json`;
-  let shard = cache.entries.get(shardKey)?.value;
-  if (!shard) {
+  const shard = await mediaIndex(cache, shardKey, ctx, async () => {
     const bytes = await control(bucket, shardKey);
     if (bytes === null || bytes.byteLength !== expected.bytes || await hash(bytes) !== expected.sha256)
       throw Error('Missing or invalid storage shard');
-    shard = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
+    const shard = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
     if (!record(shard) || shard.schemaVersion !== 1 || shard.releaseId !== id || !record(shard.files)
         || Object.keys(shard.files).length > 100000) throw Error('Invalid storage shard');
-    remember(cache, shardKey, shard, bytes.byteLength);
-  }
+    return remember(cache, shardKey, shard, bytes.byteLength);
+  });
   if (!Object.hasOwn(shard.files, path)) return {missing: true};
   const entry = shard.files[path];
   // The bounded control body and its release identity/SHA were verified above.
@@ -263,7 +279,7 @@ export default {
             },
           }),
         ]);
-        if (sharedPath(match[2])) shared = await sharedObject(env.CONTENT, match[1], match[2]);
+        if (sharedPath(match[2])) shared = await sharedObject(env.CONTENT, match[1], match[2], ctx);
         const listed = revoked?.releases.has(match[1]);
         if (shared?.sha256 ? revoked?.blobs.has(shared.sha256) : listed || revoked?.paths.has(match[2]))
           return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
@@ -277,7 +293,7 @@ export default {
           const old = shared;
           shared = null;
           if (epoch && old?.key) {
-            const clean = await sharedObject(env.CONTENT, epoch, match[2]);
+            const clean = await sharedObject(env.CONTENT, epoch, match[2], ctx);
             if (old.key === clean?.key) shared = clean;
           }
           if (epoch && /^(?:zh-CN|en)\/music-charts\/music-chart-[0-9]+\.json$/.test(match[2])
@@ -288,7 +304,7 @@ export default {
         }
       }
       if (match && env.PUBLICATION_REVIEW === 'disabled' && sharedPath(match[2]))
-        shared = await sharedObject(env.CONTENT, match[1], match[2]);
+        shared = await sharedObject(env.CONTENT, match[1], match[2], ctx);
     } catch {
       return new Response(null, {status: 503, headers: {'Cache-Control': 'no-store'}});
     }

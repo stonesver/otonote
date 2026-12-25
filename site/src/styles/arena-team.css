@@ -1121,8 +1121,11 @@ body:has(arena-team-workbench) .card-skill-popover :is(.card-growth-note,.card-s
   .arena-dock-actions { gap:6px; }
   .arena-run button { min-height:36px; }
   .arena-run button[type=submit] { padding-inline:12px; }
-  .arena-run:has(.arena-status[data-error]) { grid-template-columns:1fr; }
-  .arena-run:has(.arena-status[data-error]) .arena-dock-actions { justify-self:end; }
+  .arena-run:has(.arena-status:not(:empty)) {
+    grid-template-columns:minmax(0,1fr);
+    & [data-arena-edit] { margin-inline-end:auto; }
+  }
+  .arena-dock-actions [data-arena-cancel]:not([hidden]) ~ [data-arena-run] { display:none; }
   .arena-rank-preview { row-gap:6px; padding-block:6px; }
   .arena-rank-controls .arena-segments { gap:0; }
   .arena-rank-controls .arena-segments button { font-size:12px; padding:4px 7px; }

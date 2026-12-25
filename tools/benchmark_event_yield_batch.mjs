@@ -141,6 +141,7 @@ const summary={...preflight,node:process.version,environment:{platform:platform(
  groupFullScoreCalculations,fullScoreCalculations:groupCountersComplete&&samples.every(r=>r.counterCoverage!=='incomplete')?samples.reduce((n,r)=>n+r.fullScoreCalculations,groupFullScoreCalculations):null,
  expanded:samples.reduce((n,r)=>n+(r.certificate?.expanded??0),0)+groupSamples.reduce((n,g)=>n+(g.stats?.expanded??0),0),samples,
  winners:selectEventYieldRows(rows,input.goal,Infinity).map(r=>({song:r.song.id,...quality(r),total:r.total,scoreRank:r.reward.scoreRank,recommendationGoals:r.recommendationGoals,search:r.search}))};
-writeFileSync(values.output,JSON.stringify(summary,null,2)+'\n');
+// Full chart proofs can triple in size with indentation, exhausting the heap during UTF-8 conversion.
+writeFileSync(values.output,JSON.stringify(summary)+'\n');
 console.log(JSON.stringify({output:values.output,complete,allProven:summary.allProven,wallMs:summary.wallMs,cpuMs:summary.cpuMs}));
 if(!summary.allProven)process.exitCode=1;

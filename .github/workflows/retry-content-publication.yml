@@ -17,12 +17,12 @@ on:
         required: true
         default: verify
         type: choice
-        options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, inventory, bootstrap, migrate-allowlist, seed-first-seen-dry-run, seed-first-seen-apply]
+        options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, bootstrap, migrate-allowlist, seed-first-seen-dry-run, seed-first-seen-apply, retire-epoch-dry-run, retire-epoch-apply]
       stable_timestamp:
         description: Verified first-publication time for media shared by both snapshots (Unix seconds, seed modes only)
         type: string
       target:
-        description: Review item, event group, batch selection, or Global rules repair (growth-rules or arena-rules)
+        description: Review item, event group, batch selection, remaining changes, recompile-approved, or dry-run SHA-256 for retire-epoch-apply
         type: string
       revision:
         description: Pending review revision shown in the workbench
@@ -95,6 +95,11 @@ jobs:
         run: |
           set -euo pipefail
           case "$MODE" in
+            retire-epoch-dry-run|retire-epoch-apply)
+              args=(--dry-run)
+              if [[ "$MODE" == retire-epoch-apply ]]; then args=(--apply "$REVIEW_TARGET"); fi
+              python -m tools.epoch_retirement --region "$REGION" "${args[@]}" \
+                | tee "$RUNNER_TEMP/review-result.json" ;;
             seed-first-seen-dry-run|seed-first-seen-apply)
               args=(--region "$REGION" "--${MODE#seed-first-seen-}")
               if [[ -n "$STABLE_TIMESTAMP" ]]; then
@@ -105,7 +110,7 @@ jobs:
             bootstrap)
               [[ "$REGION" == global && -z "$PUBLICATION" ]] || exit 1
               python -m tools.publication_review bootstrap > "$RUNNER_TEMP/review-result.json" ;;
-            inventory|migrate-allowlist)
+            migrate-allowlist)
               python -m tools.publication_review "$MODE" --region "$REGION" > "$RUNNER_TEMP/review-result.json" ;;
             verify|promote)
               python -m tools.r2_publication "$MODE" --region "$REGION" \

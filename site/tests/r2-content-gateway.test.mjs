@@ -712,6 +712,13 @@ test('clean chart remapping cannot hit the previous cached body', async t => {
   const current = await fetch();
   assert.equal(current.headers.get('X-Content-Cache'), 'MISS');
   assert.deepEqual(await current.json(), {approved:true});
+  f.objects.set('content/reviews/jp/revoked.json', encode({
+    schemaVersion:1, region:'jp', updatedAt:1, blobs:[], paths:[], releases:[], legacyReleases:[id],
+  }));
+  advance(5_000);
+  const retired = await fetch();
+  assert.equal(retired.status, 404);
+  assert.equal(retired.headers.get('Cache-Control'), 'no-store');
 });
 
 test('valid visibility expires and R2 failures never cache an authorization decision', async t => {
@@ -854,13 +861,36 @@ test('revocations apply before the body cache and distinguish shared bytes from 
   assert.equal((await read(f.path)).status, 404);
 });
 
+test('migrating a historical release cannot grant a previous-epoch media exception', async t => {
+  const advance = clock(t), cache = edgeCache(t), f = sharedFixture();
+  f.env.PUBLICATION_REVIEW = 'required';
+  const epoch = 'c'.repeat(24), previousEpoch = 'b'.repeat(24);
+  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'global',
+    manifestSha256:f.descriptor.manifestSha256, epoch:previousEpoch}));
+  f.objects.set('content/reviews/global/visibility.json', encode({epoch, previousEpoch}));
+  const key = 'content/reviews/global/revoked.json';
+  const policy = {schemaVersion:1, region:'global', updatedAt:100, blobs:[], paths:[], releases:[]};
+  const read = options => gateway.fetch(new Request(f.url, options), f.env, cache.ctx);
+  assert.equal((await read()).status, 404);
+  f.objects.set(key, encode({...policy, legacyReleases:[id]}));
+  advance(5000);
+  for (const options of [{}, {method:'HEAD'}, {headers:{Range:'bytes=0-1'}}]) {
+    const response = await read(options);
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  }
+  f.objects.set(key, encode({...policy, releases:[id]}));
+  advance(5000);
+  assert.equal((await read()).status, 200);
+});
+
 test('invalid revocation records fail closed and are never cached', async () => {
   const f = sharedFixture(), key = 'content/reviews/jp/revoked.json';
   f.env.PUBLICATION_REVIEW = 'required';
   f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'jp',
     manifestSha256:f.descriptor.manifestSha256}));
   const policy = {schemaVersion:1, region:'jp', updatedAt:1, blobs:[], paths:[], releases:[]};
-  for (const patch of [{schemaVersion:2}, {region:'global'}, {updatedAt:null}, {blobs:['bad']}, {paths:['../file']}, {releases:[1]}]) {
+  for (const patch of [{schemaVersion:2}, {region:'global'}, {updatedAt:null}, {blobs:['bad']}, {paths:['../file']}, {releases:[1]}, {legacyReleases:null}, {legacyReleases:['bad']}]) {
     f.objects.set(key, encode({...policy, ...patch}));
     const res = await gateway.fetch(new Request(f.url), f.env);
     assert.equal(res.status, 503);

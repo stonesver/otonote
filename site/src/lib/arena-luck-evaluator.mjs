@@ -1,9 +1,9 @@
 import { createGekisouSongCalculator, createGekisouTeamResolver } from '../../../packages/scoring/scoring-rules/gekisou-song-score.mjs';
-import { createPerformanceScenario } from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
+import { preparePlayerSamples } from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
 import { createScoringRandom } from '../../../packages/scoring/scoring-rules/gekisou-luck.mjs';
 import { skillOrdersFor } from '../../../packages/scoring/scoring-rules/skill-order-sampling.mjs';
 import { UnsupportedSkillMechanismError } from '../../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
-import { arenaRankingSample } from '../../../packages/scoring/scoring-rules/arena-comparison.mjs';
+import { createArenaRankingSampler } from '../../../packages/scoring/scoring-rules/arena-comparison.mjs';
 const orders = skillOrdersFor('full');
 
 /** Player strata are balanced in complete blocks. Order and lottery randomness
@@ -21,25 +21,45 @@ export function luckSamplePlan({ seed, songIndex, playerCount, player, start, en
 
 // Ten numbers per complete-song sample: total note score, then three ranking
 // tuples. Transfer arrays instead of cloning thousands of small worker objects.
-export function unpackLuckSamples(rules, packed, participants) {
+export function unpackLuckSamples(rules, packed, participants, rank = createArenaRankingSampler(rules, [2, 2, 2], participants)) {
   const samples = [];
   for (let i = 0; i < packed.length; i += 10) {
     const sections = [0, 1, 2].map(j => ({ index: j + 1, missionType: 2, just: 0, combo: 0,
       luckPoints: packed[i + 1 + j * 3], noteScore: packed[i + 2 + j * 3], perfectCount: packed[i + 3 + j * 3] }));
-    samples.push(arenaRankingSample(rules, { noteScore: packed[i], sections }, [2, 2, 2], participants));
+    samples.push(rank({ noteScore: packed[i], sections }));
   }
   return samples;
+}
+
+// Discovery ranks the entire archive but publishes only the shortlist.
+// Keep the worker's ten-number records until ranking needs to read them.
+// Blocks always arrive in dispatch order, including after a paused search.
+export class LuckSampleBlocks {
+  constructor(unpack) {
+    this.unpack = unpack;
+    this.blocks = [];
+    this.length = 0;
+  }
+  append(packed) {
+    this.blocks.push(packed);
+    this.length += packed.length / 10;
+  }
+  *[Symbol.iterator]() {
+    for (const block of this.blocks) yield* this.unpack(block);
+  }
 }
 
 export function createLuckEvaluator({ rules, context, songs, performance }) {
   const calculators = new Map(), resolveTeam = createGekisouTeamResolver(rules);
   const forSong = index => {
     const song = songs[index];
-    if (!calculators.has(index)) calculators.set(index, Array.from({ length: performance.samples }, (_, sample) =>
-    createGekisouSongCalculator(rules, song.chart, { resolveTeam,
-      performance: createPerformanceScenario(rules, song.chart, performance, sample), performanceOrder: 'sampled',
-      scenario: { ranks: Array(3).fill(context.participantCount), frameRate: performance.frameRate }
-    })));
+    if (!calculators.has(index)) {
+      const { timeline, inputs } = preparePlayerSamples(rules, song.chart, performance);
+      calculators.set(index, inputs.map(input => createGekisouSongCalculator(rules, song.chart, {
+        timeline, resolveTeam, performance: input, performanceOrder: 'sampled',
+        scenario: { ranks: Array(3).fill(context.participantCount), frameRate: performance.frameRate }
+      })));
+    }
     return calculators.get(index);
   };
   return async ({ candidate, start, end, phase, songIndex }, { yieldControl = async () => {} } = {}) => {

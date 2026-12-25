@@ -1,9 +1,10 @@
+import { createGridPairingFactory } from './scoring-rules/maximum-pairing.mjs';
 import { arenaComboCombinations, arenaSlotReplacements } from './arena-team-replacements.mjs';
-import { comboReference, compareComboTeams, screenComboSeeds, scoreComboTeams, summarizeComboPool } from './arena-combo-comparison.mjs';
+import { comboReference, comboScreenOrders, compareComboTeams, scoreComboSong, screenComboSeeds, scoreComboTeams, summarizeComboPool } from './arena-combo-comparison.mjs';
 import { applyArenaContext, arenaTeamMission } from '../../../packages/scoring/scoring-rules/arena-context.mjs';
-import { arenaRankingSample, rankArenaCandidates } from '../../../packages/scoring/scoring-rules/arena-comparison.mjs';
-import { createGekisouSongCalculator } from './scoring-rules/gekisou-song-score.mjs';
-import { createPerformanceScenario, normalizePerformanceScenario } from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
+import { createArenaRankingSampler, rankArenaCandidates } from '../../../packages/scoring/scoring-rules/arena-comparison.mjs';
+import { createGekisouSongCalculator, createGekisouTeamResolver } from './scoring-rules/gekisou-song-score.mjs';
+import { preparePlayerSamples, normalizePerformanceScenario } from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
 import { createFormationCalculator } from './scoring-rules/formation-power.mjs';
 import { resolveSearchInput } from './scoring-rules/formation-input.mjs';
 import { compilePairingModels, draftFromPairing } from './inventory-optimizer.mjs';
@@ -94,6 +95,7 @@ async function generateSeeds(rules, input, songs, { onProgress, yieldControl = a
   const focusedCharacters = new Set(members.map(id => power.card(id, 'member')._characterID));
   const focused = new Set(input.inventory.memberCardIds.filter(id => members.includes(id) || !focusedCharacters.has(power.card(id, 'member')._characterID)));
   const candidates = new Map();
+  const grid = createGridPairingFactory({ compact: false });
   const seedSongs = [...new Map(songs.map(song => {
     const music = t.LiveMusic.find(m => `music-${m._id}` === song.trackId);
     return [JSON.stringify([music._musicType, music._bestMusicTagIDs]), song];
@@ -102,46 +104,59 @@ async function generateSeeds(rules, input, songs, { onProgress, yieldControl = a
   for (const song of seedSongs) {
     const current = { ...input, draft: { ...input.draft, selectedSongId: song.trackId, selectedDifficulty: song.difficulty } };
     const models = await compilePairingModels(rules, current, { yieldControl });
-    for (const focus of [false, true]) for (const task of tasks) {
-      let best;
-      for (const model of models) {
+    for (const focus of [false, true]) {
+      const choices = models.map(model => {
         const edges = focus ? model.edges.filter(edge => focused.has(edge.member)) : model.edges;
-        const priority = task.prefer ? 5 * edges.reduce((max, edge) => Math.max(max, edge.weight), 0) + 1 : 0;
-        const match = await matchArenaSkills({ edges, requiredMembers: [...new Set([model.leader, ...task.members])], requiredSupports: task.supports,
-          weight: task.prefer ? edge => edge.weight + priority * task.prefer(edge) : undefined }, policy, yieldControl);
-        if (!match) continue;
-        const modifiers = teamModifiers(current.draft, match.edges.flatMap(edge => [edge.member, edge.support]));
-        const draft = draftFromPairing({ ...current, draft: { ...current.draft, modifiers } }, model.leader, match.edges);
-        const value = power.calculate(draft).total.total;
-        const skillCounts = policy?.counts(match.edges);
-        const preferenceCount = task.prefer ? match.edges.reduce((sum, edge) => sum + task.prefer(edge), 0) : 0;
-        if (!best || preferenceCount > best.preferenceCount || preferenceCount === best.preferenceCount && value > best.value) best = { draft, value, skillCounts, preferenceCount };
-        // Keep every eligible leader for both unrestricted and mission-focused
-        // starting lineups; choosing a captain is not a power-only decision.
-        if (!task.members.length && !task.supports.length) {
-          const id = stableSnapshotHash(draft.slots);
-          if (task.reference) referenceIds?.add(id);
-          if (!candidates.has(id)) candidates.set(id, { id, name: task.prefer ? `${task.name} · 队长比较` : focus ? '计数侧重 · 队长比较' : '综合力起点 · 队长比较', draft, skillCounts });
+        const priority = 5 * edges.reduce((max, edge) => Math.max(max, edge.weight), 0) + 1;
+        return { model, edges, priority };
+      });
+      for (const task of tasks) {
+        const everyLeader = !task.members.length && !task.supports.length;
+        let best;
+        for (const { model, edges, priority } of choices) {
+          const match = await matchArenaSkills({ edges, requiredMembers: [...new Set([model.leader, ...task.members])], requiredSupports: task.supports,
+            weight: task.prefer ? edge => edge.weight + priority * task.prefer(edge) : undefined }, policy, yieldControl, grid);
+          if (!match) continue;
+          // The solver objective can include a preference bonus. Sum the
+          // original edge weights for an upper bound on team power.
+          const preferenceCount = task.prefer ? match.edges.reduce((sum, edge) => sum + task.prefer(edge), 0) : 0;
+          const bound = match.edges.reduce((sum, edge) => sum + edge.weight, 0);
+          if (best && (preferenceCount < best.preferenceCount || preferenceCount === best.preferenceCount && bound <= best.value)) continue;
+          const modifiers = teamModifiers(current.draft, match.edges.flatMap(edge => [edge.member, edge.support]));
+          const draft = draftFromPairing({ ...current, draft: { ...current.draft, modifiers } }, model.leader, match.edges, true);
+          const skillCounts = policy?.counts(match.edges);
+          // Unrestricted tasks retain every eligible leader for replay.
+          if (everyLeader) {
+            const id = stableSnapshotHash(draft.slots);
+            if (task.reference) referenceIds?.add(id);
+            if (!candidates.has(id)) candidates.set(id, { id, name: task.prefer ? `${task.name} · 队长比较` : focus ? '计数侧重 · 队长比较' : '综合力起点 · 队长比较', draft, skillCounts });
+          } else {
+            const value = model.powerIsUpperBound ? power.calculate(draft).total.total : bound;
+            if (!best || preferenceCount > best.preferenceCount || value > best.value) best = { draft, value, skillCounts, preferenceCount };
+          }
         }
+        if (best) {
+          const id = stableSnapshotHash(best.draft.slots);
+          if (!candidates.has(id)) candidates.set(id, { id, name: focus ? `计数侧重 · ${task.name}` : task.name, draft: best.draft, skillCounts: best.skillCounts });
+        }
+        onProgress?.({ phase: 'generate', completed: ++completed, total: seedSongs.length * tasks.length * 2, candidates: candidates.size });
+        await yieldControl();
       }
-      if (best) {
-        const id = stableSnapshotHash(best.draft.slots);
-        if (!candidates.has(id)) candidates.set(id, { id, name: focus ? `计数侧重 · ${task.name}` : task.name, draft: best.draft, skillCounts: best.skillCounts });
-      }
-      onProgress?.({ phase: 'generate', completed: ++completed, total: seedSongs.length * tasks.length * 2, candidates: candidates.size });
-      await yieldControl();
     }
   }
   return [...candidates.values()];
 }
 
-export async function evaluateArenaCandidates({ rules, context, songs, performance, candidates, scorePrecision = 'full' }, { onProgress, yieldControl = async () => {} } = {}) {
+export async function evaluateArenaCandidates({ rules, context, songs, performance, candidates, scorePrecision = 'full' }, { onProgress, yieldControl = async () => {}, screenRooms } = {}) {
   const evaluated = candidates.map(candidate => ({ ...candidate, songs: [] })), omitted = new Map();
   // Retain one song's replay setup per worker, independent of pool size.
   // Candidate/song/sample order in the returned matrix remains unchanged.
   for (const [s, song] of songs.entries()) {
-    const calculators = Array.from({ length: performance.samples }, (_, sample) => createGekisouSongCalculator(rules, song.chart, {
-      performance: createPerformanceScenario(rules, song.chart, performance, sample), performanceOrder: 'sampled',
+    const { timeline, inputs } = preparePlayerSamples(rules, song.chart, performance);
+    const resolveTeam = createGekisouTeamResolver(rules);
+    let rankSample;
+    const calculators = inputs.map(input => createGekisouSongCalculator(rules, song.chart, {
+      timeline, resolveTeam, performance: input, performanceOrder: 'sampled',
       scenario: { ranks: Array(3).fill(context.participantCount), frameRate: performance.frameRate }, scorePrecision
     }));
     for (const [index, candidate] of evaluated.entries()) {
@@ -152,13 +167,13 @@ export async function evaluateArenaCandidates({ rules, context, songs, performan
           const result = calculator.calculateRankingSamples({ ...candidate.draft, selectedSongId: song.trackId, selectedDifficulty: song.difficulty });
           if (result.randomSampling) throw Error('当前任务比较暂不支持带随机效果的候选');
           power = result.power;
-          const missions = result.rankingSamples[0].sections.map(section => section.missionType);
-          for (const sample of result.rankingSamples) {
-            samples.push(arenaRankingSample(rules, sample, missions, context.participantCount, sectionCache));
-          }
+          rankSample ??= createArenaRankingSampler(rules, result.rankingSamples[0].sections.map(section => section.missionType), context.participantCount);
+          for (const sample of result.rankingSamples) samples.push(rankSample(sample, sectionCache));
           await yieldControl();
         }
-        candidate.songs.push({ power, samples });
+        candidate.songs.push(screenRooms
+          ? { power, screening: scoreComboSong(samples, screenRooms[s]) }
+          : { power, samples });
       } catch (error) {
         if (!(error instanceof UnsupportedSkillMechanismError)) throw error;
         candidate.songs = [];
@@ -191,6 +206,7 @@ async function refineCombo({ rules, input, songs, rooms, ranked, seen, omitted, 
   const expanded = new Map(), combined = new Set(), reserve = [];
   const compact = ({ id, draft, comboScore, firstRankScore }) => ({ id, draft: { slots: draft.slots }, comboScore, firstRankScore });
   const singles = screenComboSeeds(ranked, songs, rooms).map(compact);
+  const screenRooms = rooms.map(comboScreenOrders);
   while (!combined.has(ranked[0].id) || reserve.length) {
     const leader = ranked[0], proposals = new Map();
     const multi = expanded.has(leader.id);
@@ -215,10 +231,10 @@ async function refineCombo({ rules, input, songs, rooms, ranked, seen, omitted, 
     if (proposals.size) {
       refinement.rounds++;
       refinement.screened += proposals.size;
-      const screened = await evaluate([...proposals.values()], multi ? 'combo-combine' : 'combo-screen', 'screen', refinement.rounds);
+      const screened = await evaluate([...proposals.values()], multi ? 'combo-combine' : 'combo-screen', 'screen', refinement.rounds, screenRooms);
       omitted.push(...screened.omitted);
       if (screened.evaluated.length) {
-        const order = scoreComboTeams(screened.evaluated, songs, rooms, true);
+        const order = scoreComboTeams(screened.evaluated, songs, screenRooms);
         if (!multi) singles.push(...order.map(compact));
         finalists = comboFinalists(order, proposals, reserve);
       }
@@ -271,8 +287,8 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
   const referenceIds = new Set();
   const candidates = fixedTeam ? [fixedCandidate] : await generateSeeds(rules, input, songs, { onProgress, yieldControl, skillPreferences: settings, referenceIds });
   if (!candidates.length) throw Error('当前卡库无法组成符合技能数量限制的队伍，请调整限制或切换卡库范围。');
-  const evaluate = (teams, phase, scorePrecision, round) => evaluateCandidates({ rules, context, mission, songs, performance, candidates: teams, scorePrecision },
-    { onProgress: phase !== 'evaluate' ? p => onProgress?.({ ...p, phase, round }) : onProgress, yieldControl });
+  const evaluate = (teams, phase, scorePrecision, round, screenRooms) => evaluateCandidates({ rules, context, mission, songs, performance, candidates: teams, scorePrecision },
+    { onProgress: phase !== 'evaluate' ? p => onProgress?.({ ...p, phase, round }) : onProgress, yieldControl, screenRooms });
   const { evaluated, omitted } = await evaluate(candidates, 'evaluate', 'full');
   if (!evaluated.length) throw Error('候选队伍的技能暂不能完整计算，未生成推荐。');
   const summaries = songs.map(({ chart, ...song }) => ({ ...song, chartHash: stableSnapshotHash(chart) }));

@@ -1,6 +1,6 @@
-import { normalizePerformanceScenario, createPerformanceScenario } from './performance-scenarios.mjs';
+import { normalizePerformanceScenario, preparePlayerSamples } from './performance-scenarios.mjs';
 import { createPerformanceSongCalculator } from './formal-performance-replay.mjs';
-import { createGekisouSongCalculator } from './gekisou-song-score.mjs';
+import { createGekisouSongCalculator, createGekisouTeamResolver } from './gekisou-song-score.mjs';
 import { skillOrdersFor } from './skill-order-sampling.mjs';
 import { summarizeScoreDistribution } from './score-distribution.mjs';
 import { stableSnapshotHash } from '../scoring-engine.mjs';
@@ -16,11 +16,16 @@ export function createScenarioSongCalculator(rules, chart, { mode = 'ordinary', 
     if (mode !== 'ordinary') throw new Error('AP 微操目前用于普通演出与挑战出分');
     return createApTimingCalculator(rules, chart, { scorePrecision, eventAdapters });
   }
-  const inputs = Array.from({ length: player.samples }, (_, i) => createPerformanceScenario(rules, chart, player, i));
+  const { timeline, inputs } = preparePlayerSamples(rules, chart, player);
+  const inputHashes = inputs.map(input => stableSnapshotHash(input));
+  const resolveTeam = mode === 'gekisou' && createGekisouTeamResolver(rules, eventAdapters);
+  let ordinary;
   const calculators = inputs.flatMap((performance, sampleIndex) => {
-    if (mode === 'gekisou') return [{ sampleIndex, calculator: createGekisouSongCalculator(rules, chart, { performance, performanceOrder: player.profile === 'explicit' ? 'fixed' : 'sampled', scenario, scorePrecision, eventAdapters }) }];
+    if (mode === 'gekisou') return [{ sampleIndex, calculator: createGekisouSongCalculator(rules, chart, { timeline, resolveTeam, performance, performanceOrder: player.profile === 'explicit' ? 'fixed' : 'sampled', scenario, scorePrecision, eventAdapters }) }];
     const orders = player.profile === 'explicit' ? [performance.skillOrder] : skillOrdersFor(scorePrecision);
-    const calculator = createPerformanceSongCalculator(rules, chart, { performance, eventAdapters });
+    const calculator = ordinary?.withPerformance(performance)
+      ?? createPerformanceSongCalculator(rules, chart, { performance, eventAdapters, _context: { timeline } });
+    ordinary ??= calculator;
     return [{ sampleIndex, orders, calculator }];
   });
   function calculate(draft, { includeTrace = false } = {}) {
@@ -52,7 +57,7 @@ export function createScenarioSongCalculator(rules, chart, { mode = 'ordinary', 
       playerScenario: player, performanceScenario: player, playerSampleCount: inputs.length,
       playerSamples: inputs.map((_, i) => {
         const rows = results.filter(row => row.sampleIndex === i).map(row => row.result);
-        return { index: i, inputHash: stableSnapshotHash(inputs[i]), expectedScore: rows.reduce((sum,row)=>sum+row.expectedScore,0)/rows.length,
+        return { index: i, inputHash: inputHashes[i], expectedScore: rows.reduce((sum,row)=>sum+row.expectedScore,0)/rows.length,
           minimumScore: Math.min(...rows.map(row=>row.minimumScore)), maximumScore: Math.max(...rows.map(row=>row.maximumScore)) };
       }),
       ...(sections ? { sections, noteScore: mean('noteScore'), eventFixedScore: mean('eventFixedScore'),

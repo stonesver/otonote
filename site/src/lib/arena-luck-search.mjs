@@ -1,10 +1,11 @@
+import { createArenaRankingSampler } from '../../../packages/scoring/scoring-rules/arena-comparison.mjs';
 import { createLuckCandidateRanker, rankLuckCandidates } from '../../../packages/scoring/scoring-rules/arena-luck-comparison.mjs';
 import { createLuckReferenceRanker, prepareLuckReferenceScenarios, luckReferenceLeaders } from '../../../packages/scoring/scoring-rules/arena-luck-reference.mjs';
 import { assessLuckCrossValidation } from '../../../packages/scoring/scoring-rules/arena-luck-validation.mjs';
 import { createLuckReferenceTeams } from './arena-luck-reference-teams.mjs';
 import { stableSnapshotHash } from './scoring-engine.mjs';
 import { createLuckCandidateSource } from './arena-luck-candidates.mjs';
-import { createLuckEvaluator, unpackLuckSamples } from './arena-luck-evaluator.mjs';
+import { createLuckEvaluator, LuckSampleBlocks, unpackLuckSamples } from './arena-luck-evaluator.mjs';
 
 function contenders(ranked, limit, protectedIds = []) {
   const ids = new Set(protectedIds);
@@ -65,6 +66,8 @@ export function createArenaLuckSearch(input, {
   const summaries = songs.map(({ chart, ...song }) => ({ ...song, chartHash: stableSnapshotHash(chart) }));
   const inputHash = stableSnapshotHash({ rules: stableSnapshotHash(input.sourceRules), profile, cardScope, stage: context, songs: summaries, performance: playing,
     ...(fixed ? {fixedTeam:true} : {}), ...(comparisonTeam ? { comparisonTeam: { name: comparisonTeam.name, slots: comparisonTeam.draft.slots } } : {}), searchVersion: reference ? 'luck-reference-5' : 'luck-5' });
+  const rankSample = createArenaRankingSampler(rules, [2, 2, 2], context.participantCount);
+  const unpack = packed => unpackLuckSamples(rules, packed, context.participantCount, rankSample);
   const archives = Array.from({ length: 4 }, () => new Map()), omitted = new Map(), expanded = new Set(), rankingCache = [null, null];
   const rankers = reference ? [null, null] : [0, 1].map(() => createLuckCandidateRanker(summaries));
   const blocks = Array.from({ length: 4 }, () => new Map()), byId = new Map();
@@ -86,7 +89,9 @@ export function createArenaLuckSearch(input, {
     return { version: reference ? 7 : 4, sourceReleaseId: rules.sourceReleaseId, stage: context, songs: summaries, performance: playing, cardScope, fixedTeam:Boolean(fixed),
       poolMode: 'one_difficulty_per_song', weightMeaning: 'evaluation_importance', inputHash,
       method: reference ? 'reference_opponent_regret' : 'expected_rank_envelope', generated: source?.generated ?? 0, evaluated: archives[0].size,
-      pendingCandidates: allIds().length - archives[0].size + (source?.pending ?? 0), omitted: [...omitted.values()], candidates: rows,
+      pendingCandidates: allIds().length - archives[0].size + (source?.pending ?? 0), omitted: [...omitted.values()],
+      candidates: reference ? rows.map(row => ({ ...row, songs: row.songs.map(song =>
+        ({ power: song.power, samples: [...song.samples] })) })) : rows,
       orderCount: null, possibleOrderCount: 120, opponentModel: reference ? 'independent_complete_reference_teams' : 'fixed_opponent_results_per_song_section', optimality: 'candidate_set_only',
       ...(comparisonTeam ? { comparisonTeam: { id: source?.comparisonId ?? null, name: comparisonTeam.name,
         status: omitted.has(source?.comparisonId) ? 'omitted' : archives[0].has(source?.comparisonId) ? 'evaluated' : 'pending' } } : {}),
@@ -153,10 +158,17 @@ export function createArenaLuckSearch(input, {
         if (block.rows.some(row => row === null)) continue;
         let row = archives[which].get(result.id);
         if (!row) {
-          row = { ...byId.get(result.id), songs: block.rows.map(song => ({ power: song.power, samples: [] })) };
+          // The reference ranker streams discovery samples. Validation and
+          // opponent banks also need slicing and random access.
+          row = { ...byId.get(result.id), songs: block.rows.map(song => ({ power: song.power,
+            samples: reference && which === 0 ? new LuckSampleBlocks(unpack) : [] })) };
           archives[which].set(result.id, row);
         }
-        block.rows.forEach((song, i) => row.songs[i].samples.push(...unpackLuckSamples(rules, song.packed, context.participantCount)));
+        block.rows.forEach((song, i) => {
+          const samples = row.songs[i].samples;
+          if (samples instanceof LuckSampleBlocks) samples.append(song.packed);
+          else samples.push(...unpack(song.packed));
+        });
         blocks[which].delete(result.id); rankingCache[which] = null;
       }
       if (completedJobs >= width || now() - lastProgress >= 48 || !pending.length) {
@@ -170,7 +182,7 @@ export function createArenaLuckSearch(input, {
     }
     return false;
   }
-  const snapshot = () => { const value = report(); if (value.candidates.length) onSnapshot?.(value); };
+  const snapshot = () => { if (onSnapshot && ranked(0).length) onSnapshot(report()); };
   const leaders = () => {
     const rows = ranked(0), selected = reference ? luckReferenceLeaders(rows) : rows.slice(0, 3);
     return [...new Map([...selected, ...rows.filter(row => protectedIds().includes(row.id))].map(row => [row.id, row])).values()];
@@ -199,9 +211,13 @@ export function createArenaLuckSearch(input, {
     } while (contenders(ranked(0), limit, protectedIds()).some(id => count(id, 0) < target(samples)));
     return true;
   }
+  function releaseEvaluator() {
+    evaluator?.close();
+    evaluator = null;
+  }
   return {
     stop() { stopped = true; },
-    close() { stopped = true; evaluator?.close(); },
+    close() { stopped = true; releaseEvaluator(); },
     async run() {
       if (running) throw Error('LUCK 搜索正在进行');
       if (completion) return report();
@@ -277,7 +293,13 @@ export function createArenaLuckSearch(input, {
           }
         }
         return report();
-      } finally { elapsedMs += now() - started; running = false; }
+      } finally {
+        // A pause drains pending jobs. The archives and unfinished song
+        // blocks suffice to continue without retaining idle chart workers.
+        releaseEvaluator();
+        elapsedMs += now() - started;
+        running = false;
+      }
     },
     report
   };

@@ -143,7 +143,7 @@ test('only high-memory chart proofs expand the pool, without repartitioning or c
  const candidates=Array.from({length:12},(_,i)=>({id:'chart-'+i,trackId:'music-'+i}));
  const rules={tables:{LiveMusic:candidates.map((_,i)=>({_id:i,_musicType:i}))}};
  const seed={draft:{slots:[],modifiers:{}},orderCount:120,song:candidates[0],reward:{mode:'ordinary',scoreRank:7},total:{badges:1,eventPoints:2},scoreDistribution:[0]};
- for(const [memory,limit] of [[null,2],[16,2],[32,8]]){
+ for(const [memory,limit] of [[null,2],[2,1],[16,2],[32,4]]){
   let active=0,peak=0;
   const jobs=[];
   const createWorker=()=>{

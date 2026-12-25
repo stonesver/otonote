@@ -2,14 +2,14 @@ import { prepareFormalChart } from './formal-song-score.mjs';
 import { createFormationCalculator } from './formation-power.mjs';
 import { createFormalSkillResolver } from './formal-skills.mjs';
 import { createFrameClock, skillEndFrame } from './formal-frame-clock.mjs';
-import { createScoreReplay } from './formal-score-replay.mjs';
-import { calculateFormalNoteCore } from './formal-note-core.mjs';
-import { createLifeReplay, createComboReplay, createOrdinarySkillLifecycle } from './formal-performance-state.mjs';
+import { createScoreReplay, scoreFrame } from './formal-score-replay.mjs';
+import { calculateFormalNoteCore, calculateFormalNoteScore } from './formal-note-core.mjs';
+import { ordinaryExpiryFrames, createLifeReplay, createComboReplay, createOrdinarySkillLifecycle } from './formal-performance-state.mjs';
 import { createEventPipeline } from './event-rules.mjs';
 import { summarizeScoreDistribution } from './score-distribution.mjs';
 import { createSnapshotFieldHasher } from '../scoring-engine.mjs';
 import { SCORE_MODEL_VERSION } from './model-version.mjs';
-import { TIMING_PERFORMANCE_VERSION, resolveTimingJudgement } from './performance-scenarios.mjs';
+import { TIMING_PERFORMANCE_VERSION, createTimingJudgementResolver } from './performance-scenarios.mjs';
 
 export const PERFORMANCE_VERSION = 'ournotes-performance-v1';
 const f32 = Math.fround;
@@ -77,12 +77,17 @@ export function createPerformanceSongCalculator(rules, chart, { performance, fra
   const musicLengthMs = Math.max(...timeline.events.map(event => event.timeMs), ...timeline.skillTimes);
   // Input timing is independent of the team and skill order. Conversions,
   // combo, life and skill activation remain part of each individual replay.
-  const arrivals = new Map();
+  const arrivals = new Map(), resolveJudgement = createTimingJudgementResolver(rules);
   for (const event of judgements) {
     if (!arrivals.has(event.inputFrame)) arrivals.set(event.inputFrame, []);
-    arrivals.get(event.inputFrame).push({ event, originalJudgement: resolveTimingJudgement(rules, event) });
+    // The lifecycle consumes only this frame's resolved grades. Reuse the
+    // arrival records across orders and give detailed replays their own copy.
+    arrivals.get(event.inputFrame).push({ event, originalJudgement: resolveJudgement(event),
+      timeMs: event.timeMs, weight: event.weight, sourceIndex: event.sourceIndex,
+      nativeNoteId: event.nativeNoteId, judgement: 0, lifeAtInput: 0 });
   }
   const lastInputFrame = Math.max(...arrivals.keys());
+  let schedule;
 
   function prepare(draft) {
     const power = formation.calculate(draft), skills = resolve(draft);
@@ -90,7 +95,7 @@ export function createPerformanceSongCalculator(rules, chart, { performance, fra
     return { power, skills, pipeline, noteScores: pipeline.context.effects.some(e => e.phase === 'note_score') ? null : new Map() };
   }
 
-  function run(draft, { includeTrace = false, withoutSkills = false, scoreOnly = false, skillOrder = input.skillOrder, prepared } = {}) {
+  function run(draft, { includeTrace = false, withoutSkills = false, scoreOnly = false, summary = false, stateOnly = false, skillOrder = input.skillOrder, prepared } = {}) {
     if (draft.slots?.length !== 5 || draft.slots.some(slot => !slot.memberCardId || !slot.supportCardId)) throw new Error('请选择五张成员卡和五张留影');
     if (draft.selectedSongId !== timeline.trackId || draft.selectedDifficulty !== timeline.difficulty) throw new Error('歌曲或难度与载入谱面不一致');
     const { power, skills } = prepared ?? { power: formation.calculate(draft), skills: resolve(draft) };
@@ -99,6 +104,7 @@ export function createPerformanceSongCalculator(rules, chart, { performance, fra
       musicScoreLevelFactor: timeline.difficultyFactor, luckScoreFactorPercent: 100, convertedNoteCount: timeline.convertedNoteCount,
       eventBonusFactor: 1, lifeOnusFactor: setting('note_score_life_onus_factor'), assistModeNoteScoreFactor: 1 };
     const combo = createComboReplay(rules.tables.LiveComboScoreBonus), life = createLifeReplay(maximumLife, musicLengthMs);
+    const compact = (scoreOnly || summary) && prepared?.noteScores;
     const noteValue = (event, comboFactor, scoreUpFactor) => {
       const cache = prepared?.noteScores;
       const key = cache ? `${event.weight}|${event.judgement}|${event.lifeAtInput}|${comboFactor}|${scoreUpFactor}` : null;
@@ -108,52 +114,55 @@ export function createPerformanceSongCalculator(rules, chart, { performance, fra
       comboBonusFactor: comboFactor, scoreUpFactor, currentLife: event.lifeAtInput }, { draft, note: event })).score;
       cache?.set(key, score); return score;
     };
-    const replay = createScoreReplay({ musicLengthMs, retainNotes: !scoreOnly, scoreNote(event, factors) {
-      const comboAtScore = combo.at(event.timeMs);
+    const replay = stateOnly ? null : createScoreReplay({ musicLengthMs, retainNotes: !scoreOnly && !summary, scoreNote(event, factors) {
       const scoreUpFactor = f32(factors.general + (factors[judgementField[event.judgement]] ?? 0));
-      return { ...comboAtScore, scoreUpFactor, score: noteValue(event, comboAtScore.comboFactor, scoreUpFactor),
+      if (compact) {
+        common.noteFactorPercent = event.weight;
+        common.judgementFactorPercent = judgementRows.get(event.judgement)._scorePercent;
+        common.comboBonusFactor = combo.factorAt(event.timeMs);
+        common.scoreUpFactor = scoreUpFactor;
+        common.currentLife = event.lifeAtInput;
+        return calculateFormalNoteScore(common);
+      }
+      const comboAtScore = combo.at(event.timeMs);
+      const score = noteValue(event, comboAtScore.comboFactor, scoreUpFactor);
+      if (scoreOnly || summary) return score;
+      return { ...comboAtScore, scoreUpFactor, score,
         baseScore: includeTrace ? noteValue(event, comboAtScore.comboFactor, 1) : 0 };
     } });
     const stateTrace = [], factorCommands = [];
-    const addFactor = command => { replay.addFactor(command); if (includeTrace) factorCommands.push(command); };
-    const lifecycle = createOrdinarySkillLifecycle({ skills, skillTimes: timeline.skillTimes, skillOrder, clock, life, skillEndFrame, onFactor: addFactor, withoutSkills });
+    const addFactor = command => { replay?.addFactor(command); if (includeTrace) factorCommands.push(command); };
+    const lifecycle = createOrdinarySkillLifecycle({ skills, skillTimes: timeline.skillTimes, skillOrder, clock, life, skillEndFrame, onFactor: addFactor, withoutSkills, trace: includeTrace });
     const { converters, skillTrace } = lifecycle;
     let lastFrame = Math.max(lastInputFrame, lifecycle.lastFrame), convertedCount = 0, lowestLife = maximumLife, totalDamage = 0;
     const counts = Object.fromEntries([1,2,3,4,5,6].map(j => [j, 0]));
     const conversionCounts = new Map();
-    // For AP inputs, no damage or judgement conversion can alter state in an
-    // empty gap. Visit its two boundary frames, preserving native bucket
-    // rollback. Skill starts, expirations and every input remain explicit.
-    const sparse = scoreOnly && [...arrivals.values()].every(rows => rows.every(r => r.originalJudgement === 5))
-      && skills.every(s => s.supportEffects.every(e => e.type !== 12006 || !e.targets.includes(5) || e.value === 5));
-    let frames;
-    if (sparse) {
-      const relevant = new Set([0, 1, ...arrivals.keys()]);
-      for (let position = 0; position < 5; position++) {
-        const start = timeline.skillTimes[position], skill = skills[skillOrder[position]];
-        relevant.add(clock.indexAt(start));
-        for (const effect of [...skill.liveEffects, ...skill.supportEffects]) {
-          if (effect.startup) relevant.add(Math.max(1, clock.indexAt(Math.floor(effect.durationRawMs) + 1)));
-          else if (!effect.guardAtMost && effect.durationRawMs > 0) relevant.add(skillEndFrame(clock, start, effect.durationRawMs).frame);
-        }
+    // Empty frames cannot change grades. An early input can change LIFE
+    // at its authored time or on entry to the corresponding score bucket.
+    // Keep the explicit clock and detailed playback on the dense path.
+    const sparse = (summary || scoreOnly) && !clock.frames;
+    const expirations = sparse && ordinaryExpiryFrames(clock, timeline.skillTimes, skills, skillOrder);
+    if (sparse && !schedule) {
+      const relevant = new Set([0, 1, ...arrivals.keys(), ...timeline.skillTimes.map(t => clock.indexAt(t))]);
+      for (const note of judgements) if (note.inputFrame < clock.indexAt(note.timeMs)) {
+        relevant.add(clock.indexAt(note.timeMs));
+        relevant.add(clock.indexAt((scoreFrame(note.timeMs) - 1) * 40 + 1));
       }
-      frames = [...relevant].sort((a,b) => a-b);
+      schedule = [...relevant].sort((a,b) => a-b);
     }
-    let previousFrame = -1, frameIndex = 0;
-    for (let frame = 0; frame <= lastFrame; frame = frames ? (frames[++frameIndex] ?? Infinity) : frame + 1) {
-      if (frames && frame > previousFrame + 1) {
-        if (previousFrame >= 0) replay.calculate(clock.at(previousFrame + 1).timeMs);
-        if (frame > previousFrame + 2) replay.calculate(clock.at(frame - 1).timeMs);
-      }
-      const nowMs = clock.at(frame).timeMs;
+    let cursor = 0;
+    const empty = [];
+    for (let frame = 0; frame <= lastFrame; frame++) {
+      const nowMs = clock.timeAt(frame);
       let changed = false;
-      const frameNotes = [];
-      for (const { event: inputNote, originalJudgement } of arrivals.get(frame) ?? []) {
+      const frameNotes = arrivals.get(frame) ?? empty;
+      for (const note of frameNotes) {
+        const { event: inputNote, originalJudgement } = note;
         const { judgement, convertedBy } = lifecycle.convert(originalJudgement);
         if (convertedBy) conversionCounts.set(convertedBy.effectId, (conversionCounts.get(convertedBy.effectId) ?? 0) + 1);
         if (convertedBy) convertedCount++;
         counts[judgement]++;
-        frameNotes.push({ timeMs: inputNote.timeMs, judgement });
+        note.judgement = judgement;
         combo.add(inputNote.timeMs, judgement);
         const damage = judgementRows.get(judgement)?._damage;
         if (!Number.isInteger(damage) || damage < 0) throw new Error(`缺少判定 ${judgement} 的生命参数`);
@@ -162,36 +171,49 @@ export function createPerformanceSongCalculator(rules, chart, { performance, fra
         // after this note's damage; later bucket replay must not re-query it.
         const lifeAtInput = life.at(inputNote.timeMs);
         lowestLife = Math.min(lowestLife, lifeAtInput);
-        replay.addNote({ ...inputNote, inputTimeMs: nowMs, originalJudgement, judgement, convertedBy, lifeAtInput });
+        note.lifeAtInput = lifeAtInput;
+        replay?.addNote(compact ? note : { ...inputNote, inputTimeMs: nowMs, originalJudgement, judgement, convertedBy, lifeAtInput });
         changed = true;
       }
-      replay.calculate(nowMs);
+      replay?.calculate(nowMs);
       changed = lifecycle.advance(frame, frameNotes) || changed;
       lastFrame = Math.max(lastFrame, lifecycle.lastFrame);
       const currentLife = life.at(nowMs);
       lowestLife = Math.min(lowestLife, currentLife);
-      replay.calculate(nowMs);
+      replay?.calculate(nowMs);
       if (includeTrace && (changed || stateTrace.at(-1)?.score !== replay.score)) stateTrace.push({ frame, timeMs: nowMs, life: currentLife, combo: combo.state.combo,
         maxCombo: combo.state.maxCombo, score: replay.score, scoreUpFactor: f32(replay.state.general + replay.state.perfect), converters: converters.filter(c => c.active)
           .map(c => ({ slotIndex: c.slot, effectId: c.effect.id, remaining: c.remaining })) });
-      previousFrame = frame;
+      if (sparse) {
+        while (cursor < schedule.length && schedule[cursor] <= frame) cursor++;
+        while (expirations.length && expirations.at(-1) <= frame) expirations.pop();
+        const next = Math.min(lastFrame, schedule[cursor] ?? Infinity, expirations.at(-1) ?? Infinity, lifecycle.nextGuardEndFrame);
+        if (next > frame + 1) {
+          // Advance both native prefixes before the next input can invalidate them.
+          const end = clock.at(next - 1).timeMs;
+          replay?.calculate(end);
+          lowestLife = Math.min(lowestLife, life.at(end));
+          frame = next - 1;
+        }
+      }
     }
     const finalMs = Math.max(musicLengthMs, clock.at(lastFrame + 1).timeMs);
-    replay.calculate(finalMs);
-    const noteTotal = replay.score;
+    replay?.calculate(finalMs);
+    const noteTotal = replay?.score;
     // The reference contains no skill effects, so its note total is invariant
     // under skill order. Fixed-score adapters are deliberately outside it.
     if (withoutSkills) return { baseScore: noteTotal };
-    const score = eventPipeline.apply('fixed_score', noteTotal, { draft, order: skillOrder });
-    if (!Number.isSafeInteger(score) || score < 0) throw new Error('Invalid event fixed score result');
+    const score = stateOnly ? undefined : eventPipeline.apply('fixed_score', noteTotal, { draft, order: skillOrder });
+    if (!stateOnly && (!Number.isSafeInteger(score) || score < 0)) throw new Error('Invalid event fixed score result');
     if (scoreOnly) return score;
+    const { combo: finalCombo, maxCombo, allPerfect, fullCombo } = combo.state;
+    const finalState = { combo: finalCombo, maxCombo, allPerfect, fullCombo, life: life.at(finalMs), lowestLife, totalDamage, recoveryAmount: lifecycle.recoveryAmount,
+      judgementCounts: counts, convertedCount, conversions: [...conversionCounts].map(([effectId, count]) => ({ effectId, count })) };
+    if (summary) return { expectedScore: score, performance: finalState };
     const baseScore = replay.notes.reduce((sum, note) => sum + note.result.baseScore, 0);
     let cumulativeScore = 0;
     const notes = includeTrace ? replay.notes.slice().sort((a, b) => a.scoreIndex - b.scoreIndex).map(({ result, sequence, ...note }) => ({ ...note, ...result,
       cumulativeScore: cumulativeScore += result.score })) : undefined;
-    const { combo: finalCombo, maxCombo, allPerfect, fullCombo } = combo.state;
-    const finalState = { combo: finalCombo, maxCombo, allPerfect, fullCombo, life: life.at(finalMs), lowestLife, totalDamage, recoveryAmount: lifecycle.recoveryAmount,
-      judgementCounts: counts, convertedCount, conversions: [...conversionCounts].map(([effectId, count]) => ({ effectId, count })) };
     return { status: 'estimated', modelVersion: SCORE_MODEL_VERSION, scorePrecision: 'explicit_performance',
       verificationStatus: timeline.verificationStatus, scenario: performance.version === TIMING_PERFORMANCE_VERSION ? 'ordinary_raw_timing_no_assist' : 'ordinary_explicit_judgements_no_assist',
       timingModel: { frameRate: input.frameRate, phaseMs: clock.phaseMs, clock: clock.kind, scoreBucketMs: 40 },
@@ -232,6 +254,9 @@ export function createPerformanceSongCalculator(rules, chart, { performance, fra
     return calculateOrders(draft, { skillOrders: [options.skillOrder ?? input.skillOrder], includeTrace: options.includeTrace })[0];
   }
   return { calculate, calculateOrders, timeline, prepare,
+    // Trial tasks use the actual score and final state. No counterfactual
+    // without skills, per-note detail or serialized replay identity is needed.
+    calculateSummary: (draft, prepared = prepare(draft), { stateOnly = false } = {}) => run(draft, { prepared, summary: true, stateOnly }),
     calculateScore: (draft, prepared = prepare(draft)) => run(draft, { prepared, scoreOnly: true }),
     withPerformance: next => createPerformanceSongCalculator(rules, chart, { performance: next, eventAdapters, _context: { timeline, formation, resolve } }) };
 }

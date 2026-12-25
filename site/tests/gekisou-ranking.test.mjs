@@ -20,6 +20,8 @@ test('ranking section score subtracts whole 40 ms endpoint buckets, not note-ID 
 test('native ties use dense groups, including exact ties with the player', () => {
   assert.equal(rankGekisouSection(section(), [section({combo: 101}), section({combo: 101}), section({combo: 99})], 1), 2);
   assert.equal(rankGekisouSection(section(), [section(), section({combo: 99})], 1), 1);
+  const room = [section({perfectCount: 101}), section(), section({noteScore: 500001}), section({perfectCount: 101})];
+  for (const task of [1, 2, 3]) assert.equal(rankGekisouSection(section(), room, task), 3);
   assert.equal(rankGekisouSection(section(), [1,2,3,4].map(n=>section({combo:100+n})), 1), 5);
 });
 test('opponent input rejects incomplete, fractional, negative or oversized fields', () => {

@@ -1,5 +1,4 @@
 import { createFormalSongCalculator, prepareFormalChart } from './formal-song-score.mjs';
-import { createFormalSkillResolver } from './formal-skills.mjs';
 import { createPerformanceSongCalculator } from './formal-performance-replay.mjs';
 import { createApTimingReplay } from './ap-timing-replay.mjs';
 import { createFrameClock } from './formal-frame-clock.mjs';
@@ -38,11 +37,11 @@ export function apTimingPerformance(timeline, plan, { frameRate = 60, phaseMs = 
  * finite policy model does not enumerate independent per-key AP offsets. */
 export function createApTimingCalculator(rules, chart, { scorePrecision = 'full', eventAdapters = [] } = {}) {
   const timeline = prepareFormalChart(rules, { ...chart, sourceReleaseId: chart.sourceReleaseId ?? rules.sourceReleaseId });
-  const ideal = createFormalSongCalculator(rules, chart, { scorePrecision, eventAdapters, sparseFactors: true });
-  const resolve = createFormalSkillResolver(rules);
+  const ideal = createFormalSongCalculator(rules, chart, { scorePrecision, eventAdapters, sparseFactors: true, timeline });
+  const clocks = new Map();
   const rulesHash = stableSnapshotHash(rules);
   const engine = createPerformanceSongCalculator(rules, chart, {
-    eventAdapters, performance: apTimingPerformance(timeline, { order: [0,1,2,3,4], adjustments: [] }) });
+    eventAdapters, _context: { timeline }, performance: apTimingPerformance(timeline, { order: [0,1,2,3,4], adjustments: [] }) });
   const manual = timeline.events.filter(event => [1,20,40].includes(event.type) && event.kind === 'authored');
   const sources = new Map(chart.notes.map(note => [note.id,note]));
   const windowFor = event => rules.tables.LiveJudgementTiming.find(row => row._assistLevel === 0 && row._noteSimulateJudgement === 5
@@ -56,13 +55,13 @@ export function createApTimingCalculator(rules, chart, { scorePrecision = 'full'
   };
   function calculate(draft, { includeTrace = false } = {}) {
     const regular = ideal.calculate(draft);
-    const skills = resolve(draft);
+    const skills = regular.skills;
     const cumulative = skills.flatMap((skill, slot) => skill.liveEffects.filter(effect => effect.active && effect.cumulative).map(effect => ({ slot, effect })));
     const context = stableSnapshotHash({ version: AP_TIMING_PLAN_VERSION, search: 'cumulative-timing-benefit-v1', rulesHash, chartHash: timeline.chartHash,
       power: regular.power, skills, event: draft.modifiers?.event ?? null });
     const saved = draft.modifiers?.apTimingPlan;
     const prepared = engine.prepare(draft);
-    const scorePolicy = saved ? null : createApTimingReplay(rules, timeline, prepared);
+    const scorePolicy = saved ? null : createApTimingReplay(rules, timeline, prepared, clocks);
     let plan;
     const scores = new WeakMap(), onTimeInputs = [];
     const run = (candidate, condition, trace = false) => {
@@ -92,7 +91,10 @@ export function createApTimingCalculator(rules, chart, { scorePrecision = 'full'
       const rates=[];
       for (const frameRate of frameRates) {
         const outcomes=[];
-        for (const phaseMs of apTimingClocks(frameRate)) for (const biasMs of [-toleranceMs,0,toleranceMs]) {
+        // Bias applies only to moved inputs. On time all three conditions
+        // coincide, and the extrema tie-break selects zero bias.
+        const biases = candidate.adjustments.length ? [-toleranceMs,0,toleranceMs] : [0];
+        for (const phaseMs of apTimingClocks(frameRate)) for (const biasMs of biases) {
           const condition={frameRate,phaseMs,biasMs},score=run(candidate,condition).expectedScore;
           // The robust score is the minimum over ALL conditions. Any one is
           // an upper bound, so a losing prefix safely excludes this policy.

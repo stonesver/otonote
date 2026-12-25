@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import {optimizeChallenge,createChallengeSearchSession} from '../src/lib/challenge-optimizer.mjs';
 import {createTeamDraft} from '../src/lib/team-draft.mjs';
 import {createEventEfficiency} from '../../packages/scoring/scoring-rules/event-efficiency.mjs';
+import {createFormationCalculator} from '../../packages/scoring/scoring-rules/formation-power.mjs';
+import {createEventTeamScoreUpper} from '../src/lib/event-yield-refinement.mjs';
 import {createFormalSongCalculator} from '../../packages/scoring/scoring-rules/formal-song-score.mjs';
 import {createFormalSkillResolver} from '../../packages/scoring/scoring-rules/formal-skills.mjs';
 import {createOrdinaryScoreBound} from '../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
@@ -244,10 +246,13 @@ test('conditional leader uses the attainable member count before enumerating sup
  const event=createEventEfficiency({tables:t,sourceReleaseId:rules.sourceReleaseId,eventId:1});
  const song=createFormalSongCalculator(rules,chart,{eventAdapters:[event.challengeAdapter(rules)]});
  const modifiers={growth:inventory.growth,event:{id:1,sourceReleaseId:rules.sourceReleaseId}};
+ const formation=createFormationCalculator(rules,{eventAdapters:[event.challengeAdapter(rules)]});
+ const pairPower=createEventTeamScoreUpper({teamScoreUpper:power=>power},formation,{...draft,modifiers});
  const maxima={maximumScore:0,expectedScore:0};
  for(const supports of permutations(inventory.supportCardIds)){
   const slots=draft.slots.map((slot,i)=>({...slot,supportCardId:supports[i]}));
   const score=song.calculate({...draft,slots,modifiers});
+  assert.equal(pairPower({...draft,slots,modifiers}),score.power);
   for(const metric of Object.keys(maxima))maxima[metric]=Math.max(maxima[metric],score[metric]);
  }
  for(const [objective,metric] of [['maximum_song_score','maximumScore'],['expected_song_score','expectedScore']]){
@@ -268,4 +273,42 @@ test('a conditional leader conflicting with a required character cannot invalida
  const result=await optimizeChallenge({...f,constraints,maxEvaluations:0});
  assert.equal(result.certifiedSearch.bestProven,true);
  assert.ok(result.results.every(row=>row.draft.slots.every(s=>s.memberCardId!=='member-card-6')));
+});
+
+test('required supports with uneven growth keep a valid score bound even across locked or excluded pairs',async()=>{
+  const f=fixture(2),{rules,chart,draft,inventory}=f;
+  inventory.memberCardIds.pop();
+  inventory.supportCardIds.push('support-card-6');
+  inventory.growth['support-card-6']={level:7,rank:2};
+  draft.modifiers.growth=inventory.growth;
+  draft.modifiers.event={id:1,sourceReleaseId:rules.sourceReleaseId};
+  const event=createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:1});
+  const eventAdapters=[event.challengeAdapter(rules)],leader=draft.slots[2].memberCardId;
+  const input=resolveSearchInput(rules,draft,{scope:'owned',inventory});
+  const [model]=await compilePairingModels(rules,input,{eventAdapters,leaderIds:[leader]});
+  const song=createFormalSongCalculator(rules,chart,{eventAdapters}),resolve=createFormalSkillResolver(rules);
+  const pairSkills=new Map(model.edges.map(({key,member,support})=>[key,
+    resolve({slots:[{memberCardId:member,supportCardId:support}],modifiers:draft.modifiers})[0]]));
+  const all=[];
+  for(const order of permutations(inventory.supportCardIds)){
+    const slots=draft.slots.map((slot,i)=>({...slot,supportCardId:order[i]}));
+    all.push({score:song.calculate({...draft,slots}),supports:order.slice(0,5),
+      keys:slots.map(s=>s.memberCardId+'|'+s.supportCardId)});
+  }
+  for(const metric of ['expectedScore','maximumScore']){
+    const bound=createOrdinaryScoreBound({song,pairSkills,input,metric,legacyFactor:10,jointPowerBound:true});
+    for(const count of [1,3,5])for(const locked of [true,false]){
+      const supportRequired=inventory.supportCardIds.slice(0,count);
+      const required=locked?[all[0].keys[0]]:[],forbidden=locked?[all[0].keys[1]]:[];
+      const state={leader,required,forbidden,supportRequired};
+      const solution=maximumPairing({edges:model.edges,required,forbidden,requiredMembers:[leader],requiredSupports:supportRequired});
+      const legal=all.filter(r=>supportRequired.every(s=>r.supports.includes(s))&&
+        required.every(k=>r.keys.includes(k))&&!forbidden.some(k=>r.keys.includes(k)));
+      const best=Math.max(...legal.map(r=>r.score[metric]));
+      assert.ok(best>0);
+      const value=cutoff=>bound.withCutoff(state,model,solution,()=>draftFromPairing(input,leader,solution.edges),cutoff);
+      assert.ok(value(best)>=best);
+      assert.equal(value(best-1),value(-Infinity),'a surviving partition retains its original priority');
+    }
+  }
 });

@@ -47,7 +47,7 @@ export const gekisouEffectOperators = Object.freeze({
   2000: { score: true, start(e, ctx, timeMs) { ctx.factor(e, scoreRate(e.definition._effectValue), timeMs); } },
   2001: { score: true, needsCumulative: true, update(e, ctx) {
     e.cumulativeRaw += e.cumulativeProgram.increment(ctx.notes);
-    ctx.factor(e, scoreRate(e.cumulativeProgram.value({ ...ctx, count: e.cumulativeRaw })), ctx.timeMs);
+    ctx.factor(e, scoreRate(e.cumulativeProgram.value(ctx, e.cumulativeRaw)), ctx.timeMs);
   } },
   // Same basis-point handles as ordinary life replay. AP has no damage.
   3004: {
@@ -73,9 +73,13 @@ export function compileGekisouCumulative(cumulative, definition, tables, unsuppo
     return target._judgement;
   });
   return {
-    increment: notes => notes.filter(note => targets.includes(note.judgement)).length,
-    value(ctx) {
-      const count = type === 7001 ? ctx.section.combo : ctx.count ?? targets.reduce((sum, target) => sum + (ctx.counts[target] ?? 0), 0);
+    increment(notes) {
+      let count = 0;
+      for (const note of notes) if (targets.includes(note.judgement)) count++;
+      return count;
+    },
+    value(ctx, rawCount = ctx.count) {
+      const count = type === 7001 ? ctx.section.combo : rawCount ?? targets.reduce((sum, target) => sum + (ctx.counts[target] ?? 0), 0);
       return Math.min(definition._maxEffectValue || Infinity,
         Math.min(maximum, Math.floor(count / threshold)) * definition._effectValue);
     },

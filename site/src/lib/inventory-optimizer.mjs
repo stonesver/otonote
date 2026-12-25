@@ -35,10 +35,13 @@ export function compareScoredFormations(candidate, baseline) {
 
 /** Pair weights use identical native arithmetic. Formation-dependent leaders
  * use capped cumulative bonuses as a relaxation, then score actual teams. */
-function reweightModels(models, weight) {
+function reweightModels(models, musicBonuses, sign) {
   const changed = new WeakMap();
   return models.map(model => ({ ...model, rows: model.rows.map(row => {
-    if (!changed.has(row)) changed.set(row, row.map(edge => ({ ...edge, weight: weight(edge) })));
+    if (!changed.has(row)) {
+      const delta = sign * musicBonuses.get(row[0].member);
+      changed.set(row, delta === 0 ? row : row.map(edge => ({ ...edge, weight: edge.weight + delta })));
+    }
     return changed.get(row);
   }) }));
 }
@@ -46,21 +49,27 @@ function reweightModels(models, weight) {
 export async function compilePairingModels(rules, input, { signal, yieldControl, onProgress, eventAdapters = [], pairCache, pairCacheKey, modelCache, leaderIds, groupedRows = false, eventYield = false } = {}) {
   // A fresh token belongs to one optimizer call. Practical seeds and exact
   // refinement share immutable models without copying another full edge matrix.
-  const modelKey = modelCache ? JSON.stringify({ input, leaderIds, groupedRows }) : null, saved = modelCache && jobModels.get(modelCache);
-  if (saved?.rules === rules && saved.key === modelKey && saved.adapters.length === eventAdapters.length
-    && saved.adapters.every((adapter,i) => adapter === eventAdapters[i])) {
-    await yieldControl?.();
-    return signal?.aborted ? null : saved.models;
-  }
-  const remember = grouped => {
-    const models = groupedRows ? grouped : grouped.map(({ rows, ...model }) => {
-      const edges = new Array(rows.length * supports.length);
+  const modelKey = modelCache ? JSON.stringify({ input, leaderIds }) : null, saved = modelCache && jobModels.get(modelCache);
+  // A ceiling witness only needs the shared rows. Build a flat matrix
+  // lazily if the follow-up search actually needs one for each leader.
+  const modelsFor = entry => {
+    if (groupedRows) return entry.grouped;
+    return entry.models ??= entry.grouped.map(({ rows, ...model }) => {
+      const edges = new Array(rows.length * input.inventory.supportCardIds.length);
       let i = 0;
       for (const row of rows) for (const edge of row) edges[i++] = edge;
       return { ...model, edges };
     });
-    if (modelCache) jobModels.set(modelCache, { rules, key: modelKey, adapters: [...eventAdapters], models });
-    return models;
+  };
+  if (saved?.rules === rules && saved.key === modelKey && saved.adapters.length === eventAdapters.length
+    && saved.adapters.every((adapter,i) => adapter === eventAdapters[i])) {
+    await yieldControl?.();
+    return signal?.aborted ? null : modelsFor(saved);
+  }
+  const remember = grouped => {
+    const entry = { rules, key: modelKey, adapters: [...eventAdapters], grouped };
+    if (modelCache) jobModels.set(modelCache, entry);
+    return modelsFor(entry);
   };
   const calculator = createFormationCalculator(rules, { eventAdapters }), members = input.inventory.memberCardIds, supports = input.inventory.supportCardIds;
   const memberRows = new Map(members.map((id) => [id, calculator.card(id, "member")]));
@@ -82,9 +91,9 @@ export async function compilePairingModels(rules, input, { signal, yieldControl,
       musicBonuses.set(member,slot.breakdown.musicType.total+slot.breakdown.musicTag.total);
       onProgress?.({phase:'pair_weights',completed:i+1,total:members.length});await yieldControl?.();
     }
-    return remember(reweightModels(cached.models, edge=>edge.weight+musicBonuses.get(edge.member)));
+    return remember(reweightModels(cached.models, musicBonuses, 1));
   }
-  const weights = eventYield ? calculator.eventPairWeights(input.draft) : null;
+  const weights = eventYield || !eventAdapters.length ? calculator.eventPairWeights(input.draft) : null;
   const musicBonuses=new Map();
   for (const [i, member] of members.entries()) {
     if (signal?.aborted) return null;
@@ -120,7 +129,7 @@ export async function compilePairingModels(rules, input, { signal, yieldControl,
   }
   // Song/type bonuses use only the member base, independently of support and
   // leader. This optional job cache is only used with the audited event adapter.
-  if(cacheKey!=null)pairCache?.set(cacheKey,{models:reweightModels(models,edge=>edge.weight-musicBonuses.get(edge.member))});
+  if(cacheKey!=null)pairCache?.set(cacheKey,{models:reweightModels(models, musicBonuses, -1)});
   return remember(models);
 }
 

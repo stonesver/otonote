@@ -173,3 +173,22 @@ test('unsupported conversion targets fail explicitly instead of using the ordina
   r.tables.SupportSkillEffect.find(row=>row._supportSkillID===31&&row._level===1)._effectValue=6;
   assert.throws(()=>createPerformanceSongCalculator(r,c,{performance:p}).calculate(d),/Unsupported judgement conversion/);
 });
+
+test('trial summaries preserve late combo resets, recovery and conversion across teams', () => {
+  const { r, c, d, p } = fixture([200, 400, 700, 1000, 1100, 1200, 1300, 6001, 10200, 10400]);
+  r.tables.SupportCard.find(row => row._id === 1)._supportSkillId01 = 31;
+  r.tables.SupportCard.find(row => row._id === 2)._supportSkillId01 = 51;
+  p.judgements.forEach((note, i) => note.judgement = i < 3 ? 1 : 4);
+  p.judgements[2].inputFrame = p.judgements[5].inputFrame + 1;
+  const swapped = structuredClone(d);
+  [swapped.slots[0].supportCardId, swapped.slots[1].supportCardId] = ['support-card-2', 'support-card-1'];
+  const calculator = createPerformanceSongCalculator(r, c, { performance: p });
+  for (const team of [d, swapped, d]) {
+    const dense = calculator.calculate(team, { includeTrace: true });
+    const prepared = calculator.prepare(team);
+    assert.equal(calculator.calculateScore(team, prepared), dense.expectedScore);
+    const { skillOrder, version, eventCount, ...performance } = dense.performance;
+    assert.deepEqual(calculator.calculateSummary(team, prepared), { performance, expectedScore: dense.expectedScore });
+    assert.deepEqual(calculator.calculateSummary(team, prepared, { stateOnly: true }).performance, performance);
+  }
+});

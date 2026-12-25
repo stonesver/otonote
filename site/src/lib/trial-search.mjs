@@ -4,11 +4,13 @@ import {createGridPairingFactory,createMaximumPairing} from './scoring-rules/max
 import {createFormationCalculator} from './scoring-rules/formation-power.mjs';
 import {createFormalSkillResolver} from './scoring-rules/formal-skills.mjs';
 import {createPerformanceSongCalculator} from './scoring-rules/formal-performance-replay.mjs';
-import {compileGekisouEffects,createGekisouSongCalculator,gekisouOrderSeed} from './scoring-rules/gekisou-song-score.mjs';
+import {prepareFormalChart} from './scoring-rules/formal-song-score.mjs';
+import {compileGekisouEffects,createGekisouSongCalculator,createGekisouTeamResolver,gekisouOrderSeed} from './scoring-rules/gekisou-song-score.mjs';
 import {createFrameClock,skillEndFrame} from '../../../packages/scoring/scoring-rules/formal-frame-clock.mjs';
 import {createTimingJudgementResolver,createPerformanceScenario} from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
 import {UnsupportedSkillMechanismError} from '../../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
 import {createEventEfficiency} from './scoring-rules/event-efficiency.mjs';
+import {createEventPipeline} from './scoring-rules/event-rules.mjs';
 import {fixedTeamDraft} from './fixed-team-score.mjs';
 import {summarizeTrials,taskValue} from './trial-tasks.mjs';
 
@@ -24,12 +26,13 @@ export function helpsTrialJudgement(task,effect){
 // level, weighted by the fraction of the target section its window can cover.
 // Full LIFE is only the seed assumption. Scoring still uses the player's replay.
 function justSeed(rules,input,durationMs){
+  const power=createFormationCalculator(rules);
   const cache=new Map();
   const bands=new Map(rules.tables.Character.map(c=>[c._id,c._bandID]));
   return (slot,member)=>{
     const a=slot.memberCardId,b=slot.supportCardId+':'+bands.get(member._characterID);
     if(!cache.has(a)||!cache.has(b)){
-      const effects=compileGekisouEffects(rules,{slots:[slot],modifiers:input.draft.modifiers},false,[3]);
+      const effects=compileGekisouEffects(rules,{slots:[slot],modifiers:input.draft.modifiers},false,[3],power);
       let count=0,utility=0;
       for(const e of effects){
         if(!e.active)continue;
@@ -45,7 +48,7 @@ function justSeed(rules,input,durationMs){
   };
 }
 
-function focusFor(rules,input,tasks,excluded,just,row,score){
+function focusFor(rules,input,tasks,excluded,just,row,score,pairFeatures=new Map()){
   const power=createFormationCalculator(rules);
   const resolve=createFormalSkillResolver(rules,{dynamic:true});
   const byId=rows=>new Map(rows.map(row=>[row._id,row._gekisouMissionType]));
@@ -57,21 +60,13 @@ function focusFor(rules,input,tasks,excluded,just,row,score){
   const cache=new Map();
   const life=tasks.some(t=>t.kind===156);
   const maxRecovery=life?rules.tables.SupportSkillEffect.reduce((max,e)=>e._skillEffectType===3001?Math.max(e._effectValue,max):max,0):0;
-  return edge=>{
-    if(cache.has(edge.key))return cache.get(edge.key);
-    const member=power.card(edge.member,'member'),support=power.card(edge.support,'support');
+  // Growth, bands and trial objectives are fixed for the whole request.
+  // Reuse supported pairs across charts. Count rejected pairs separately
+  // in each lineup search and apply chart-specific coverage and JUST time.
+  function features(slot){
+    const member=power.card(slot.memberCardId,'member'),support=power.card(slot.supportCardId,'support');
     const skills=[members.get(member._gekisouSkillID),supports.get(support._gekisouSupportSkillId01),supports.get(support._gekisouSupportSkillId02)];
-    const slot={memberCardId:edge.member,supportCardId:edge.support};
-    let effects,boost=0;
-    try{
-      effects=resolve({slots:[slot],modifiers:input.draft.modifiers})[0].supportEffects;
-      if(just)boost=just(slot,member);
-    }catch(error){
-      if(!(error instanceof UnsupportedSkillMechanismError))throw error;
-      cache.set(edge.key,null);
-      excluded.set(edge.support,(excluded.get(edge.support)??0)+1);
-      return null;
-    }
+    const effects=resolve({slots:[slot],modifiers:input.draft.modifiers})[0].supportEffects;
     const recovery=effects.reduce((sum,e)=>sum+(e.type===3001&&e.active?e.value:0),0);
     // For this seed prioritize guard duration (in tenths of a second),
     // breaking ties by total recovery and then power.
@@ -81,9 +76,26 @@ function focusFor(rules,input,tasks,excluded,just,row,score){
     const convert=tasks.filter(task=>effects.some(e=>helpsTrialJudgement(task,e))).length;
     const value=Number(life&&heal)+convert
       +skills.filter(m=>focus.includes(m)).length;
-    const coverage=missions.reduce((sum,m)=>sum+skills.filter(s=>s===m).length,0);
     const correction=judgement?effects.reduce((n,e)=>n+(helpsTrialJudgement(judgement,e)?e.limitCount||1:0),0):0;
-    const stats={value,heal,boost,recovery,guard,coverage,correction,section:skills[0]};
+    return {member,skills,value,heal,recovery,guard,correction,section:skills[0],boost:0,coverage:0};
+  }
+  return edge=>{
+    if(cache.has(edge.key))return cache.get(edge.key);
+    if(!just&&!missions.length&&pairFeatures.has(edge.key))return pairFeatures.get(edge.key);
+    const slot={memberCardId:edge.member,supportCardId:edge.support};
+    let stats=null;
+    try{
+      if(!pairFeatures.has(edge.key))pairFeatures.set(edge.key,features(slot));
+      const base=pairFeatures.get(edge.key);
+      if(!just&&!missions.length)return base;
+      const boost=just?just(slot,base.member):0;
+      let coverage=0;
+      for(const mission of missions)for(const skill of base.skills)if(skill===mission)coverage++;
+      stats={...base,boost,coverage};
+    }catch(error){
+      if(!(error instanceof UnsupportedSkillMechanismError))throw error;
+      excluded.set(edge.support,(excluded.get(edge.support)??0)+1);
+    }
     cache.set(edge.key,stats);
     return stats;
   };
@@ -92,7 +104,8 @@ function focusFor(rules,input,tasks,excluded,just,row,score){
 const hasScoreGoal=({mode,tasks})=>mode==='gekisou'&&tasks.some(t=>t.kind===123||t.kind===99);
 
 function trialTeam(input,leader,edges){
-  const team=draftFromPairing(input,leader,edges);
+  const team=draftFromPairing(input,leader,edges,true);
+  team.modifiers={...team.modifiers};
   const ids=edges.flatMap(e=>[e.member,e.support]);
   team.modifiers.growth=Object.fromEntries(ids.filter(id=>team.modifiers.growth?.[id]).map(id=>[id,team.modifiers.growth[id]]));
   if(team.modifiers.planningResult?.actualGrowth){
@@ -318,7 +331,7 @@ function* fitConverters({input,pool,ids,priority,resolvePair,sample}){
   }
 }
 
-async function candidates(rules,request,row,eventAdapters,pairCache){
+async function candidates(rules,request,row,eventAdapters,{pairCache,pairFeatures}={}){
   const {tasks,mode,draft,scope,inventory,bandId,allHeal}=request;
   const next=fixedTeamDraft(draft,row);
   if(scope==='owned'){
@@ -332,36 +345,57 @@ async function candidates(rules,request,row,eventAdapters,pairCache){
     return {teams:[next],excluded:[]};
   }
   const input=resolveSearchInput(rules,next,{scope,inventory,constraints:bandId?{bandId}:{}});
-  // Without an event adapter the member, support and captain bonuses
-  // separate. Trial-only songs still use their event-specific slot formula.
-  const models=await compilePairingModels(rules,input,{eventAdapters,pairCache,pairCacheKey:mode,eventYield:mode!=='trial'});
+  // The trial adapter adjusts member and support values independently.
+  const models=await compilePairingModels(rules,input,{eventAdapters,pairCache,pairCacheKey:mode,eventYield:true,groupedRows:true});
   const excluded=new Map();
   const just=row.justDurationMs?justSeed(rules,input,row.justDurationMs):null;
   const score=hasScoreGoal(request);
-  const focus=focusFor(rules,input,tasks,excluded,just,row,score);
+  const focus=focusFor(rules,input,tasks,excluded,just,row,score,pairFeatures);
   const life=tasks.some(t=>t.kind===156);
   const requireHeal=allHeal&&life;
   const seeds=[];
-  const priority=1+5*models.reduce((bound,m)=>m.edges.reduce((max,e)=>Math.max(max,e.weight),bound),0);
+  // A member row is shared by every captain giving it the same bonus.
+  // Inspect each row once and flatten only the captain currently being solved.
+  const rows=new Map();
+  let maxWeight=0;
+  for(const model of models)for(const row of model.rows){
+    if(rows.has(row))continue;
+    const features=[],edges=[];
+    for(const edge of row){
+      maxWeight=Math.max(maxWeight,edge.weight);
+      const info=focus(edge);
+      if(!info||(requireHeal&&!info.heal))continue;
+      edges.push(edge);
+      features.push(info);
+    }
+    rows.set(row,{features,edges});
+  }
+  const priority=1+5*maxWeight;
   const goals=['value','power'];
   if(score)goals.push('coverage');
   if(just)goals.push('boost');
   if(life)goals.push('recovery');
   if(life&&!requireHeal)goals.push('guard');
   const grid=createGridPairingFactory({compact:false});
+  const costs=new Float64Array(input.inventory.memberCardIds.length*input.inventory.supportCardIds.length);
+  // Each solve finishes synchronously and returns the selected edge
+  // objects. Reuse the flat buffers across leaders without copying them.
+  const features=[],edges=[];
   for(const model of models){
-    const features=[];
-    const edges=model.edges.filter(edge=>{
-      const info=focus(edge);
-      if(!info||(requireHeal&&!info.heal))return false;
-      features.push(info);
-      return true;
-    });
+    let complete=true,count=0;
+    for(const row of model.rows){
+      const eligible=rows.get(row);
+      if(eligible.edges.length!==row.length)complete=false;
+      for(let i=0;i<eligible.edges.length;i++){
+        edges[count]=eligible.edges[i];
+        features[count++]=eligible.features[i];
+      }
+    }
+    features.length=edges.length=count;
     // Keep the original tie order. Only complete, unfiltered grids share topology.
-    const solve=edges.length===model.edges.length?grid(edges,[model.leader],[]):
+    const solve=complete?grid(edges,[model.leader],[]):
       createMaximumPairing({edges,requiredMembers:[model.leader]});
-    model.edges=edges;
-    const weights=new Float64Array(edges.length);
+    const weights=costs.subarray(0,edges.length);
     for(const goal of goals){
       if(goal==='guard'&&!features.some(f=>f.guard>f.recovery))continue;
       if(goal!=='power')for(let i=0;i<edges.length;i++)weights[i]=edges[i].weight+priority*features[i][goal];
@@ -385,62 +419,84 @@ async function candidates(rules,request,row,eventAdapters,pairCache){
   const luck=tasks.some(t=>t.section===2)?luckMembers(rules,input):null;
   if(luck||tasks.some(t=>t.kind===157)||(tasks.length>1&&tasks.some(t=>t.section))){
     const leaders=new Set(teams.map(t=>t.slots[2].memberCardId));
-    const byLeader=new Map(models.filter(m=>leaders.has(m.leader)).map(m=>[m.leader,m.edges]));
+    const byLeader=new Map(models.filter(m=>leaders.has(m.leader)).map(m=>[m.leader,m.rows.flatMap(row=>rows.get(row).edges)]));
     refinement={input,byLeader,focus,priority,luck};
   }
   return {teams,refinement,excluded:[...excluded].map(([supportId,pairs])=>({supportId,pairs}))};
+}
+
+function trialAdapters(rules,{mode,tasks}){
+  if(mode!=='trial')return [];
+  const model=createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:tasks[0].eventId});
+  return [model.challengeAdapter(rules)];
 }
 
 // A job has one account, formation scope, live mode and set of goals.
 // Pairing depends on song bonuses, mission coverage and the JUST window.
 // Only reuse the lineup search. Replay every chart with its own notes.
 export function createTrialEvaluator(rules,request){
-  const pairCache=new Map(),lineups=new Map();
+  const pairCache=new Map(),lineups=new Map(),pairFeatures=new Map();
   const music=new Map(rules.tables.LiveMusic.map(m=>['music-'+m._id,m]));
   const coverage=hasScoreGoal(request);
-  return (row,chart)=>{
-    const song=music.get(row.trackId);
+  const resolveTeam=request.mode==='gekisou'?createGekisouTeamResolver(rules):null;
+  let eventAdapters,pipeline;
+  return (row,chart,timeline)=>{
+    // TryMusic can assign different attributes to otherwise identical
+    // songs. Key lineups by the same song context used to score power.
+    eventAdapters??=trialAdapters(rules,request);
+    pipeline??=createEventPipeline(rules,request.mode==='trial'
+      ?{id:request.tasks[0].eventId,sourceReleaseId:rules.sourceReleaseId}:null,eventAdapters);
+    const song=pipeline.apply('song_context',music.get(row.trackId));
     const key=JSON.stringify([song._musicType,song._bestMusicTagIDs,row.justDurationMs,
       coverage?[song._gekisouMission1,song._gekisouMission2,song._gekisouMission3].sort():null]);
-    return evaluateTrialChart(rules,request,row,chart,{pairCache,lineups,key});
+    return evaluateTrialChart(rules,request,row,chart,{pairCache,pairFeatures,lineups,key,timeline,resolveTeam,eventAdapters});
   };
 }
 
 export async function evaluateTrialChart(rules,request,row,chart,cache){
   const {mode,tasks,profile='steady'}=request;
   const estimateScore=hasScoreGoal(request);
-  const eventAdapters=mode==='trial'?[createEventEfficiency({tables:rules.tables,sourceReleaseId:rules.sourceReleaseId,eventId:tasks[0].eventId}).challengeAdapter(rules)]:[];
+  const eventAdapters=cache?.eventAdapters??trialAdapters(rules,request);
   let search=cache?.lineups.get(cache.key);
-  if(!search){
-    search=candidates(rules,request,row,eventAdapters,cache?.pairCache);
-    cache?.lineups.set(cache.key,search);
+  if(!search)search=candidates(rules,request,row,eventAdapters,cache);
+  if(cache){
+    // Refinement holds thousands of edges per captain. Adjacent charts
+    // reuse lineups, but a long trial must not retain a matrix per song.
+    const {lineups,key}=cache;
+    lineups.delete(key);
+    lineups.set(key,search);
+    // Gekisou score searches also retain chart-specific mission coverage
+    // per pair. Keep fewer of these larger candidate sets alive.
+    if(lineups.size>(estimateScore?2:4))lineups.delete(lineups.keys().next().value);
   }
   const {teams,excluded,refinement}=await search;
-  let timeline,freeBase;
+  const timeline=cache?.timeline??prepareFormalChart(rules,{...chart,sourceReleaseId:chart.sourceReleaseId??rules.sourceReleaseId});
+  const resolveTeam=mode==='gekisou'?cache?.resolveTeam??createGekisouTeamResolver(rules):null;
+  const stateOnly=!tasks.some(t=>t.kind===123||t.kind===99);
+  let freeBase;
   const performances=[];
   const players=Array.from({length:5},(_,i)=>{
-    const performance=createPerformanceScenario(rules,chart,{profile,...request.custom},i);
+    const performance=createPerformanceScenario(rules,chart,{profile,...request.custom},i,timeline);
     performance.skillOrder=performance.skillOrder.map(j=>(j+i)%5);
     performances.push(performance);
     if(mode==='gekisou'){
       const rank=request.sectionRank??3;
-      const calc=createGekisouSongCalculator(rules,chart,{performance,scenario:{ranks:[rank,rank,rank]}});
-      timeline=calc.timeline;
+      const calc=createGekisouSongCalculator(rules,chart,{performance,timeline,resolveTeam,scenario:{ranks:[rank,rank,rank]}});
       if(estimateScore){
         // Only the whole-song free score is displayed. Share the formation
         // across rounds and skip both unused reference breakdowns.
-        const free=freeBase?freeBase.withPerformance(performance):createPerformanceSongCalculator(rules,chart,{performance});
+        const free=freeBase?freeBase.withPerformance(performance):createPerformanceSongCalculator(rules,chart,{performance,_context:{timeline}});
         freeBase??=free;
         return (team,prepared)=>{
-          const sample=calc.replaySample(team,{seed:gekisouOrderSeed(i),includeReference:false});
+          const sample=calc.calculateTrial(team,gekisouOrderSeed(i),stateOnly);
           return {...sample,freeScore:free.calculateScore(team,prepared)};
         };
       }
-      return team=>calc.replaySample(team,{seed:gekisouOrderSeed(i),includeReference:false});
+      return team=>calc.calculateTrial(team,gekisouOrderSeed(i),stateOnly);
     }
-    const calc=createPerformanceSongCalculator(rules,chart,{performance,eventAdapters});
-    timeline=calc.timeline;
-    return team=>calc.calculate(team);
+    const calc=freeBase?freeBase.withPerformance(performance):createPerformanceSongCalculator(rules,chart,{performance,eventAdapters,_context:{timeline}});
+    freeBase??=calc;
+    return (team,prepared)=>calc.calculateSummary(team,prepared,{stateOnly});
   });
   const results=[],nearest=new Map();
   const task=tasks.find(t=>t.kind===157);

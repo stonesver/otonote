@@ -56,8 +56,10 @@ export function createArenaSkillPolicy(rules, input, settings, mission = 3) {
 /** Partition card choices only when a count bound is violated. Every valid
  * team omits at least one offending card; required prefixes make branches
  * disjoint. Matching remains the existing exact character/pairing solver. */
-export async function matchArenaSkills(options, policy, yieldControl) {
-  if (!policy?.limits.length) return maximumPairing(options);
+export async function matchArenaSkills(options, policy, yieldControl, grid) {
+  if (!policy?.limits.length) return grid
+    ? grid(options.edges, options.requiredMembers, options.requiredSupports)(options.weight)
+    : maximumPairing(options);
   const { limits, has } = policy;
   const edges = options.edges.filter(edge => limits.every(({ kind, role, min, max }) =>
     (max !== 0 || !has(edge[kind], role)) && (min !== 5 || has(edge[kind], role))));

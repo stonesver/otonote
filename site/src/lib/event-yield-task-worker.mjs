@@ -17,15 +17,20 @@ self.addEventListener('message',async({data})=>{
   self.postMessage({id,type:'request',key});
  });
  try{
-  const {rules,eventId,input,kind}=task,store=createEventSearchStore(),caches=new Map(),keys=new Map();
+  const {rules,eventId,input,kind}=task,store=createEventSearchStore(),caches=new Map();
   const candidates=kind==='challenge'?[task.candidate]:task.candidates;
-  const getScoreCache=async(c,mode,stage,chart)=>{
+  // One task uses one event stage. Only its chart digest changes.
+  const partition=await eventSearchPartition(rules,eventId,input);
+  const getScoreCache=async(c,mode,_stage,chart)=>{
    if(!caches.has(c.id)){
-    const base=await eventSearchPartition(rules,eventId,stage)+':'+mode+':'+await searchDigest({chart});
+    const base=partition+':'+mode+':'+await searchDigest({chart});
     const key=kind==='group'?base+':parallel:'+task.goal:base;
-    caches.set(c.id,new Map([...(await store.get(base)??[]),...(key!==base?await store.get(key)??[]:[])]));keys.set(c.id,key);
+    const [saved,extra]=await store.getMany(base===key?[base]:[base,key]);
+    const cache=new Map(saved??[]);
+    if(extra)for(const [id,score] of extra)cache.set(id,score);
+    caches.set(c.id,{key,cache,size:cache.size,context:cache.get('$context')});
    }
-   return caches.get(c.id);
+   return caches.get(c.id).cache;
   };
   // Let the worker service pending events without a nested timer delay.
   const sleep=globalThis.scheduler?.yield?()=>globalThis.scheduler.yield():undefined;
@@ -65,7 +70,11 @@ self.addEventListener('message',async({data})=>{
    result=await proveEventYieldGroups({rules,eventId,input,candidates,goal:task.goal,challengeRows:task.challengeRows,initialRows:task.initialRows,
     candidateCache,challengePlanCache,loadChart,getScoreCache,yieldControl,onProgress,individualProofs:task.individualProofs===true,allowForeignSeeds:task.allowForeignSeeds===true});
   }else throw Error('Unknown parallel calculation task');
-  for(const [chartId,cache] of caches)await store.put(keys.get(chartId),[...cache]);
+  // Scores are appended within a context. A new context can replace
+  // the same number of entries, so compare its marker as well.
+  for(const {key,cache,size,context} of caches.values()){
+   if(cache.size!==size||cache.get('$context')!==context)await store.put(key,[...cache]);
+  }
   self.postMessage({id,type:'result',result});
  }catch(error){self.postMessage({id,type:'error',message:error.message});}
 });

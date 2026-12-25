@@ -1,12 +1,13 @@
 import { searchArenaTeams } from './arena-team-search.mjs';
-import { createArenaCandidateEvaluator } from './arena-team-parallel.mjs';
+import { createArenaCandidateEvaluator, createArenaLuckWorkers } from './arena-team-parallel.mjs';
 import { createCalculationScheduler } from './calculation-scheduler.mjs';
-import { createCalculationWorkerPool } from './calculation-worker-pool.mjs';
 import { createLuckEvaluator } from './arena-luck-evaluator.mjs';
 let luck;
 self.onmessage = async ({ data: { type, requestId, payload, workers = 1 } }) => {
   if (type === 'stop') { luck?.stop(); return; }
-  const candidates = createArenaCandidateEvaluator({ size: workers,
+  const memory = globalThis.navigator?.deviceMemory;
+  const size = memory <= 2 ? 1 : Math.max(1, Math.min(4, workers));
+  const candidates = createArenaCandidateEvaluator({ size,
     createWorker: () => new Worker(new URL('./arena-team-task-worker.mjs', import.meta.url), { type: 'module' }) });
   try {
     if (type === 'continue') {
@@ -19,13 +20,9 @@ self.onmessage = async ({ data: { type, requestId, payload, workers = 1 } }) => 
       yieldControl, onLuckSession: session => { luck = session; },
       onSnapshot: result => self.postMessage({ type: 'snapshot', requestId, result }),
       luckOptions: { createEvaluator: input => {
-        const size = Math.max(1, Math.min(8, workers));
         if (size === 1) { const evaluate = createLuckEvaluator(input); return { run: task => evaluate(task, { yieldControl }), width: 1, close() {} }; }
-        const pool = createCalculationWorkerPool({ size, createWorker: () => {
-          const worker = new Worker(new URL('./arena-luck-task-worker.mjs', import.meta.url), { type: 'module' });
-          worker.postMessage({ type: 'initialize', input }); return worker;
-        } });
-        return { run: task => pool.run(task), width: size, close: () => pool.close() };
+        return createArenaLuckWorkers(input, { size,
+          createWorker: () => new Worker(new URL('./arena-luck-task-worker.mjs', import.meta.url), { type: 'module' }) });
       } },
       evaluateCandidates: candidates.evaluate });
     self.postMessage({ type: 'result', requestId, result });

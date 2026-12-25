@@ -23,7 +23,7 @@ export function createEventYieldParallel({rules,eventId,input,onMessage,loadChar
  if(size<2)return {close(){}};
  // Keep the same chart partitions and seed order when fewer jobs run at once.
  // Each active task owns a full scoring heap, including native replay buffers.
- const workerLimit=Math.min(2,size);
+ const workerLimit=memory>0&&memory<=2?1:Math.min(2,size);
  // Shards walk different orders. Share the coordinator's URL cache without
  // moving its serial lookahead window back and forth between concurrent jobs.
  const onRequest=analysisDataUrl=>loadChart({analysisDataUrl},{prefetch:false});
@@ -54,7 +54,7 @@ export function createEventYieldParallel({rules,eventId,input,onMessage,loadChar
    const partitions=chartPartitions(rules,candidates,individualProofs?size*2:1);
    // Only independent chart proofs may use a larger pool on high-memory
    // devices. Keep their partition and seed order independent of the cap.
-   const limit=individualProofs&&memory>=32?Math.min(size,8):workerLimit;
+   const limit=individualProofs&&memory>=32?Math.min(size,4):workerLimit;
    // Workers rebuild growth, scores and rewards. Send only the formation
    // and fields used to validate and sort seeds before that replay.
    const seeds=initialRows.map(({draft,orderCount,reward,song,total})=>({draft:{slots:draft.slots},orderCount,

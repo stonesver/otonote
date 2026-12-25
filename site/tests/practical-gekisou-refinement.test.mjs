@@ -49,8 +49,12 @@ test('a large pool retains competitive high-ID replacements instead of spending 
   const witness={...input.draft,slots:[52,51,55,53,54].map((id,i)=>({memberCardId:`member-card-${id}`,
     supportCardId:`support-card-${[54,59,52,53,56][i]}`}))};
   const expected=createCandidateEvaluator(input).score(witness).value;
-  const result=await optimizePractical(input);
+  const cache={candidateCache:new Map(),candidateCacheKey:'multiple-leaders'};
+  const result=await optimizePractical({...input,...cache});
   assert.ok(result.results[0].value>=expected);
+  const reused=await optimizePractical({...input,...cache});
+  assert.equal(reused.practical.candidateCacheHit,true);
+  assert.deepEqual(reused.results,result.results);
   assert.ok(result.practical.refined+result.practical.verified<=24);
 });
 test('stopping during score refinement never presents a screening score as a final result',async()=>{

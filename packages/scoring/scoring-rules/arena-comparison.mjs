@@ -1,19 +1,22 @@
 import { compareGekisouSection } from './gekisou-ranking.mjs';
-import { gekisouRankingBonus } from './gekisou-rules.mjs';
+import { createGekisouRankBonuses } from './gekisou-rules.mjs';
 
 export function arenaRankingSample(rules, sample, missions, participantCount, sectionCache) {
-  return { noteScore: sample.noteScore, sections: sample.sections.map((section, j) => {
+  return createArenaRankingSampler(rules, missions, participantCount)(sample, sectionCache);
+}
+
+export function createArenaRankingSampler(rules, missions, participantCount) {
+  const bonuses = createGekisouRankBonuses(rules, missions, participantCount);
+  return (sample, sectionCache) => ({ noteScore: sample.noteScore, sections: sample.sections.map((section, j) => {
     // Different skill orders frequently produce the same section result.
     // Share the read-only tuple and its bonuses, never the sample position.
     const cache = sectionCache?.[j], prior = cache?.get(section.noteScore);
     if (prior && prior.combo === section.combo && prior.perfectCount === section.perfectCount &&
         prior.just === section.just && prior.luckPoints === section.luckPoints) return prior;
-    const ranked = { ...section, bonuses: Array.from({ length: participantCount }, (_, i) => gekisouRankingBonus(rules, {
-      missions, sectionIndex: section.index, rank: i + 1, sectionScore: section.noteScore
-    }).additionalScore) };
+    const ranked = { ...section, bonuses: bonuses(section.index, section.noteScore) };
     cache?.set(section.noteScore, ranked);
     return ranked;
-  }) };
+  }) });
 }
 
 /** Pairwise envelope over shared opponents. Higher task/score/perfect tuples

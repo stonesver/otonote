@@ -1,12 +1,12 @@
 import { createFrameClock, skillEndFrame } from './formal-frame-clock.mjs';
-import { createScoreReplay } from './formal-score-replay.mjs';
+import { createScoreReplay, compareScoreFactors, createIdealFactorReplay } from './formal-score-replay.mjs';
 import { createOrdinarySkillLifecycle } from './formal-performance-state.mjs';
 import { calculateFormalNoteCore } from './formal-note-core.mjs';
 import { createTimingJudgementResolver } from './performance-scenarios.mjs';
 
 /** Score generated AP policies without exporting and parsing a judgement file
  * for every order/clock. Null delegates to explicit performance replay. */
-export function createApTimingReplay(rules, timeline, { power, skills, pipeline }) {
+export function createApTimingReplay(rules, timeline, { power, skills, pipeline }, clocks = new Map()) {
   const { events, skillTimes, convertedNoteCount, difficultyFactor } = timeline;
   const perfect = rules.tables.LiveJudgementParameter.find(row => row._noteSimulateJudgement === 5);
   const setting = key => Number(rules.tables.LiveSettings.find(row => row._key === key)?._value);
@@ -37,8 +37,7 @@ export function createApTimingReplay(rules, timeline, { power, skills, pipeline 
     if (!groups.has(key)) groups.set(key, new Map());
     return { ...event, judgement: 5, values: groups.get(key), frame: 0 };
   });
-  function scoreNote(note, state) {
-    const factor = Math.fround(state.general + state.perfect);
+  function scoreAt(note, factor) {
     let result = note.values.get(factor);
     if (!result) {
       result = calculateFormalNoteCore({ ...common, noteFactorPercent: note.weight,
@@ -47,22 +46,20 @@ export function createApTimingReplay(rules, timeline, { power, skills, pipeline 
     }
     return result;
   }
+  const scoreNote = (note, state) => scoreAt(note, Math.fround(state.general + state.perfect));
+  const factors = new Float32Array(notes.length);
+  const independent = !skills.some(s => s.liveEffects.some(e => e.cumulative || e.release?.includes(5)));
   const musicLengthMs = Math.max(events.at(-1).timeMs, ...skillTimes);
   const life = { at: () => maximumLife, add: () => {} };
   const frameNotes = [];
   return ({ order, adjustments }, { frameRate, phaseMs = 0, biasMs = 0 }) => {
-    const clock = createFrameClock({ frameRate, phaseMs });
-    for (const note of notes) note.frame = clock.indexAt(note.timeMs);
-    for (const row of adjustments) {
-      const note = notes[row.scoreIndex], timingOffsetMs = row.timingOffsetMs + biasMs;
-      if (judge({ ...note, timingOffsetMs }) !== 5) return null;
-      note.frame = clock.indexAt(note.timeMs + timingOffsetMs);
-    }
-    const inputs = adjustments.length ? notes.slice().sort((a,b) => a.frame - b.frame) : notes;
-    if (inputs.at(-1).frame >= 100000) return null;
-    const replay = createScoreReplay({ musicLengthMs, retainNotes: false, scoreNote });
+    const key = frameRate + '/' + phaseMs;
+    if (!clocks.has(key)) clocks.set(key, { clock: createFrameClock({ frameRate, phaseMs }) });
+    const schedule = clocks.get(key), { clock } = schedule;
+    const onTime = independent && !adjustments.length;
+    const replay = onTime ? null : createScoreReplay({ musicLengthMs, retainNotes: false, scoreNote });
     const lifecycle = createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder: order, clock, life,
-      skillEndFrame, onFactor: replay.addFactor });
+      skillEndFrame, trace: false, onFactor: replay?.addFactor });
     const boundaries = [0];
     let firstCount = Infinity, lastCount = -1;
     for (const [position, start] of skillTimes.entries()) {
@@ -78,6 +75,27 @@ export function createApTimingReplay(rules, timeline, { power, skills, pipeline 
       }
     }
     boundaries.sort((a,b) => a-b);
+    if (onTime) {
+      // Without a count or PERFECT release, only activation and expiry
+      // can emit commands. The ordinary ideal replay still handles every
+      // arrival and float32 rewind using this exact clock phase.
+      if (clock.indexAt(notes.at(-1).timeMs) >= 100000) return null;
+      for (let i=0;i<boundaries.length;i++) if (boundaries[i]!==boundaries[i-1]) lifecycle.advance(boundaries[i]);
+      schedule.replay ??= createIdealFactorReplay(events, frameRate, clock);
+      schedule.replay(lifecycle.commands.sort(compareScoreFactors), factors);
+      let score=0;
+      for (let i=0;i<notes.length;i++) score+=scoreAt(notes[i], factors[i]).score;
+      return score;
+    }
+    schedule.frames ??= Int32Array.from(events, e => clock.indexAt(e.timeMs));
+    for (let i=0;i<notes.length;i++) notes[i].frame=schedule.frames[i];
+    for (const row of adjustments) {
+      const note = notes[row.scoreIndex], timingOffsetMs = row.timingOffsetMs + biasMs;
+      if (judge({ ...note, timingOffsetMs }) !== 5) return null;
+      note.frame = clock.indexAt(note.timeMs + timingOffsetMs);
+    }
+    const inputs = adjustments.length ? notes.slice().sort((a,b) => a.frame - b.frame) : notes;
+    if (inputs.at(-1).frame >= 100000) return null;
     let i = 0, j = 0, frame = 0;
     while (i < inputs.length || j < boundaries.length) {
       frame = Math.min(inputs[i]?.frame ?? Infinity, boundaries[j] ?? Infinity);

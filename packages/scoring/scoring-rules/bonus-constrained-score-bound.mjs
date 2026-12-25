@@ -26,22 +26,43 @@ export function createBonusConstrainedScoreBound({coefficients,spans,profileFor,
 }
 
 // Keep the hot numeric accumulator outside the closures retained by probes.
-function fillGains(available,gains,gainFor){
+function fillGains(available,gains,gainFor,gainIndex,profileGains){
   let largest=0;
   for(let i=0;i<available.length;i++){
-    const gain=gainFor(available[i]);if(!Number.isFinite(gain)||gain<0)return -1;
-    gains[i]=gain;largest=Math.max(largest,gain);
+    const edge=available[i];
+    if(profileGains){
+      const index=gainIndex(edge);
+      if(Number.isNaN(profileGains[index]))gainFor(edge);
+      gains[i]=profileGains[index];
+    }else{
+      const gain=gainFor(edge);
+      if(!Number.isFinite(gain))return -1;
+      gains[i]=gain;
+    }
+    if(!(gains[i]>=0))return -1;
+    if(gains[i]>largest)largest=gains[i];
   }
-  return largest;
+  return Number.isFinite(largest)?largest:-1;
 }
 
 /** The same matching relaxation for an already conservative P-linear
  * envelope. A group may take per-edge and base maxima across normalized
  * charts. integerScore=false retains fractional score/threshold bounds. */
-export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFor:uncachedGainFor,integerScore=true,cutoff=-Infinity,cacheGains=true}) {
+export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFor:uncachedGainFor,integerScore=true,cutoff=-Infinity,gainIndex,gainCount}) {
   if(!Number.isFinite(baseCoefficient)||baseCoefficient<0||typeof uncachedGainFor!=='function')return null;
-  const gainCache=cacheGains?new WeakMap():null;
-  const gainFor=!cacheGains?uncachedGainFor:edge=>{
+  // A chart group can share one value per skill and required-card class.
+  // Read cached doubles directly when filling a grid, avoiding a boxed
+  // return for each edge of each probe. Other callers use edge identity.
+  const profileGains=gainIndex?new Float64Array(gainCount).fill(NaN):null;
+  const gainCache=gainIndex?null:new WeakMap();
+  const gainFor=gainIndex?edge=>{
+    const index=gainIndex(edge);
+    if(Number.isNaN(profileGains[index])){
+      const gain=uncachedGainFor(edge);
+      profileGains[index]=Number.isFinite(gain)?gain:Infinity;
+    }
+    return profileGains[index];
+  }:edge=>{
     if(!gainCache.has(edge))gainCache.set(edge,uncachedGainFor(edge));
     return gainCache.get(edge);
   };
@@ -68,8 +89,18 @@ export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFo
       if(matchingCache)matchingCache.data=data;
     }
     const {powers,bonusValues,largestPower,largestBonus,gains,probeWeights}=data;
-    const largestGain=fillGains(available,gains,gainFor);
+    const largestGain=fillGains(available,gains,gainFor,gainIndex,profileGains);
     if(largestGain<0)return Infinity;
+    const base=baseCoefficient*(1+error),defer=matchingCache?.lastWitnessOnly;
+    if(defer&&!integerScore){
+      // Relax every position to the largest gain in this domain. Power
+      // already has an exact maximum, so no pairing can exceed the product.
+      const coarse=solution.weight*(base+5*largestGain)*(1+1e-10);
+      if(coarse<scoreCutoff){
+        bound.unconstrainedUpper=coarse;
+        return coarse;
+      }
+    }
     const remember=result=>{
       if(!result)return;
       const row={edges:result.edges,weight:result.edges.reduce((s,e)=>s+e.weight,0),bonus:result.edges.reduce((s,e)=>s+bonusFor(e),0)};
@@ -98,14 +129,12 @@ export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFo
     };
     // The first unconstrained score probe alone can exclude the grade.
     // When only the last witness is needed it can also settle feasibility.
-    const defer=matchingCache?.lastWitnessOnly;
     if(!defer){
       const maximum=maximumBonus();
       if(!maximum)return Infinity;
       remember(maximum);
       if(maximum.weight<minBonus)return 0;
     }
-    const base=baseCoefficient*(1+error);
     let lambda=base/solution.weight,upper=Infinity,feasibleAtCutoff=false;
     if(!Number.isFinite(lambda)||lambda<=0)return Infinity;
     const probe=(lambda,mu)=>{
@@ -189,6 +218,6 @@ export function createBonusConstrainedScoreEnvelopeBound({baseCoefficient,gainFo
     }
     return upper;
   };
-  bound.stats=stats;bound.witnesses=[];bound.envelope={baseCoefficient,gainFor};
+  bound.stats=stats;bound.witnesses=[];bound.envelope={baseCoefficient,gainFor,gainIndex};
   return bound;
 }

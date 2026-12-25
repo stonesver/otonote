@@ -49,17 +49,25 @@ export function createEventSearchStore({indexedDB=globalThis.indexedDB,maxBytes=
     request.onsuccess=()=>{const db=request.result;db.onversionchange=()=>db.close();resolve(db);};
     request.onerror=request.onblocked=()=>resolve(null);
   })).catch(()=>null);
-  async function get(key){
+  // Read a chart's shared scores and its goal-specific scores in the same
+  // transaction. IndexedDB completes requests in insertion order.
+  async function getMany(keys){
     try{
-      const db=await open();if(!db)return null;
+      const db=await open();if(!db)return [];
       return await new Promise(resolve=>{
-        const tx=db.transaction(['entries','metadata'],'readwrite'),store=tx.objectStore('entries'),request=store.get(key);
-        let result=null;
-        request.onsuccess=()=>{const row=request.result;if(row){result=row.value;const meta=tx.objectStore('metadata').get(key);meta.onsuccess=()=>{if(meta.result)tx.objectStore('metadata').put({...meta.result,touched:Date.now()});};}};
-        tx.oncomplete=()=>resolve(result);tx.onerror=tx.onabort=()=>resolve(null);
+        const tx=db.transaction(['entries','metadata'],'readwrite');
+        const store=tx.objectStore('entries'),metadata=tx.objectStore('metadata');
+        const requests=keys.map(key=>{
+          const value=store.get(key),meta=metadata.get(key);
+          meta.onsuccess=()=>{if(meta.result&&value.result)metadata.put({...meta.result,touched:Date.now()});};
+          return value;
+        });
+        tx.oncomplete=()=>resolve(requests.map(v=>v.result?.value));
+        tx.onerror=tx.onabort=()=>resolve([]);
       });
-    }catch{return null;}
+    }catch{return [];}
   }
+  const get=async key=>(await getMany([key]))[0]??null;
   async function put(key,value){
     try{
       const bytes=new TextEncoder().encode(JSON.stringify(value)).length;if(bytes>maxBytes)return false;
@@ -67,11 +75,12 @@ export function createEventSearchStore({indexedDB=globalThis.indexedDB,maxBytes=
       return await new Promise(resolve=>{
         const tx=db.transaction(['entries','metadata'],'readwrite'),store=tx.objectStore('entries');
         store.put({key,value});const metadata=tx.objectStore('metadata');metadata.put({key,bytes,touched:Date.now()});
-        // Cursor collects metadata only, never an in-memory copy of all caches.
-        const entries=[];let size=0;const scan=metadata.openCursor();
+        // Read only metadata in one request. Equal timestamps retain key order.
+        const scan=metadata.getAll();
         scan.onsuccess=()=>{
-          const cursor=scan.result;
-          if(cursor){const {key,bytes,touched}=cursor.value;entries.push({key,bytes,touched});size+=bytes;cursor.continue();return;}
+          const entries=scan.result;
+          let size=0;for(const row of entries)size+=row.bytes;
+          if(size<=maxBytes&&entries.length<=maxEntries)return;
           entries.sort((a,b)=>a.touched-b.touched);let count=entries.length;
           for(const row of entries){if(size<=maxBytes&&count<=maxEntries)break;store.delete(row.key);metadata.delete(row.key);size-=row.bytes;count--;}
         };
@@ -79,5 +88,5 @@ export function createEventSearchStore({indexedDB=globalThis.indexedDB,maxBytes=
       });
     }catch{return false;}
   }
-  return {get,put};
+  return {get,put,getMany};
 }

@@ -40,7 +40,10 @@ test('scores cached before model versioning are not reused with unchanged chart 
 });
 test('unavailable or refused local storage is a cache miss, not a failed calculation',async()=>{
  for(const indexedDB of [null,{open(){throw Error('denied');}}]){
-  const store=createEventSearchStore({indexedDB});assert.equal(await store.get('key'),null);assert.equal(await store.put('key',[1]),false);
+  const store=createEventSearchStore({indexedDB});
+  assert.equal(await store.get('key'),null);
+  assert.deepEqual(await store.getMany(['chart','chart:parallel:badges']),[]);
+  assert.equal(await store.put('key',[1]),false);
  }
 });
 test('quick charts respect the original filters and full search preserves every chart exactly once',()=>{

@@ -28,7 +28,7 @@ export function bindStageTrials(host,params){
   const record=node('a','记录本局结果','ui-btn-primary');
   const feedback=node('small');
   host.querySelector('.tc-play-header').after(bar);
-  const trialButton=host.querySelector('[data-stage-target="trial"]');
+  const trialOption=host.q('trial-option');
   const rank=node('select',null,'ui-select');
   rank.setAttribute('aria-label','各段假定名次');
   let assumed=Number(params.get('trialRank'))||3;
@@ -41,9 +41,9 @@ export function bindStageTrials(host,params){
   };
   function apply(){
     const {score,section}=host.trialGoals;
-    if(score&&linked){trialButton.click();return;}
+    if(score&&linked){host.setStageTarget('trial');return;}
     host.targets[section.section]=section.target;
-    host.querySelector('[data-stage-target="count"]').click();
+    host.setStageTarget('count');
   }
   function refresh(){
     bar.replaceChildren();
@@ -57,13 +57,13 @@ export function bindStageTrials(host,params){
     const valid=matches.length>0&&(!linked||matches.length===ids.length);
     const section=matches.find(t=>t.section);
     const score=valid&&matches.find(t=>t.kind===123);
-    trialButton.hidden=!score;
+    trialOption.hidden=!score;
     const previous=host.trialGoals?.section;
     host.trialGoals=null;
     const expiredCount=linked&&!valid&&previous&&Number(host.targets[previous.section])===previous.target;
     if(expiredCount)delete host.targets[previous.section];
     if((!score&&host.trialMode)||(expiredCount&&host.countMode)){
-      host.querySelector('[data-stage-target="competition"]').click();
+      host.setStageTarget('competition');
       return;
     }
     bar.hidden=!requested&&!valid;
@@ -107,7 +107,7 @@ export function bindStageTrials(host,params){
       host.syncStage();
       host.renderSongs();
       const mode=restored.trialMode?'trial':restored.countMode?'count':'competition';
-      host.querySelector('[data-stage-target="'+mode+'"]').click();
+      host.setStageTarget(mode);
       return;
     }
     const key=host.store.key+':trial-stage';

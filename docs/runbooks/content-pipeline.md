@@ -123,6 +123,12 @@ python3 -m tools.trial_supplement --master "$MASTER_DIR" --master-version "$MAST
 指针、拒绝和异常响应保持 `no-store`。Cache API 保存完整正文，Range 响应可复用完整正文缓存。
 `X-Content-Cache` 表示权限检查后的正文缓存命中情况。
 
+内容网关必须关闭 [Workers 入口缓存](https://developers.cloudflare.com/workers/cache/configuration/)（`cache.enabled = false`）。
+入口缓存命中会跳过撤回检查。正文仍由网关在权限检查后通过 Cache API 复用。
+部署后先请求一份允许撤回的长期缓存媒体，确认已经缓存，再执行逐项撤回。撤回记录生效并超过 5 秒后，
+用同一旧地址分别发起 GET、HEAD、Range 请求，均须返回 `404` 和 `Cache-Control: no-store`，并确认对照媒体仍可用。
+已缓存在客户端的长期有效副本可能无需再次联网。
+
 内容网关的请求日志默认采样 10%。正文缓存降低 R2 正文读取和传输，但请求仍执行权限检查，也仍会调用 Worker；日志用量由采样单独控制，不能通过绕开撤回检查来降低调用数。
 
 ### 共享媒体首次公开时间

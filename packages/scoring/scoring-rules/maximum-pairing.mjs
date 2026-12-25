@@ -81,7 +81,7 @@ function gridTopology(width,rows,characters,compact){
   const pairs=rows*width,arcs=2*(firstSupport-2+width+pairs);
   const offsets=new Int32Array(nodes+1),adjacency=new Int32Array(arcs);
   const destinations=new Int32Array(arcs),initial=new Uint8Array(arcs);
-  const candidateArcs=new Int32Array(pairs),indices=new Int32Array(pairs),memberArcs=[];
+  const candidateArcs=compact?null:new Int32Array(pairs),indices=compact?null:new Int32Array(pairs),memberArcs=[];
   offsets[1]=characters;offsets[2]=width;
   for(let i=0;i<characters;i++)offsets[3+i]=compact?width+1:1;
   if(!compact)for(let i=0;i<rows;i++){
@@ -105,7 +105,8 @@ function gridTopology(width,rows,characters,compact){
     if(!compact)memberArcs.push(add(character,member));
     for(let j=0;j<width;j++){
       const index=i*width+j;
-      indices[index]=index;candidateArcs[index]=add(member,firstSupport+j);
+      const arc=add(member,firstSupport+j);
+      if(!compact){indices[index]=index;candidateArcs[index]=arc;}
     }
   }
   return {count:5,compact,offsets,adjacency,destinations,initial,indices,candidateArcs,memberArcs,firstSupport};
@@ -160,7 +161,7 @@ export function createGridPairingFactory({compact=true}={}){
           indices=new Int32Array(edges.length);
           for(let i=0;i<indices.length;i++)indices[i]=i;
         }
-        base={...graph,indices:indices.subarray(0,edges.length),layout,width};
+        base={...graph,indices:indices.subarray(0,edges.length),layout};
       }else base={...graph,header:memberLayout(graph,layout,rows.length)};
       if(layouts.size>=64)layouts.delete(layouts.keys().next().value);
       layouts.set(key,base);
@@ -188,6 +189,15 @@ function bindPairing(topology,edges,candidates,forced,needM,needS,scratch){
   const {indices,count}=topology,remaining=count-forced.length;
   const weights=scratch??new Float64Array(edges.length);
   const forcedIndices=forced.map(e=>edges.indexOf(e));
+  const members=Array.from(needM),supports=Array.from(needS);
+  function covers(selected,field,required){
+    for(const id of required){
+      let i=0;
+      while(i<selected.length&&selected[i][field]!==id)i++;
+      if(i===selected.length)return false;
+    }
+    return true;
+  }
   // Linear probes supply integer vectors in edge order. Their construction
   // already computes maximumWeight; other callers retain normal validation.
   return function solve(weight,maximumWeight,nested=false){
@@ -205,10 +215,24 @@ function bindPairing(topology,edges,candidates,forced,needM,needS,scratch){
     if(!Number.isSafeInteger(reward*(2*count+1)))throw new Error('Matching weights exceed safe integer range');
     if(maximumWeight===undefined)for(const index of indices)if(!Number.isSafeInteger(values[index]))throw new Error('Pairing weight must be an integer');
     const chosen=solvePairing(topology,remaining,values,reward);if(chosen===null)return null;
-    const selected=[...forced];let total=forcedIndices.reduce((sum,i)=>sum+values[i],0);
-    for(const i of chosen){selected.push(candidates[i]);total+=values[indices[i]];}
-    if([...needM].some(id=>!selected.some(e=>e.member===id))||[...needS].some(id=>!selected.some(e=>e.support===id)))return null;
-    return {edges:selected.sort((a,b)=>a.key.localeCompare(b.key)),weight:total};
+    const selected=new Array(count);
+    let total=0;
+    for(let i=0;i<forced.length;i++){selected[i]=forced[i];total+=values[forcedIndices[i]];}
+    for(let i=0;i<chosen.length;i++){
+      const index=chosen[i];
+      selected[forced.length+i]=candidates[index];
+      total+=values[indices[index]];
+    }
+    if(!covers(selected,'member',members)||!covers(selected,'support',supports))return null;
+    // The five-edge result is published in stable key order. Insertion
+    // sorting avoids allocating a sort buffer for every dual probe.
+    for(let i=1;i<count;i++){
+      const edge=selected[i];
+      let j=i;
+      while(j&&selected[j-1].key.localeCompare(edge.key)>0){selected[j]=selected[j-1];j--;}
+      selected[j]=edge;
+    }
+    return {edges:selected,weight:total};
   };
 }
 

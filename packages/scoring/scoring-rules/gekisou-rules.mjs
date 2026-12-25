@@ -7,7 +7,8 @@ import { stableSnapshotHash } from '../scoring-engine.mjs';
 export function gekisouMissionPattern(missions) {
   if (!Array.isArray(missions) || missions.length !== 3 || missions.some(m => ![0,1,2,3].includes(m))) throw new Error('Invalid Gekisou missions');
   if (missions.includes(0)) return 0;
-  return new Set(missions).size === 1 ? 1 : new Set(missions).size === 3 ? 2 : 3;
+  const [a,b,c] = missions;
+  return a === b && b === c ? 1 : a !== b && b !== c && a !== c ? 2 : 3;
 }
 export function gekisouRankingBonus(rules, { missions, sectionIndex, rank, sectionScore }) {
   requireInteger(sectionIndex,'section index',1,3); requireInteger(rank,'rank',1,5);
@@ -15,9 +16,26 @@ export function gekisouRankingBonus(rules, { missions, sectionIndex, rank, secti
   const pattern=gekisouMissionPattern(missions);
   const row=rules.tables.LiveGekisouRankingScoreBonus.find(r=>r._missionPattern===pattern&&r._count===sectionIndex&&r._rank===rank);
   if(!row)throw new Error('Unsupported Gekisou ranking table');
-  const result=BigInt(sectionScore)*BigInt(row._scoreBonusPercent)/100n;
+  const additionalScore=rankingScore(sectionScore,row._scoreBonusPercent);
+  return {additionalScore,percent:row._scoreBonusPercent,pattern,rank,sectionIndex,sourceRowId:row._id};
+}
+
+function rankingScore(sectionScore,percent) {
+  const product=sectionScore*percent;
+  // Below 2^53 the integer product is exact. The maximum rounding error
+  // after division is < 0.01, smaller than one step of the integer ratio.
+  if(Number.isSafeInteger(product)&&product>=0&&Number.isInteger(percent))return Math.floor(product/100);
+  const result=BigInt(sectionScore)*BigInt(percent)/100n;
   if(result>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('Gekisou ranking bonus overflow');
-  return {additionalScore:Number(result),percent:row._scoreBonusPercent,pattern,rank,sectionIndex,sourceRowId:row._id};
+  return Number(result);
+}
+
+// Mission pattern and participants are fixed throughout one stage. Only
+// the section score changes over players, orders and lottery samples.
+export function createGekisouRankBonuses(rules,missions,participants) {
+  const percentages=[1,2,3].map(sectionIndex=>Array.from({length:participants},(_,i)=>
+    gekisouRankingBonus(rules,{missions,sectionIndex,rank:i+1,sectionScore:0}).percent));
+  return (sectionIndex,score)=>percentages[sectionIndex-1].map(percent=>rankingScore(score,percent));
 }
 export function createGekisouComboFactor(rules) {
   // Keep float32 accumulation in threshold order, including equal thresholds.

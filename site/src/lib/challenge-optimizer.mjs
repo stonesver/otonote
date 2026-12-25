@@ -28,7 +28,7 @@ export async function optimizeChallenge({rules,eventId,draft,chart,scope='owned'
       results:result.results.map(row=>({...row,delta:null,comparison:null}))}
     : {...result,mode:'challenge',eventId};
   const result=await optimizePractical({rules,draft:next,chart,scope,inventory,constraints,objective,performanceScenario:next.modifiers.performanceScenario,
-    eventAdapters,modelCache,scoreCache,signal,onProgress,yieldControl});
+    eventAdapters,eventYield:true,modelCache,scoreCache,signal,onProgress,yieldControl});
  if(searchMethod==='practical'||signal?.aborted||result.scoringCoverage?.complete===false)return finalize(result);
  let resumeExact;
  const exact=await searchEventFormations({rules,draft:next,chart,scope,inventory,constraints,objective,

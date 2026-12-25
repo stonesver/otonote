@@ -32,12 +32,15 @@ export function compareGekisouSection(a, b, missionType) {
 export function rankGekisouSection(candidate, opponents, missionType) {
   // CalculateRanking 0x60aa878 advances the GROUP index on a nonzero compare;
   // GetPlayerRank 0x60a78fc returns group index + 1. Ties use dense ranking.
-  const sorted = [{ id: 'self', ...candidate }, ...opponents.map((s, i) => ({ id: `opponent-${i + 1}`, ...s }))]
-    .sort((a, b) => compareGekisouSection(a, b, missionType));
+  // There are at most four opponents. Count each stronger group once
+  // without copying the sections or sorting a room for every sample.
   let rank = 1;
-  for (let i = 0; i < sorted.length; i++) {
-    if (i && compareGekisouSection(sorted[i - 1], sorted[i], missionType)) rank++;
-    if (sorted[i].id === 'self') return rank;
+  for (let i = 0; i < opponents.length; i++) {
+    const other = opponents[i];
+    if (compareGekisouSection(other, candidate, missionType) >= 0) continue;
+    let j = 0;
+    while (j < i && compareGekisouSection(other, opponents[j], missionType) !== 0) j++;
+    if (j === i) rank++;
   }
-  throw new Error('Missing ranking candidate');
+  return rank;
 }

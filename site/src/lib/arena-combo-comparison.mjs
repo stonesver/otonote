@@ -38,47 +38,55 @@ export function comboReference(teams, songs, count, seed) {
   return { teams: opponents.map(({ id, draft }) => ({ id, slots: draft.slots })), rooms };
 }
 
+export function comboScreenOrders(rows) {
+  return Array.from({ length: rows.length / full.length }, (_, k) =>
+    screen.map(i => rows[k * full.length + i])).flat();
+}
+
 // Compare existing seeds and new single changes on the same orders when
 // choosing complementary pairs. Only the initial seeds need projecting.
 export function screenComboSeeds(teams, songs, rooms) {
   const rows = teams.map(({ id, draft, songs }) => ({ id, draft, songs: songs.map(({ samples }) => ({
-    samples: Array.from({ length: samples.length / full.length }, (_, k) =>
-      screen.map(i => samples[k * full.length + i])).flat()
+    samples: comboScreenOrders(samples)
   })) }));
   return scoreComboTeams(rows, songs, rooms, true);
 }
 
+// Screening can settle a song before the worker releases its samples.
+export function scoreComboSong(samples, rooms) {
+  const sections = [0, 1, 2].map(() => ({ combo: 0, peak: 0, minRank: Infinity, maxRank: 0, firsts: 0 }));
+  let sum = 0, high = 0, low = 0, base = 0;
+  const n = samples.length;
+  for (let i = 0; i < n; i++) {
+    const sample = samples[i];
+    base += sample.noteScore;
+    for (let j = 0; j < sections.length; j++) {
+      const section = sample.sections[j], stats = sections[j];
+      const rank = rankGekisouSection(section, rooms[i][j], 1);
+      sum += section.bonuses[rank - 1];
+      high += section.bonuses[0];
+      low += section.bonuses.at(-1);
+      stats.combo += section.combo;
+      stats.peak = Math.max(stats.peak, section.combo);
+      stats.minRank = Math.min(stats.minRank, rank);
+      stats.maxRank = Math.max(stats.maxRank, rank);
+      if (rank === 1) stats.firsts++;
+    }
+  }
+  for (const stats of sections) stats.combo /= n;
+  return { contest: { score: (base + sum) / n, sections }, base, high, low, n };
+}
+
 export function scoreComboTeams(candidates, songs, rooms, screening = false) {
+  const opponents = screening ? rooms.map(comboScreenOrders) : rooms;
   const total = songs.reduce((n, song) => n + song.weight, 0);
   for (const candidate of candidates) {
     let score = 0, first = 0, last = 0, notes = 0, counts = 0;
     candidate.songs.forEach((row, s) => {
-      const sections = [0, 1, 2].map(() => ({ combo: 0, peak: 0, minRank: Infinity, maxRank: 0, firsts: 0 }));
-      let sum = 0, high = 0, low = 0, base = 0;
-      const n = row.samples.length;
-      for (let i = 0; i < n; i++) {
-        const sample = row.samples[i];
-        const index = screening ? Math.floor(i / screen.length) * full.length + screen[i % screen.length] : i;
-        base += sample.noteScore;
-        for (let j = 0; j < sections.length; j++) {
-          const section = sample.sections[j], stats = sections[j];
-          const rank = rankGekisouSection(section, rooms[s][index][j], 1);
-          sum += section.bonuses[rank - 1];
-          high += section.bonuses[0];
-          low += section.bonuses.at(-1);
-          stats.combo += section.combo;
-          stats.peak = Math.max(stats.peak, section.combo);
-          stats.minRank = Math.min(stats.minRank, rank);
-          stats.maxRank = Math.max(stats.maxRank, rank);
-          if (rank === 1) stats.firsts++;
-        }
-      }
+      const { contest, base, high, low, n } = row.screening ?? scoreComboSong(row.samples, opponents[s]);
       const weight = songs[s].weight / total;
-      for (const stats of sections) {
-        stats.combo /= n;
-        counts += stats.combo * weight;
-      }
-      row.contest = { score: (base + sum) / n, sections };
+      for (const stats of contest.sections) counts += stats.combo * weight;
+      row.contest = contest;
       score += weight * row.contest.score;
       first += weight * (base + high) / n;
       last += weight * (base + low) / n;

@@ -106,6 +106,18 @@ test('a cached witness never reuses an obsolete proof ceiling for corrected even
  assert.ok(warm.results[0].total.badges>old.results[0].total.badges);
 });
 
+test('a fresh preparation cache keeps saved scores for the same chart and account',async()=>{
+ const options={...fixture(),mode:'challenge',includeChallenge:false};
+ options.rules.tables.LiveScoreRank.forEach(r=>r._requiredScore=r._liveScoreRank-2);
+ const scores=new Map();
+ const cold=await optimizeEventYield({...options,candidateCache:new Map(),scoreCache:scores});
+ const warm=await optimizeEventYield({...options,candidateCache:new Map(),scoreCache:structuredClone(scores)});
+ assert.ok(cold.practical.scoreCalculations>0);
+ assert.equal(warm.practical.scoreCalculations,0);
+ assert.equal(warm.practical.scoreCacheHits,cold.practical.scoreCalculations);
+ assert.deepEqual(warm.results,cold.results);
+});
+
 test('new same-metadata power rules invalidate cached pairing models and score-only rules retain legal candidates',async()=>{
  const input=fixture(),candidateCache=new Map(),scoreCache=new Map();
  input.rules.tables.LiveScoreRank.forEach(r=>r._requiredScore=r._liveScoreRank-2);

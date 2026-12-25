@@ -1,4 +1,26 @@
 import { scoreFrame } from './formal-score-replay.mjs';
+import { skillEndFrame } from './formal-frame-clock.mjs';
+
+// The note and skill-start schedule is shared across orders. Merge the few
+// order-dependent expirations without copying and sorting the entire chart.
+// LIFE guards are triggered by the actual play and tracked by the lifecycle.
+export function ordinaryExpiryFrames(clock, times, skills, order) {
+  const frames = [];
+  for (let i = 0; i < times.length; i++) {
+    const skill = skills?.[order[i]];
+    if (!skill) continue;
+    for (const effect of skill.liveEffects) {
+      if (effect.durationRawMs > 0) frames.push(skillEndFrame(clock, times[i], effect.durationRawMs).frame);
+    }
+    for (const effect of skill.supportEffects) {
+      if (effect.type !== 12006 || !(effect.durationRawMs > 0)) continue;
+      if (effect.startup) frames.push(clock.at(1).timeMs >= effect.durationRawMs ? 1 :
+        Math.max(2, clock.indexAt(Math.floor(effect.durationRawMs) + 1)));
+      else frames.push(skillEndFrame(clock, times[i], effect.durationRawMs).frame);
+    }
+  }
+  return frames.sort((a,b) => b-a);
+}
 
 /** LiveLifeController.ApplyCommand 0x55c7b04. Values use native int32 math.
  * Commands: note damage, skill damage, recovery, guard +/- and reduction +/-. */
@@ -24,44 +46,46 @@ export function applyLifeCommand(state, command, maximumLife) {
 export function createLifeReplay(maximumLife, musicLengthMs) {
   const lastBucket = scoreFrame(musicLengthMs) + 49;
   const bucketOf = time => Math.min(lastBucket, scoreFrame(time));
-  const buckets = new Map(), occupied = [];
+  const occupied = [];
   const lowerBucket = value => {
     let lo = 0, hi = occupied.length;
-    while (lo < hi) { const mid = (lo + hi) >>> 1; if (occupied[mid] < value) lo = mid + 1; else hi = mid; }
+    if (!hi || occupied[hi - 1].frame < value) return hi;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (occupied[mid].frame < value) lo = mid + 1; else hi = mid; }
     return lo;
   };
-  const initial = { life: maximumLife, guard: 0, reduction: 0 };
-  let cacheBucket = -1, cache = initial;
+  // Backward queries fold from initial LIFE, independent of the native
+  // forward cursor. prefix[i] is the clean state before occupied bucket i.
+  // applyLifeCommand returns fresh states, so earlier prefixes stay intact.
+  const prefix = [{ life: maximumLife, guard: 0, reduction: 0 }];
+  let cacheBucket = -1, cursor = 0, cache = prefix[0];
   let lastQueryMs, lastQueryLife;
   function add(command) {
     lastQueryMs = undefined;
-    const bucket = bucketOf(command.timeMs);
-    if (!buckets.has(bucket)) {
-      buckets.set(bucket, []);
-      occupied.splice(lowerBucket(bucket), 0, bucket);
-    }
-    const commands = buckets.get(bucket);
+    const frame = bucketOf(command.timeMs), i = lowerBucket(frame);
+    if (occupied[i]?.frame !== frame) occupied.splice(i, 0, { frame, commands: [] });
+    const { commands } = occupied[i];
     let index = commands.length;
     while (index && commands[index - 1].timeMs > command.timeMs) index--;
     commands.splice(index, 0, { ...command });
-    if (cacheBucket >= bucket) cacheBucket = bucket - 1;
+    if (prefix.length > i + 1) prefix.length = i + 1;
+    // A late command rewinds only the native cursor, never its LIFE value.
+    if (cacheBucket >= frame) { cacheBucket = frame - 1; cursor = i; }
   }
   function at(timeMs) {
-    // Several effects query the same frame. Without a new command, neither
-    // the answer nor the native cached prefix changes on an identical query.
     if (timeMs === lastQueryMs) return lastQueryLife;
     const target = bucketOf(timeMs), reuse = cacheBucket >= 0 && cacheBucket < target;
-    // applyLifeCommand returns a new state; neither commands nor callers can
-    // mutate this prefix. Repeated frame queries need no defensive copies.
-    let state = reuse ? cache : initial;
-    const first = reuse ? cacheBucket + 1 : 0;
-    // Empty buckets are identity transitions. Skip them without changing the
-    // native cached prefix or its cursor-only invalidation after late input.
-    for (let i = lowerBucket(first); i < occupied.length && occupied[i] < target; i++) {
-      for (const command of buckets.get(occupied[i])) state = applyLifeCommand(state, command, maximumLife);
+    let i = reuse ? cursor : Math.min(prefix.length - 1, lowerBucket(target));
+    let state = reuse ? cache : prefix[i];
+    for (; i < occupied.length && occupied[i].frame < target; i++) {
+      for (const command of occupied[i].commands) state = applyLifeCommand(state, command, maximumLife);
+      if (!reuse) prefix[i + 1] = state;
     }
-    if (cacheBucket < target || cacheBucket < 0) { cacheBucket = target - 1; cache = state; }
-    for (const command of buckets.get(target) ?? []) {
+    if (cacheBucket < target || cacheBucket < 0) {
+      cacheBucket = target - 1;
+      cursor = i;
+      cache = state;
+    }
+    if (occupied[i]?.frame === target) for (const command of occupied[i].commands) {
       if (command.timeMs > timeMs) break;
       state = applyLifeCommand(state, command, maximumLife);
     }
@@ -83,7 +107,9 @@ export function createComboReplay(bonusRows) {
   function add(timeMs, judgement) {
     let index = entries.length;
     while (index && entries[index - 1].timeMs > timeMs) index--;
-    entries.splice(index, 0, { timeMs, judgement });
+    const note = { timeMs, judgement, combo: 0, maxCombo: 0, allPerfect: true, fullCombo: true };
+    if (index === entries.length) entries.push(note);
+    else entries.splice(index, 0, note);
     let combo = index ? entries[index - 1].combo : 0;
     let maxCombo = index ? entries[index - 1].maxCombo : 0;
     let allPerfect = index ? entries[index - 1].allPerfect : true;
@@ -94,24 +120,53 @@ export function createComboReplay(bonusRows) {
       maxCombo = Math.max(maxCombo, combo);
       allPerfect &&= entry.judgement >= 5;
       fullCombo &&= entry.judgement >= 3;
-      Object.assign(entry, { combo, maxCombo, allPerfect, fullCombo });
+      entry.combo = combo; entry.maxCombo = maxCombo;
+      entry.allPerfect = allPerfect; entry.fullCombo = fullCombo;
     }
   }
-  function at(timeMs) {
+  function comboAt(timeMs) {
     let lo = 0, hi = entries.length;
     while (lo < hi) { const mid = (lo + hi) >>> 1; if (entries[mid].timeMs < timeMs) lo = mid + 1; else hi = mid; }
-    const combo = lo ? entries[lo - 1].combo : 0;
-    return { combo, comboFactor: bonuses.findLast(step => step.count <= combo)?.factor ?? 1 };
+    return lo ? entries[lo - 1].combo : 0;
   }
-  return { add, at, get state() { return entries.at(-1) ?? { combo: 0, maxCombo: 0, allPerfect: true, fullCombo: true }; } };
+  function factor(combo) {
+    for (let i = bonuses.length - 1; i >= 0; i--) if (bonuses[i].count <= combo) return bonuses[i].factor;
+    return 1;
+  }
+  function at(timeMs) {
+    const combo = comboAt(timeMs);
+    return { combo, comboFactor: factor(combo) };
+  }
+  return { add, at, factorAt: timeMs => factor(comboAt(timeMs)), get state() { return entries.at(-1) ?? { combo: 0, maxCombo: 0, allPerfect: true, fullCombo: true }; } };
+}
+
+// A late input only changes strict combo queries at later chart times.
+// Keep the earlier factor for scores replayed before this input arrives.
+export function prepareOrdinaryCombo(events, comboRows, combo = createComboReplay(comboRows)) {
+  const ordered = [];
+  for (const note of events) {
+    combo.add(note.timeMs, note.judgement);
+    note.comboFactor = combo.factorAt(note.timeMs);
+    let i = ordered.length;
+    while (i && ordered[i - 1].timeMs > note.timeMs) {
+      const earlier = ordered[--i], factor = combo.factorAt(earlier.timeMs);
+      if (factor !== (earlier.comboChanges?.at(-1).factor ?? earlier.comboFactor))
+        (earlier.comboChanges ??= []).push({ frame: note.inputFrame, factor });
+    }
+    if (i === ordered.length) ordered.push(note);
+    else ordered.splice(i, 0, note);
+  }
+  return !events.some(n => n.comboChanges);
 }
 
 /** Shared ordinary-skill lifecycle for both live modes. Call convert before
  * note damage, then advance after this frame's inputs. Recovery is phase 1;
  * life-conditioned score skills are phase 2; converters expire after input. */
-export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, clock, life, skillEndFrame, onFactor = () => {}, withoutSkills = false }) {
-  const triggers = new Map(), endings = new Map(), converters = [], skillTrace = [], commands = [], scores = [];
-  const guards = [], guardEnds = new Set();
+export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, clock, life, skillEndFrame, onFactor = () => {}, withoutSkills = false, trace = true }) {
+  const timeAt = clock.timeAt ?? (frame => clock.at(frame).timeMs);
+  const triggers = new Map(), endings = new Map(), converters = [], skillTrace = [], commands = [], listeners = new Set();
+  const guards = [], guardEnds = new Set(), empty = [];
+  const bySlot = (a, b) => a.slot - b.slot;
   if (!withoutSkills) skills.forEach((skill, slot) => {
     for (const effect of skill.supportEffects) if (effect.guardAtMost && effect.active) guards.push({ slot, effect });
   });
@@ -122,7 +177,18 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
     ? (life.at(currentTime) >= condition.threshold) === Boolean(condition.positive) : condition.active;
   const fields = { 3: 'good', 4: 'great', 5: 'perfect', 6: 'just' };
   let currentTime = 0;
-  const addFactor = (command, frame) => { const full = { ...command, arrivalFrame: frame }; commands.push(full); onFactor(full); };
+  function addFactor(command, frame) {
+    command.arrivalFrame = frame;
+    commands.push(command);
+    onFactor(command);
+  }
+  function stopScore(state, timeMs, frame) {
+    state.active = false;
+    listeners.delete(state);
+    const command = { timeMs, ownerId: state.ownerId };
+    for (const key of Object.keys(state.delta)) command[key] = -state.delta[key];
+    addFactor(command, frame);
+  }
   function endAt(effect, startMs, entry, startFrame) {
     if (!(effect.durationRawMs > 0) || !Number.isFinite(effect.durationRawMs)) throw new Error(`不支持的持续技能时长：${effect.id}`);
     const end = skillEndFrame(clock, startMs, effect.durationRawMs, Infinity, startFrame);
@@ -141,23 +207,25 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
       }
       return { judgement, convertedBy: null };
     },
-    advance(frame, notes = []) {
-      currentTime = clock.at(frame).timeMs;
+    advance(frame, notes = empty) {
+      currentTime = timeAt(frame);
       // Between note, activation and expiry frames, score/conversion state is
       // unchanged. Cumulative counts and release predicates consume notes;
       // ordinary life conditions are evaluated at activation, not each frame.
-      if (!notes.length && frame !== 0 && !triggers.has(frame) && !endings.has(frame)) {
+      if ((!notes.length || !listeners.size && !guards.length) && frame !== 0 && !triggers.has(frame) && !endings.has(frame)) {
         let expires = false;
         for (const converter of converters) if (converter.active && converter.effect.startup &&
           (frame === 1 ? currentTime >= converter.effect.durationRawMs : currentTime > converter.effect.durationRawMs)) { expires = true; break; }
         if (!expires) return false;
       }
       let changed = false;
-      const startup = !withoutSkills && frame === 0 ? skills.flatMap((skill, slot) => skill.supportEffects.filter(e => e.startup).map(effect => ({ slot, effect }))) : [];
-      const fired = withoutSkills ? [] : (triggers.get(frame) ?? []).sort((a, b) => a.slot - b.slot);
-      for (const { slot, startMs } of fired) for (const effect of skills[slot].supportEffects.filter(e => e.type === 3001)) {
+      const startup = !withoutSkills && frame === 0 ? skills.flatMap((skill, slot) => skill.supportEffects.filter(e => e.startup).map(effect => ({ slot, effect }))) : empty;
+      const fired = withoutSkills ? empty : triggers.get(frame) ?? empty;
+      if (fired.length > 1) fired.sort(bySlot);
+      for (const { slot, startMs } of fired) for (const effect of skills[slot].supportEffects) {
+        if (effect.type !== 3001) continue;
         const active = matches(effect.condition);
-        skillTrace.push({ frame, timeMs: startMs, slotIndex: slot, effectId: effect.id, type: effect.type, active });
+        if (trace) skillTrace.push({ frame, timeMs: startMs, slotIndex: slot, effectId: effect.id, type: effect.type, active });
         if (active) { life.add({ timeMs: startMs, kind: 2, value: effect.value, overHeal: true }); recoveryAmount += effect.value; changed = true; }
       }
       // Trigger on final judgements after this frame's damage. Each eligible
@@ -169,39 +237,39 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
         guards.splice(i, 1);
         life.add({ timeMs: hit.timeMs, kind: 3 });
         guardEnds.add(endAt(effect, hit.timeMs, { kind: 'guard', slot, effectId: effect.id }, frame));
-        skillTrace.push({ frame, timeMs: hit.timeMs, slotIndex: slot, effectId: effect.id, type: effect.type, active: true });
+        if (trace) skillTrace.push({ frame, timeMs: hit.timeMs, slotIndex: slot, effectId: effect.id, type: effect.type, active: true });
         changed = true;
       }
       for (const { slot, startMs } of fired) for (const effect of skills[slot].liveEffects) {
-        const currentLife = effect.condition.kind === 'life_at_least' ? life.at(currentTime) : null, active = matches(effect.condition);
-        skillTrace.push({ frame, timeMs: startMs, slotIndex: slot, effectId: effect.id, type: effect.type, currentLife, active });
+        const currentLife = trace && effect.condition.kind === 'life_at_least' ? life.at(currentTime) : null, active = matches(effect.condition);
+        if (trace) skillTrace.push({ frame, timeMs: startMs, slotIndex: slot, effectId: effect.id, type: effect.type, currentLife, active });
         if (!active) continue;
         const rawRate = effect.cumulative ? 0 : effect.rate;
         const rate = Math.fround(Math.floor(Math.fround(Math.fround(rawRate) * 100000)) / 100000);
         if (![2000, 2001].includes(effect.type) && effect.targets.some(target => !fields[target])) throw new Error(`不支持的得分判定目标：${effect.id}`);
-        const delta = [2000, 2001].includes(effect.type) ? { general: rate } : Object.fromEntries(effect.targets.map(target => [fields[target], rate]));
+        const delta = {};
+        if (effect.type === 2000 || effect.type === 2001) delta.general = rate;
+        else for (const target of effect.targets) delta[fields[target]] = rate;
         const ownerId = slot * 100 + (effect.sourceKind === 'support' ? 2 : 1);
         const state = { effect, slot, ownerId, delta, count: 0, active: true, startFrame: frame,
-          endFrame: skillEndFrame(clock, startMs, effect.durationRawMs).frame };
-        scores.push(state);
+          endFrame: 0 };
+        if (effect.cumulative || effect.release) listeners.add(state);
         addFactor({ timeMs: startMs, ownerId, ...delta }, frame);
-        endAt(effect, startMs, { kind: 'score', ownerId, delta, slot, effectId: effect.id, state });
+        state.endFrame = endAt(effect, startMs, { kind: 'score', slot, state });
         changed = true;
       }
       // UpdateStay and UpdateExecuteFrame both accumulate. Release is checked
       // only in UpdateExecuting, beginning two frames after activation.
-      for (const state of scores) {
-        if (!state.active) continue;
+      for (const state of listeners) {
         const { effect } = state;
         let released = null;
         if (frame > state.startFrame + 1 && effect.release) {
           for (const note of notes) if (effect.release.includes(note.judgement)) released = note;
         }
         if (released) {
-          addFactor({ timeMs: released.timeMs, ownerId: state.ownerId,
-            ...Object.fromEntries(Object.entries(state.delta).map(([key,value]) => [key,-value])) }, frame);
-          state.active = false; changed = true;
-          skillTrace.push({ frame, timeMs: released.timeMs, slotIndex: state.slot, effectId: effect.id, action: 'release' });
+          stopScore(state, released.timeMs, frame);
+          changed = true;
+          if (trace) skillTrace.push({ frame, timeMs: released.timeMs, slotIndex: state.slot, effectId: effect.id, action: 'release' });
         } else if (effect.cumulative && frame < state.endFrame) {
           for (const note of notes) if (effect.cumulative.targets.includes(note.judgement)) state.count++;
           const count = Math.min(effect.cumulative.maximum, Math.floor(Math.fround(Math.fround(state.count) / Math.fround(effect.cumulative.unit))));
@@ -213,18 +281,19 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
             addFactor({ timeMs: currentTime, ownerId: state.ownerId, general: -old }, frame);
             addFactor({ timeMs: currentTime, ownerId: state.ownerId, general: rate }, frame);
             state.delta.general = rate; changed = true;
-            skillTrace.push({ frame, timeMs: currentTime, slotIndex: state.slot, effectId: effect.id, action: 'cumulative', count, rate });
+            if (trace) skillTrace.push({ frame, timeMs: currentTime, slotIndex: state.slot, effectId: effect.id, action: 'cumulative', count, rate });
           }
         }
       }
-      for (const ending of (endings.get(frame) ?? []).sort((a, b) => a.slot - b.slot)) {
+      const endingNow = endings.get(frame) ?? empty;
+      if (endingNow.length > 1) endingNow.sort(bySlot);
+      for (const ending of endingNow) {
         if (ending.kind === 'score' && !ending.state.active) continue;
-        if (ending.kind === 'score') { ending.state.active = false; addFactor({ timeMs: ending.timeMs, ownerId: ending.ownerId,
-          ...Object.fromEntries(Object.entries(ending.delta).map(([key, value]) => [key, -value])) }, frame); }
+        if (ending.kind === 'score') stopScore(ending.state, ending.timeMs, frame);
         else if (ending.kind === 'guard') {
           guardEnds.delete(frame);
           life.add({ timeMs: ending.timeMs, kind: 4 });
-          skillTrace.push({ frame, timeMs: ending.timeMs, slotIndex: ending.slot, effectId: ending.effectId, action: 'release' });
+          if (trace) skillTrace.push({ frame, timeMs: ending.timeMs, slotIndex: ending.slot, effectId: ending.effectId, action: 'release' });
         } else ending.converter.active = false;
         changed = true;
       }
@@ -232,10 +301,11 @@ export function createOrdinarySkillLifecycle({ skills, skillTimes, skillOrder, c
         && (frame === 1 ? currentTime >= converter.effect.durationRawMs : currentTime > converter.effect.durationRawMs)) {
         converter.active = false; changed = true;
       }
-      const conversions = [...startup, ...fired.flatMap(({slot,startMs}) => skills[slot].supportEffects.filter(e => e.type === 12006 && !e.startup).map(effect => ({slot,startMs,effect})))];
+      const conversions = fired.length ? [...startup, ...fired.flatMap(({slot,startMs}) => skills[slot].supportEffects
+        .filter(e => e.type === 12006 && !e.startup).map(effect => ({slot,startMs,effect})))] : startup;
       for (const { slot, startMs = 0, effect } of conversions) {
         const active = matches(effect.condition);
-        skillTrace.push({ frame, timeMs: startMs, slotIndex: slot, effectId: effect.id, type: effect.type, active });
+        if (trace) skillTrace.push({ frame, timeMs: startMs, slotIndex: slot, effectId: effect.id, type: effect.type, active });
         if (!active) continue;
         const converter = { slot, effect, active: true, remaining: effect.limitCount > 0 ? effect.limitCount : null };
         converters.push(converter);

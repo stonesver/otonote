@@ -198,11 +198,14 @@ export async function runEventYieldBatch({rules,eventId,candidates,challengeCand
  }
  if(canGroup&&!signal?.aborted)for(const goal of goals){
    if(candidates.every(c=>resolved.get(goal).has(c.id)||pruned.get(goal).has(c.id)))continue;
-   let proof;
+   // The proof reports the same immutable leader on many consecutive
+   // partitions. The number of completed charts changes only after it returns.
+   const done=completed();
+   let proof,lastCandidate;
    try{proof=parallelProofs?.get(goal)??await proveGroup({rules,eventId,input:eventYieldStageInput(input,input.mode),candidates:selected,challengeRows,initialRows:allRows(),goal,
      candidateCache,challengePlanCache,loadChart,getScoreCache:cacheFor,yieldControl,signal,individualProofs:!canGlobal,
-     onProgress:p=>{if(!canGlobal&&p.bestCandidate){const row=p.bestCandidate,best=bestFor(goal,row.song.id);if(!best||compare(row,best,goal)<0){rows.set('parallel-live:'+goal+':'+row.song.id,[{...row,recommendationGoals:[goal],search:{bestProven:false}}]);onMessage(snapshot('partial'));}}
-       onMessage({type:'progress',done:completed(),total,goal,stage:p.stage??p.phase,detail:p});}});
+     onProgress:p=>{if(!canGlobal&&p.bestCandidate&&p.bestCandidate!==lastCandidate){const row=lastCandidate=p.bestCandidate,best=bestFor(goal,row.song.id);if(!best||compare(row,best,goal)<0){rows.set('parallel-live:'+goal+':'+row.song.id,[{...row,recommendationGoals:[goal],search:{bestProven:false}}]);onMessage(snapshot('partial'));}}
+       onMessage({type:'progress',done,total,goal,stage:p.stage??p.phase,detail:p});}});
    }catch(error){proof={proven:false,error:error.message};}
    cacheHits+=proof.stats?.scoreCacheHits??0;calculations+=proof.stats?.fullScoreCalculations??0;
    const perChartProof=proof.proven&&proof.certificate?.perChartBestProven&&selected.every(c=>proof.certificate.coveredChartIds?.includes(c.id)&&proof.results?.some(r=>r.song.id===c.id));

@@ -157,6 +157,29 @@ test('equal COMBO section scores keep distinct peak counts and PERFECT tie-break
   assert.ok(sectionRegret(stronger, tied).loss > 0);
 });
 
+test('a required arena member compares actual leader bonuses after matching', async () => {
+  const { rules: source, chart } = fixture({ missions: [3, 3, 3], copies: 0 });
+  const { rules } = applyArenaContext(source, stage), t = rules.tables;
+  t.GekisouSkill.push({ _id: 991, _gekisouMissionType: 3 });
+  t.MemberCard[0]._gekisouSkillID = 991;
+  t.MemberCard.push({ ...t.MemberCard[0], _id: 91, _performancePowerMax: 10, _technicPowerMax: 10, _visualPowerMax: 10 });
+  // Member 2 gets 60% per matching character, capped at two. Only one
+  // can be present, so member 3's fixed 80% beats the apparent 120%.
+  t.SkillTarget.push({ _id: 990, _skillTargetType: 3, _characterID: 1 });
+  t.SkillCumulativeCondition.push({ _id: 991, _skillCumulativeConditionType: 3000,
+    _conditionValues: [1], _conditionTargetIDs: [990], _maxCumulativeCount: 2 });
+  t.MemberCard[1]._leaderSkillID = 991;
+  t.MemberCard[2]._leaderSkillID = 992;
+  t.LeaderSkillEffect.push(
+    { _id: 991, _leaderSkillID: 991, _level: 5, _skillEffectType: 1500, _effectValue: 6000, _skillCumulativeConditionID: 991, _skillTargetIDs: [] },
+    { _id: 992, _leaderSkillID: 992, _level: 5, _skillEffectType: 1000, _effectValue: 8000, _skillTargetIDs: [] });
+  const songs = [{ trackId: chart.trackId, difficulty: chart.difficulty, chart, weight: 1 }];
+  const rows = await generateArenaCandidates(rules, null, stage, songs, { cardScope: 'reference' });
+  const leaders = rows.filter(r => r.draft.slots.some(s => s.memberCardId === 'member-card-91'))
+    .map(r => r.draft.slots[2].memberCardId);
+  assert.deepEqual(leaders, ['member-card-91', 'member-card-3']);
+});
+
 test('owned growth is preserved, band restriction applies only to members, and search is complete per candidate', async () => {
   const { rules: source, chart } = fixture(), rules = applyArenaContext(source, stage).rules;
   // Add an out-of-band member and make one of the five required supports
@@ -244,6 +267,16 @@ test('parallel evaluation retains every candidate, song and skill-order sample i
         const serial = await evaluateArenaCandidates(batch), progress = [];
         const parallel = await session.evaluate(batch, { onProgress: p => progress.push(p) });
         assert.deepEqual(parallel, serial);
+        if (scorePrecision === 'screen') {
+          const { scoreComboTeams } = await import('../src/lib/arena-combo-comparison.mjs');
+          const rooms = serial.evaluated[0].songs.map(({ samples }) =>
+            samples.map(({ sections }) => sections.map(section => [section, section])));
+          const compact = await session.evaluate(batch, { screenRooms: rooms });
+          const scores = teams => scoreComboTeams(teams, input.songs, rooms).map(({ songs, ...row }) =>
+            ({ ...row, songs: songs.map(({ power, contest }) => ({ power, contest })) }));
+          assert.deepEqual(scores(compact.evaluated), scores(serial.evaluated));
+          for (const team of compact.evaluated) for (const song of team.songs) assert.ok(!('samples' in song));
+        }
         assert.equal(progress.at(-1).workers, mission === 1 ? 2 : 3);
         assert.equal(progress.at(-1).completed, batch.candidates.length * input.songs.length);
         assert.ok(progress.every((p, i) => !i || p.completed >= progress[i - 1].completed));

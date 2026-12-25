@@ -42,13 +42,19 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
       });
       if (targets.length && !operator.targeted) unsupported('effect target', definition._skillEffectType);
       if (operator.windowExpansion && targets.some(t => t !== 6)) unsupported('window target', targets.join(','));
-      const chanceConditions = Object.values(effect.conditions).flatMap(sets => sets.flatMap(s => s.conditions)).filter(c => c._conditionType === 4011);
+      const predicates = Object.values(effect.conditions).flatMap(sets => sets.flatMap(s => s.conditions));
+      const chanceConditions = predicates.filter(c => c._conditionType === 4011);
       const wake = skill.missionType === 2 ? luckWakeCondition(effect) : null;
-      return { ...effect, wake, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
+      // Entry and draw triggers can consult LIFE only at the event. Band and
+      // section flags stay fixed between draws, and RUSH changes on a draw.
+      const luckEventOnly = skill.missionType === 2 && (wake?._conditionType === 7010 || wake?._conditionType === 7000 ||
+        predicates.every(c => [5000, 7013, 7020, 7021].includes(c._conditionType)));
+      return { ...effect, wake, luckEventOnly, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
         kind: skill.kind, slotIndex: skill.slotIndex, sourceCardId: skill.sourceCardId, band, operator, targets, programs, cumulativeProgram, sustainedCombo,
         hasIntervals: Object.values(programs).some(p => p.intervals.length),
         eventDriven: ([11001, 11002, 11003, 11005, 2000, 3004].includes(definition._skillEffectType) ||
-          skill.missionType === 1 && [12000, 12004, 12006, 2001].includes(definition._skillEffectType)) &&
+          skill.missionType === 1 && [12000, 12004, 12006, 2001].includes(definition._skillEffectType) ||
+          skill.missionType === 3 && [13000, 13002, 13005, 4004, 2001].includes(definition._skillEffectType)) &&
           !programs._skillTriggerConditionGroup.idleEventful &&
           !programs._skillReleaseConditionGroup.idleRandom && !programs._effectExecuteLimitResetConditionGroup.idleRandom,
         active: [programs._skillConditionGroup, programs._skillTriggerConditionGroup].every(p => p.possible({ band, life: maximumLife, dynamic })),
@@ -97,7 +103,7 @@ function endEffect(e, ctx, timeMs) {
   ctx.factor(e, 0, timeMs);
   e.executing = false; e.endMs = timeMs;
   e.windows.at(-1).endMs = timeMs;
-  ctx.dirty(); ctx.trace(e, 'end');
+  ctx.dirty(e); ctx.trace(e, 'end');
 }
 
 function consumeEvent(program, e, ctx) {
@@ -117,13 +123,17 @@ export function advanceGekisouEffects(effects, ctx, maximumLife) {
   for (const e of effects) {
     if (e.sustainedCombo) e.triggerSnapshot = e.programs._skillTriggerConditionGroup.match(ctx);
   }
-  for (const e of effects) {
+  for (let i = 0; i < effects.length; i++) {
+    const e = effects[i];
     if (ctx.skipIdleEffects && e.wake && !ctx.entering && !ctx.closing && !(e.executing && ctx.frame >= e.endFrame)) {
       if (e.wake._conditionType === 7010) continue;
       if (e.wake._conditionType === 7000 && !ctx.section.previousLots.some(lot => lot.result === e.wake._conditionValues[0])) continue;
       if (e.wake._conditionType === 7021 && !ctx.rushChanged) continue;
     }
     if (e !== effects[0] && !e.sustainedCombo) ctx.life = ctx.lifeReplay?.at(ctx.timeMs) ?? maximumLife;
+    // An entry shield can be backdated ahead of damage on this frame.
+    // Each later grant must reroll with the LIFE it actually observed.
+    if (ctx.entering && ctx.section.entryLife) ctx.life = ctx.section.entryLife[i] ??= ctx.life;
     advanceGekisouEffect(e, ctx, e.triggerSnapshot);
   }
 }
@@ -185,7 +195,7 @@ export function advanceGekisouEffect(e, ctx, snapshot) {
       e.endMs = e.endFrame === ctx.frame + 1 ? nextMs : timeMs + Math.ceil(e.durationRawMs);
     }
     e.windows.push({ startMs: timeMs, endMs: e.endMs });
-    ctx.dirty(); e.operator.start?.(e, event, timeMs); ctx.trace(e, 'start', undefined, timeMs);
+    ctx.dirty(e); e.operator.start?.(e, event, timeMs); ctx.trace(e, 'start', undefined, timeMs);
     if (e.operator.instant) e.executing = false;
   }
   e.wasMatched = Boolean(matched && eligible);

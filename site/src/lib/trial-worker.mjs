@@ -40,7 +40,7 @@ self.onmessage=async({data})=>{
           }
           pool.push(entry);
           if(evaluate){
-            try{evaluations.push(await evaluate(entry,chart));}
+            try{evaluations.push(await evaluate(entry,chart,timeline));}
             catch(e){issue=e.message;invalid++;}
           }
         }catch{failed++;}

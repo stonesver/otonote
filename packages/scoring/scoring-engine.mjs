@@ -5,12 +5,18 @@ function canonicalize(value) {
     return value.map(canonicalize);
   }
   if (value !== null && typeof value === "object") {
-    return Object.fromEntries(
-      Object.keys(value)
-        .filter((key) => value[key] !== undefined)
-        .sort()
-        .map((key) => [key, canonicalize(value[key])])
-    );
+    // Charts contain thousands of similarly shaped notes. Avoid allocating
+    // a second array and one [key, value] pair per property for each note.
+    const output = {};
+    for (const key of Object.keys(value).sort()) {
+      if (value[key] === undefined) continue;
+      const field = canonicalize(value[key]);
+      // Keep the same own-property semantics as Object.fromEntries.
+      if (key === '__proto__') Object.defineProperty(output, key,
+        { value: field, enumerable: true, writable: true, configurable: true });
+      else output[key] = field;
+    }
+    return output;
   }
   return value;
 }

@@ -2,12 +2,70 @@ import { resolveSearchInput } from './scoring-rules/formation-input.mjs';
 import { createFormationCalculator } from './scoring-rules/formation-power.mjs';
 import { createFormalSongCalculator } from './scoring-rules/formal-song-score.mjs';
 import { createFormalSkillResolver } from './scoring-rules/formal-skills.mjs';
-import { maximumPairing, partitionPairing } from './scoring-rules/maximum-pairing.mjs';
+import { maximumPairing, partitionPairing, createGridPairingFactory } from './scoring-rules/maximum-pairing.mjs';
 import { SearchQueue } from './scoring-rules/search-queue.mjs';
 import { compilePairingModels, draftFromPairing, compareScoredFormations } from './inventory-optimizer.mjs';
 import { createCandidateEvaluator } from './formation-candidate-evaluator.mjs';
 import { createOrdinaryScoreBound } from '../../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
 import { createApTimingScoreBound } from '../../../packages/scoring/scoring-rules/ap-timing-score-bound.mjs';
+
+export function createLeaderRestriction(rules, input, eventAdapters) {
+  // Once all five members are fixed, a conditional leader's targets and
+  // counts are exact. Leader power is floored independently of support and
+  // type link, so the same correction applies to every edge in that row.
+  let formation;
+  const adjusted = new Map();
+  function leaderCorrections(leader, members) {
+    formation ??= createFormationCalculator(rules, { eventAdapters });
+    const order = members.filter(id => id !== leader);
+    order.splice(2, 0, leader);
+    const team = { ...input.draft, slots: order.map(memberCardId => ({ memberCardId, supportCardId: null })) };
+    const actual = formation.calculate(team);
+    const upper = formation.calculate(team, { leaderUpperBound: true });
+    return new Map(actual.slots.map((slot, i) => [slot.memberCardId,
+      slot.breakdown.leader.total - upper.slots[i].breakdown.leader.total]));
+  }
+  return (model, edges, state) => {
+    if (!model.powerIsUpperBound || state.memberRequired.length !== 5) return { ...model, edges };
+    // Descendants now split only supports and pairings. Keep sibling
+    // member sets and the shared leader model untouched.
+    const corrections = state.leaderCorrections ??= leaderCorrections(state.leader, state.memberRequired);
+    // Keep edge identity across support splits. The score bounds cache
+    // skill profiles and position gains by edge, independent of the split.
+    const exact = edges.map(e => {
+      const delta = corrections.get(e.member);
+      if (delta === 0) return e;
+      if (!adjusted.has(delta)) adjusted.set(delta, new WeakMap());
+      const rows = adjusted.get(delta);
+      if (!rows.has(e)) rows.set(e, { ...e, weight: e.weight + delta });
+      return rows.get(e);
+    });
+    return { ...model, powerIsUpperBound: false, edges: exact };
+  };
+}
+
+// compilePairingModels emits a complete row per member. Restrict each
+// axis once, preserving the original tie order. Locks and forbidden pairs
+// are still enforced separately by the exact matching solver.
+export function restrictCardGrid(source, supports, state, requiredCharacters) {
+  const columns = [], rows = [];
+  for (let i = 0; i < supports.length; i++) {
+    if (!state.supportExcluded.includes(supports[i]) &&
+      (state.supportRequired.length < 5 || state.supportRequired.includes(supports[i]))) columns.push(i);
+  }
+  for (let i = 0; i < source.length; i += supports.length) {
+    const { member, character } = source[i];
+    if (state.memberExcluded.includes(member) || (requiredCharacters.has(character) && requiredCharacters.get(character) !== member)
+      || (state.memberRequired.length === 5 && !state.memberRequired.includes(member))) continue;
+    rows.push(i);
+  }
+  const size = rows.length * columns.length;
+  if (size === source.length) return { edges: source, width: columns.length };
+  const edges = new Array(size);
+  let i = 0;
+  for (const row of rows) for (const column of columns) edges[i++] = source[row + column];
+  return { edges, width: columns.length };
+}
 
 /** Complete legal pairing partitions with independently bounded score/bonuses.
  * The budget limits work, never the candidate library. A sampled player scenario
@@ -79,20 +137,7 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
       bestProven:true,topNComplete:proofCount===topN,frontier:0,proof:'reachable_grade_and_bonus_ceiling'};
   }
   const byLeader = new Map(models.map(m => [m.leader, m]));
-  // Once all five members are fixed, a conditional leader's targets and
-  // counts are exact. Leader power is floored independently of support and
-  // type link, so the same correction applies to every edge in that row.
-  let formation;
-  function leaderCorrections(leader, members) {
-    formation ??= createFormationCalculator(rules, { eventAdapters });
-    const order = members.filter(id => id !== leader);
-    order.splice(2, 0, leader);
-    const team = { ...input.draft, slots: order.map(memberCardId => ({ memberCardId, supportCardId: null })) };
-    const actual = formation.calculate(team);
-    const upper = formation.calculate(team, { leaderUpperBound: true });
-    return new Map(actual.slots.map((slot, i) => [slot.memberCardId,
-      slot.breakdown.leader.total - upper.slots[i].breakdown.leader.total]));
-  }
+  const restrictLeader = createLeaderRestriction(rules, input, eventAdapters);
   const primary = bonusFor ? bonusFor.metric : null;
   const rootBonuses=new Map();
   if(bonusFor?.card){
@@ -128,6 +173,7 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
   };
   // Legacy callers retain their expansion order and separate certificate heap.
   // The joint challenge relaxation uses its tighter bound for both purposes.
+  const grid = createGridPairingFactory({ compact: false });
   const preservePriority = !bonusFor && !scoreBoundOptions.jointPowerBound;
   const solve = (state, cutoff = -Infinity) => {
     let model = byLeader.get(state.leader);
@@ -137,33 +183,14 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
       const characters=new Map(members.map(id=>[characterFor.get(id),id]));
       // A proposed leader can conflict with a different required card.
       if (characters.size !== members.length) return null;
-      // Every required card remains compulsory in the exact power matching.
-      // Other cards of its character cannot belong to any legal team here.
-      // compilePairingModels flattens one complete support row per member.
-      // Filter each axis once, preserving the original edge and tie order.
-      const columns = [];
-      const pool = input.inventory.supportCardIds;
-      for (let i = 0; i < pool.length; i++) {
-        if (!state.supportExcluded.includes(pool[i]) && (supports.length < 5 || supports.includes(pool[i]))) columns.push(i);
-      }
-      const edges = [];
-      for (let i = 0; i < model.edges.length; i += pool.length) {
-        const { member, character } = model.edges[i];
-        if (state.memberExcluded.includes(member) || (characters.has(character) && characters.get(character) !== member)
-          || (members.length === 5 && !members.includes(member))) continue;
-        for (const column of columns) edges.push(model.edges[i + column]);
-      }
-      if (model.powerIsUpperBound && members.length === 5) {
-        // Descendants now split only supports and pairings. Keep sibling
-        // member sets and the shared leader model untouched.
-        const corrections = state.leaderCorrections ??= leaderCorrections(state.leader, members);
-        model = { ...model, powerIsUpperBound: false,
-          edges: edges.map(e => ({ ...e, weight: e.weight + corrections.get(e.member) })) };
-      } else model = { ...model, edges };
+      const { edges } = restrictCardGrid(model.edges, input.inventory.supportCardIds, state, characters);
+      model = restrictLeader(model, edges, state);
       options.requiredMembers=members;options.requiredSupports=supports;
     }
     const hint=!state.required.length&&!state.forbidden.length?rootHints.get(state.leader):null;
-    const power = hint?.power??maximumPairing({ ...options, edges: model.edges });
+    const power = hint?.power ?? (!state.required.length && !state.forbidden.length
+      ? grid(model.edges, [...new Set(options.requiredMembers)], options.requiredSupports)()
+      : maximumPairing({ ...options, edges: model.edges }));
     if (!power) return null;
     if (!bonusFor) {
       const {upper,priority}=scoreBoundOptions.jointPowerBound
@@ -196,15 +223,19 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
     return certificate.peek()?.upper;
   };
   const clear=()=>{queue.clear();certificate?.clear();active.clear();};
-  for (const model of models) {
-    const state=solve({leader:model.leader,required:[...required],forbidden:[],...(cardDomains?{
-      memberRequired:[...new Set([model.leader,...requiredMembers])],supportRequired:[...requiredSupports],memberExcluded:[],supportExcluded:[]
-    }:{})});
-    if(state)push(state);
-  }
   const signature = d => d.slots.map(s=>`${s.memberCardId}|${s.supportCardId}`).join(';');
   const results = new Map(seeds.map(r=>[signature(r.draft),r]));
   const best = () => [...results.values()].sort(rankCandidates).slice(0,topN);
+  // A fully scored seed is already a lower bound on the target rank.
+  // Stop tightening a losing root as soon as a safe bound excludes it.
+  const initialCutoff = cardDomains && scoreBoundOptions.jointPowerBound
+    ? best()[proofCount - 1]?.value ?? -Infinity : -Infinity;
+  for (const model of models) {
+    const state=solve({leader:model.leader,required:[...required],forbidden:[],...(cardDomains?{
+      memberRequired:[...new Set([model.leader,...requiredMembers])],supportRequired:[...requiredSupports],memberExcluded:[],supportExcluded:[]
+    }:{})}, initialCutoff);
+    if(state)push(state);
+  }
   let evaluated = 0, expanded = 0, candidateBoundPruned = 0, fullScoreCalculations = 0, scoreCacheHits = 0;
   const run = async () => {
     const startedExpanded=expanded;

@@ -135,10 +135,10 @@ test('grid kernels preserve augmenting paths across interleaved shapes and tied 
  for(const compact of [false,true]){
   const grid=createGridPairingFactory({compact}),jobs=[];
   for(let i=0;i<80;i++){
-   const width=5+random(10),height=5+random(8);
+   const width=5+random(10),height=5+random(8),characters=5+i%(height-4);
    const members=Array.from({length:height},(_,i)=>i);
    const edges=members.flatMap(member=>Array.from({length:width},(_,support)=>({
-    key:member+'|'+support,member,support,character:member<5?member:2+member%3,
+    key:member+'|'+support,member,support,character:member<characters?member:2+member%(characters-2),
     weight:random(7)-3+(support===0?30:0)
    })));
    const requiredMembers=[0,1],requiredSupports=[width-1];
@@ -149,6 +149,25 @@ test('grid kernels preserve augmenting paths across interleaved shapes and tied 
    for(const weight of [undefined,new Float64Array(edges.length),e=>-e.weight]){
     assert.deepEqual(solve(weight),reference(weight));
    }
+  }
+ }
+});
+
+test('compact grids exhaust mandatory rows before optional variants without breaking ties',()=>{
+ const grid=createGridPairingFactory();
+ for(const width of [5,31]){
+  // Two variants share the first character, with mandatory rows in
+  // between. Optional characters compete once the last required row is used.
+  const edges=[0,1,2,0,3,4,5].flatMap((character,member)=>Array.from({length:width},(_,support)=>({
+   key:member+'|'+support,member,support,character,
+   weight:character===0?2**29:(support===0?-1:-(2**29))
+  })));
+  for(const requiredMembers of [[],[2],[1,2,4,5],[1,2,4,5,6]]){
+   const requiredSupports=[width-1];
+   const solve=grid(edges,requiredMembers,requiredSupports);
+   const reference=createMaximumPairing({edges,compact:true,requiredMembers,requiredSupports});
+   for(const weight of [undefined,e=>-e.weight,new Float64Array(edges.length)])
+    assert.deepEqual(solve(weight),reference(weight));
   }
  }
 });

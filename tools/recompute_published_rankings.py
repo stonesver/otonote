@@ -314,6 +314,7 @@ def upload_snapshot(bucket, target, manifest, new_files, media, workers, region)
 
 
 def main():
+    from tools.publication_review import AllowlistMigrationRequired
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--region', choices=('global','jp'), required=True)
     parser.add_argument('--expected-current', required=True)
@@ -336,7 +337,10 @@ def main():
         print(json.dumps(report, ensure_ascii=False))
     except Exception as error:
         # Keep transport credentials and private endpoint details out of workflow output.
-        print(json.dumps({'status':'failed','errorType':type(error).__name__}))
+        result = {'status':'failed','errorType':type(error).__name__}
+        if isinstance(error, AllowlistMigrationRequired):
+            result['message'] = str(error)
+        print(json.dumps(result))
         raise SystemExit(1) from None
 
 

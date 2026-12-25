@@ -205,15 +205,16 @@ class ProductionGateTests(unittest.TestCase):
     def test_pending_review_reuses_verified_receipt_in_full_and_light_checks(self):
         from tools import publication_review as review
         private, selections, stage = self.light_fixture()
-        del self.bucket.objects['content/current.json']
-        self.public_before['currentSha256'] = 'none'
+        previous = {**self.pointer, 'manifest': '/content/releases/' + 'f'*24 + '/manifest.json'}
+        self.bucket.objects['content/current.json'] = gate.canonical(previous)
+        self.public_before['currentSha256'] = gate.digest(gate.canonical(previous))
         self.bucket.objects.update({
             review.POLICY_KEY: gate.canonical(review.POLICY),
+            review.allowlist_key('global'): gate.canonical({'schemaVersion': 1, 'region': 'global'}),
             review.review_key('global'): gate.canonical({'schemaVersion': 1, 'region': 'global',
                 'releaseId': RELEASE, 'manifestSha256': self.pointer['sha256'], 'revision': 1,
-                'status': 'held', 'publication': '123_1'}),
-            'content/publications/global/123_1.json': gate.canonical({
-                'expectedCurrent': 'none', 'pointer': self.pointer_bytes.decode()})})
+                'status': 'held', 'publication': '123_1', 'public': previous, 'candidate': self.pointer,
+                'summary': {'allowlist': True}})})
         self.assertEqual(self.check()['status'], 'awaiting_review')
         with patch.object(gate, 'stable_root', return_value=self.root):
             gate.light_prepare(private, self.root, 'global', selections, stage,
@@ -224,8 +225,9 @@ class ProductionGateTests(unittest.TestCase):
             result = gate.light_check(private, self.bucket, self.root, 'global', stage/'proof.json',
                                       observed, self.public_before, image=IMAGE)
             self.assertEqual((result['status'], result['skip']), ('awaiting_review', True))
-        self.bucket.objects['content/current.json'] = b'newer'
-        self.public_before['currentSha256'] = gate.digest(b'newer')
+        newer = gate.canonical({**self.pointer, 'contentReleaseId': 'other'})
+        self.bucket.objects['content/current.json'] = newer
+        self.public_before['currentSha256'] = gate.digest(newer)
         self.assertFalse(self.check()['skip'])
 
     def test_light_gate_skips_without_downloading_large_private_state(self):

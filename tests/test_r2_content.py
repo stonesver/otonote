@@ -190,6 +190,7 @@ class R2PublicationTests(unittest.TestCase):
             pointer = json.loads(fixture(root, region='jp').read_bytes())
             bucket = TrackedBucket()
             publication_review.bootstrap(bucket)
+            publication_review.migrate_allowlist(bucket, 'jp')
             r2_content.upload_release(bucket, root, 'jp', shared_media=True)
             ledger = r2_shared_media.first_seen_key('jp')
             self.assertNotIn(ledger, bucket.objects)

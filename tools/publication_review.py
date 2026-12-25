@@ -97,29 +97,32 @@ def access_key(identifier):
     return f'content/access/{identifier}.json'
 
 
-def grant(bucket, pointer, region, *, token=None):
-    identifier = pointer['manifest'].split('/')[3]
-    value = canonical({'schemaVersion': 1, 'releaseId': identifier,
-                       'region': region, 'manifestSha256': pointer['sha256']})
-    if token is not None:
-        value = canonical({**json.loads(value), 'epoch': token})
-    key = access_key(identifier)
+def grant_record(pointer, region):
+    return {'schemaVersion': 1, 'releaseId': pointer['manifest'].split('/')[3],
+            'region': region, 'manifestSha256': pointer['sha256']}
+
+
+def matches_grant(item, expected):
+    if item is None:
+        return False
+    record = json.loads(item[0])
+    return all(record.get(k) == v for k, v in expected.items())
+
+
+def grant(bucket, pointer, region):
+    expected = grant_record(pointer, region)
+    key = access_key(expected['releaseId'])
+    value = canonical(expected)
     bucket.put_new(key, value, content_type='application/json', cache_control='no-store', sha256=digest(value))
-    if bucket.get(key)[0] != value:
+    if not matches_grant(bucket.get(key), expected):
         raise ValueError('public access identity mismatch')
 
 
 def has_access(bucket, pointer, region):
-    identifier = pointer['manifest'].split('/')[3]
-    item = bucket.get(access_key(identifier))
-    if item is None:
-        return False
-    from tools.item_publication import epoch
-    record = json.loads(item[0])
-    token = record.pop('epoch', None)
-    if token != epoch(bucket, region) or identifier in revoked_releases(read_revocations(bucket, region)[0]):
-        return False
-    return record == {'schemaVersion': 1, 'releaseId': identifier, 'region': region, 'manifestSha256': pointer['sha256']}
+    expected = grant_record(pointer, region)
+    identifier = expected['releaseId']
+    return (matches_grant(bucket.get(access_key(identifier)), expected)
+            and identifier not in revoked_releases(read_revocations(bucket, region)[0]))
 
 
 def read(bucket, region):
@@ -441,12 +444,15 @@ def read_revocations(bucket, region):
     key = f'content/reviews/{region}/revoked.json'
     saved = bucket.get(key)
     if not saved:
+        if enabled(bucket):
+            raise ValueError('missing revocation policy')
         return {'schemaVersion': 1, 'region': region, 'blobs': [], 'paths': [], 'releases': []}, None
     value = json.loads(saved[0])
     if (type(value['schemaVersion']) is not int or value['schemaVersion'] != 1 or value['region'] != region
             or type(value['updatedAt']) is not int or value['updatedAt'] <= 0
             or not all(isinstance(value[k], list) for k in ('blobs', 'paths', 'releases'))
             or not all(SHA256.fullmatch(h) for h in value['blobs'])
+            or ('legacyMediaSha256' in value and not SHA256.fullmatch(value['legacyMediaSha256']))
             or not isinstance(value.get('legacyReleases', []), list)
             or not all(RELEASE.fullmatch(r) for r in revoked_releases(value))):
         raise ValueError('invalid revocation policy')
@@ -609,7 +615,7 @@ def apply_allowlist_decision(ledger, op, sigs, now):
 
 
 def process_allowlist(bucket, row, etag, source_run, private_bucket):
-    from tools.item_publication import epoch, load_signatures, save_signatures
+    from tools.item_publication import load_signatures, save_signatures
     from tools.light_compile import light_compile
     from tools.r2_content import _promote_verified_pointer
     from tools.r2_state import PrivateS3Bucket
@@ -661,19 +667,11 @@ def process_allowlist(bucket, row, etag, source_run, private_bucket):
                                         row['publication'], ledger, Path(temp) / 'public', operation_id=identity,
                                         before_upload=before_withdrawal_upload if revoking else None)
             op['pointer'] = pointer
-            if revoking:
-                op['withdrawalPrepared'] = True
             save(bucket, region, row, etag)
             row, etag = read(bucket, region)
             items = row['summary']['items']
-        elif revoking and active != pointer and 'withdrawalPrepared' not in op:
-            # Resume an uploaded withdrawal prepared by the epoch-only writer.
-            direct, resolver = snapshot_inventory(bucket, region, pointer)
-            if resolver.descriptor is None:
-                raise ValueError('missing compiled media descriptor')
-            before_withdrawal_upload(direct, resolver.all_records())
         if active != pointer:
-            grant(bucket, pointer, region, token=epoch(bucket, region))
+            grant(bucket, pointer, region)
             if action in ('publish', 'allow-cover'):
                 restore_references(bucket, region, pointer)
             result = _promote_verified_pointer(bucket, canonical(pointer), region,
@@ -731,26 +729,26 @@ def decide(bucket, region, publication, revision, action, publish_at=None, *, no
         raise ValueError('register a sealed candidate after migrating the allowlist')
     if value['status'] == 'stale':
         raise ValueError('publication is no longer pending')
-    epoch = time.time() if now is None else now
+    now = time.time() if now is None else now
     if action == 'cancel':
         op = value.get('operation')
         if not op:
             raise ValueError('no unpublished operation to cancel')
         require_cancelable(bucket, value)
         op['canceling'] = True
-        value.update(revision=revision + 1, updatedAt=epoch)
+        value.update(revision=revision + 1, updatedAt=now)
         return save(bucket, region, value, etag)
     if action == 'publish':
-        publish_at = epoch
+        publish_at = now
     elif action == 'schedule':
-        if type(publish_at) not in (int, float) or not math.isfinite(publish_at) or not epoch < publish_at <= 253402300799:
+        if type(publish_at) not in (int, float) or not math.isfinite(publish_at) or not now < publish_at <= 253402300799:
             raise ValueError('a future confirmed publication time is required')
     elif action in ('hold', 'withdraw', 'withdraw-cover', 'allow-cover'):
         publish_at = None
     else:
         raise ValueError('unknown publication decision')
-    return decide_allowlist(bucket, value, etag, action, target, publish_at if publish_at is not None else epoch,
-                            confirmEarlyPublish, confirmApprovedUpdates, epoch)
+    return decide_allowlist(bucket, value, etag, action, target, publish_at if publish_at is not None else now,
+                            confirmEarlyPublish, confirmApprovedUpdates, now)
 
 
 def process(bucket, region, *, source_run, private_bucket=None):
@@ -769,6 +767,9 @@ def bootstrap(bucket):
         return {'status': 'enabled'}
     from tools.materialize_r2_content import parse_manifest
     for region in SCOPES:
+        policy, tag = read_revocations(bucket, region)
+        if tag is None:
+            save_revocations(bucket, policy, tag, updatedAt=int(time.time()))
         for key in (pointer_key(region), 'content/previous.json' if region == 'global' else 'content/jp/previous.json'):
             item = bucket.get(key)
             if item is None:

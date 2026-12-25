@@ -1,11 +1,11 @@
-"""Read publication inventories, signatures and regional visibility state."""
+"""Read publication inventories and signatures."""
 import json
 from pathlib import Path
 import tempfile
 
 from tools.materialize_r2_content import parse_manifest
 from tools.publication_items import item_directory
-from tools.r2_content import canonical, digest, pointer_key
+from tools.r2_content import canonical, digest
 from tools.recompute_published_rankings import download_snapshot
 from tools.review_snapshot import item_signatures
 
@@ -66,16 +66,6 @@ def inventory(items, existing):
         rows[key] = {**item, 'groups': groups, 'visible': key in existing,
                      'state': 'pending' if key in items else 'published'}
     return rows
-
-
-def epoch_key(region):
-    pointer_key(region)
-    return f'content/reviews/{region}/visibility.json'
-
-
-def epoch(bucket, region):
-    item = bucket.get(epoch_key(region))
-    return json.loads(item[0])['epoch'] if item else None
 
 
 def withheld_media(by_item, hidden, media):

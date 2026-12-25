@@ -84,8 +84,11 @@ function clock(t, start = 1_800_000_000_000) {
   return milliseconds => {now += milliseconds;};
 }
 
+const emptyPolicy = region => ({schemaVersion:1, region, updatedAt:1, blobs:[], paths:[], releases:[]});
 function sharedFixture() {
   const objects = new Map();
+  for (const region of ['global', 'jp'])
+    objects.set(`content/reviews/${region}/revoked.json`, encode(emptyPolicy(region)));
   const calls = [];
   const path = 'public/live2d/model/texture.png';
   const data = Buffer.from('abcdef');
@@ -471,15 +474,15 @@ test('a burst shares permission reads across URLs and rechecks withdrawal at fiv
     f.objects.set(`content/releases/${id}/${path}`, encode({i}));
     return gateway.fetch(new Request(f.url.replace(f.path, path)), f.env);
   }));
-  const reads = () => [access, prefix+'revoked.json', prefix+'visibility.json'].map(key =>
+  const reads = () => [access, prefix+'revoked.json'].map(key =>
     f.calls.filter(([name]) => name === key).length);
   assert.ok((await batch()).every(response => response.status === 200));
-  assert.deepEqual(reads(), [1,1,1]);
+  assert.deepEqual(reads(), [1,1]);
   advance(5000);
   f.objects.set(prefix+'revoked.json', encode({schemaVersion:1, region:'global', updatedAt:1,
     releases:[id], paths:[], blobs:[]}));
   assert.ok((await batch()).every(response => response.status === 404));
-  assert.deepEqual(reads(), [1,2,2]);
+  assert.deepEqual(reads(), [1,2]);
 });
 
 test('a late failed policy read cannot evict a newer withdrawal', async t => {
@@ -487,7 +490,7 @@ test('a late failed policy read cannot evict a newer withdrawal', async t => {
   f.env.PUBLICATION_REVIEW = 'required';
   f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'global',
     manifestSha256:f.descriptor.manifestSha256}));
-  const key = 'content/reviews/global/visibility.json';
+  const key = 'content/reviews/global/revoked.json';
   const read = () => gateway.fetch(new Request(f.url.replace(f.path, 'manifest.json')), f.env);
   const started = Promise.withResolvers(), slow = Promise.withResolvers();
   const get = f.env.CONTENT.get;
@@ -500,7 +503,7 @@ test('a late failed policy read cannot evict a newer withdrawal', async t => {
   await started.promise;
   advance(5000);
   f.env.CONTENT.get = get;
-  f.objects.set(key, encode({epoch:'c'.repeat(24)}));
+  f.objects.set(key, encode({...emptyPolicy('global'), releases:[id], blobs:[f.entry.sha256]}));
   assert.equal((await read()).status, 404);
   slow.reject(Error('late failure'));
   assert.equal((await first).status, 503);
@@ -509,7 +512,7 @@ test('a late failed policy read cannot evict a newer withdrawal', async t => {
   assert.equal(f.calls.filter(([name]) => name === key).length, 1);
 });
 
-test('withdrawal closes warm JSON and media after the five-second visibility cache expires', async t => {
+test('withdrawal closes warm JSON and media after the five-second policy cache expires', async t => {
   const advance = clock(t);
   const f = sharedFixture();
   f.env.PUBLICATION_REVIEW = 'required';
@@ -517,7 +520,7 @@ test('withdrawal closes warm JSON and media after the five-second visibility cac
   f.objects.set(`content/access/${id}.json`, encode(permission));
   f.objects.set(`content/releases/${id}/en/catalog.json`, encode({}));
   assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 200);
-  f.objects.set('content/reviews/global/visibility.json', encode({epoch:'c'.repeat(24)}));
+  f.objects.set('content/reviews/global/revoked.json', encode({...emptyPolicy('global'), releases:[id], blobs:[f.entry.sha256]}));
   advance(4_999);
   assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 200);
   advance(1);
@@ -530,19 +533,29 @@ test('withdrawal closes warm JSON and media after the five-second visibility cac
   }
 });
 
-test('previous chart links serve only charts present in the clean publication', async () => {
-  const f = sharedFixture(), clean = 'c'.repeat(24);
+test('retired chart URLs do not remap across releases or consult a cached response', async t => {
+  const advance = clock(t), cache = edgeCache(t), f = sharedFixture(), clean = 'c'.repeat(24);
   f.env.PUBLICATION_REVIEW = 'required';
-  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'jp', manifestSha256:f.descriptor.manifestSha256}));
-  f.objects.set('content/reviews/jp/visibility.json', encode({epoch:clean}));
-  for (const key of ['music-chart-10','music-chart-11']) {
-    const path = 'en/music-charts/' + key + '.json';
+  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'jp',
+    manifestSha256:f.descriptor.manifestSha256, epoch:clean}));
+  for (const locale of ['zh-CN', 'en']) {
+    const path = `${locale}/music-charts/music-chart-11.json`;
     f.objects.set(`content/releases/${id}/${path}`, encode({old:true}));
-    if (key.endsWith('11')) f.objects.set(`content/releases/${clean}/${path}`, encode({approved:true}));
-    const res = await gateway.fetch(new Request(f.url.replace(f.path, path)),f.env);
-    assert.equal(res.status, key.endsWith('11') ? 200 : 404);
-    if (res.ok) assert.deepEqual(await res.json(), {approved:true});
+    f.objects.set(`content/releases/${clean}/${path}`, encode({approved:true}));
+    const read = options => gateway.fetch(new Request(f.url.replace(f.path, path), options), f.env, cache.ctx);
+    f.objects.set('content/reviews/jp/revoked.json', encode(emptyPolicy('jp')));
+    advance(5000);
+    assert.deepEqual(await (await read()).json(), {old:true});
+    await cache.flush();
+    f.objects.set('content/reviews/jp/revoked.json', encode({...emptyPolicy('jp'), legacyReleases:[id]}));
+    advance(5000);
+    for (const options of [{}, {method:'HEAD'}, {headers:{Range:'bytes=0-1'}}]) {
+      const response = await read(options);
+      assert.equal(response.status, 404);
+      assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    }
   }
+  assert.ok(!f.calls.some(([key]) => key.includes(clean)));
 });
 
 function edgeCache(t) {
@@ -585,7 +598,7 @@ function staticFixture() {
   return {...f, prefix, manifestKey, accessKey, access, paths: Object.keys(files), url};
 }
 
-test('static badges support immutable GET, HEAD, Range and 304 independently of regional visibility', async t => {
+test('static badges support immutable GET, HEAD, Range and 304 independently of regional revocations', async t => {
   const cache = edgeCache(t);
   const f = staticFixture();
   const fetchBadge = (path, options, ctx) => gateway.fetch(new Request(f.url(path), options), f.env, ctx);
@@ -605,7 +618,6 @@ test('static badges support immutable GET, HEAD, Range and 304 independently of 
     assert.equal(await revalidated.text(), '');
   }
   await cache.flush();
-  f.objects.set('content/reviews/global/visibility.json', encode({epoch: 'c'.repeat(24)}));
   f.objects.set('content/reviews/global/revoked.json', Buffer.from('invalid policy'));
   const before = f.calls.length;
   for (const path of f.paths) {
@@ -682,10 +694,10 @@ test('warm body cache still checks withdrawal, missing permission and failed con
   assert.equal(await (await fetch({method: 'HEAD'})).text(), '');
   for (const mode of ['withdrawn', 'missing', 'broken']) {
     f.objects.set(permission, approved);
-    f.objects.delete('content/reviews/global/visibility.json');
-    if (mode === 'withdrawn') f.objects.set('content/reviews/global/visibility.json', encode({epoch: 'c'.repeat(24)}));
+    f.objects.set('content/reviews/global/revoked.json', encode(emptyPolicy('global')));
+    if (mode === 'withdrawn') f.objects.set('content/reviews/global/revoked.json', encode({...emptyPolicy('global'), blobs:[f.entry.sha256]}));
     if (mode === 'missing') f.objects.delete(permission);
-    if (mode === 'broken') f.objects.set('content/reviews/global/visibility.json', Buffer.from('invalid'));
+    if (mode === 'broken') f.objects.set('content/reviews/global/revoked.json', Buffer.from('invalid'));
     advance(mode === 'missing' ? 60_000 : 5_000);
     for (const options of [{}, {method:'HEAD'}, {headers:{Range:'bytes=1-3'}}, {headers:{'If-None-Match':'"verified"'}}]) {
       const response = await fetch(options);
@@ -696,41 +708,15 @@ test('warm body cache still checks withdrawal, missing permission and failed con
   }
 });
 
-test('clean chart remapping cannot hit the previous cached body', async t => {
-  const advance = clock(t);
-  const cache = edgeCache(t), f = sharedFixture(), clean = 'c'.repeat(24);
-  f.env.PUBLICATION_REVIEW = 'required';
-  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'jp', manifestSha256:f.descriptor.manifestSha256}));
-  const path = 'en/music-charts/music-chart-11.json';
-  f.objects.set(`content/releases/${id}/${path}`, encode({old:true}));
-  const fetch = () => gateway.fetch(new Request(f.url.replace(f.path, path)), f.env, cache.ctx);
-  assert.deepEqual(await (await fetch()).json(), {old:true});
-  await cache.flush();
-  f.objects.set('content/reviews/jp/visibility.json', encode({epoch:clean}));
-  f.objects.set(`content/releases/${clean}/${path}`, encode({approved:true}));
-  advance(5_000);
-  const current = await fetch();
-  assert.equal(current.headers.get('X-Content-Cache'), 'MISS');
-  assert.deepEqual(await current.json(), {approved:true});
-  f.objects.set('content/reviews/jp/revoked.json', encode({
-    schemaVersion:1, region:'jp', updatedAt:1, blobs:[], paths:[], releases:[], legacyReleases:[id],
-  }));
-  advance(5_000);
-  const retired = await fetch();
-  assert.equal(retired.status, 404);
-  assert.equal(retired.headers.get('Cache-Control'), 'no-store');
-});
-
-test('valid visibility expires and R2 failures never cache an authorization decision', async t => {
+test('revocation policy expires and R2 failures never cache an authorization decision', async t => {
   const advance = clock(t);
   const f = sharedFixture();
   f.env.PUBLICATION_REVIEW = 'required';
-  const policy = 'content/reviews/global/visibility.json';
-  const epoch = 'c'.repeat(24);
+  const policy = 'content/reviews/global/revoked.json';
   f.objects.set(`content/access/${id}.json`, encode({
-    schemaVersion: 1, releaseId: id, region: 'global', manifestSha256: f.descriptor.manifestSha256, epoch,
+    schemaVersion: 1, releaseId: id, region: 'global', manifestSha256: f.descriptor.manifestSha256,
   }));
-  f.objects.set(policy, encode({epoch}));
+  f.objects.set(policy, encode(emptyPolicy('global')));
   const fetch = () => gateway.fetch(new Request(f.url), f.env);
   assert.equal((await fetch()).status, 200);
 
@@ -746,9 +732,9 @@ test('valid visibility expires and R2 failures never cache an authorization deci
   assert.equal(failed.status, 503);
   assert.equal(failed.headers.get('Cache-Control'), 'no-store');
   f.env.CONTENT.get = original;
-  f.objects.set(policy, encode({epoch: [epoch]}));
+  f.objects.set(policy, encode({...emptyPolicy('global'), blobs:[null]}));
   assert.equal((await fetch()).status, 503);
-  f.objects.set(policy, encode({epoch}));
+  f.objects.set(policy, encode(emptyPolicy('global')));
   assert.equal((await fetch()).status, 200);
 });
 
@@ -848,38 +834,59 @@ test('revocations apply before the body cache and distinguish shared bytes from 
   }
   assert.equal((await read(aggregate)).status, 200);
   f.objects.set(key, encode({...policy, blobs:[], paths:[], releases:[id]}));
-  const visibility = 'content/reviews/global/visibility.json';
-  f.objects.set(visibility, encode({epoch:'c'.repeat(24), previousEpoch:null}));
   advance(5000);
   const media = await read(f.path);
   assert.equal(media.status, 200);
   assert.equal(media.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
   assert.equal((await read(aggregate)).status, 404);
-  // A legacy writer can still retire this epoch independently of the list.
-  f.objects.set(visibility, encode({epoch:'d'.repeat(24)}));
-  advance(5000);
-  assert.equal((await read(f.path)).status, 404);
 });
 
-test('migrating a historical release cannot grant a previous-epoch media exception', async t => {
+test('historical media requires the sealed path and content pair before any cached response', async t => {
   const advance = clock(t), cache = edgeCache(t), f = sharedFixture();
   f.env.PUBLICATION_REVIEW = 'required';
-  const epoch = 'c'.repeat(24), previousEpoch = 'b'.repeat(24);
-  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'global',
-    manifestSha256:f.descriptor.manifestSha256, epoch:previousEpoch}));
-  f.objects.set('content/reviews/global/visibility.json', encode({epoch, previousEpoch}));
   const key = 'content/reviews/global/revoked.json';
-  const policy = {schemaVersion:1, region:'global', updatedAt:100, blobs:[], paths:[], releases:[]};
+  const policy = {...emptyPolicy('global'), legacyReleases:[id]};
+  const index = pairs => {
+    const bytes = encode({region:'global', releases:[id], pairs:Object.fromEntries(pairs.map(p => [p, 1]))});
+    const digest = hash(bytes);
+    const name = `content/reviews/global/legacy-media/${digest}.json`;
+    f.objects.set(name, bytes);
+    f.objects.set(key, encode({...policy, legacyMediaSha256:digest}));
+    advance(5000);
+    return name;
+  };
+  f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'global',
+    manifestSha256:f.descriptor.manifestSha256}));
   const read = options => gateway.fetch(new Request(f.url, options), f.env, cache.ctx);
-  assert.equal((await read()).status, 404);
-  f.objects.set(key, encode({...policy, legacyReleases:[id]}));
+  const pair = hash(`${f.path}\0${f.entry.sha256}`);
+  assert.equal((await read()).status, 200);
+  await cache.flush();
+  f.objects.set(key, encode(policy));
   advance(5000);
-  for (const options of [{}, {method:'HEAD'}, {headers:{Range:'bytes=0-1'}}]) {
+  assert.equal((await read()).status, 404);
+  index([hash(`other.webp\0${f.entry.sha256}`), hash(`${f.path}\0${hash('other')}`)]);
+  for (const options of [{}, {method:'HEAD'}, {headers:{Range:'bytes=0-1'}}, {headers:{'If-None-Match':'"verified"'}}]) {
     const response = await read(options);
     assert.equal(response.status, 404);
     assert.equal(response.headers.get('Cache-Control'), 'no-store');
   }
-  f.objects.set(key, encode({...policy, releases:[id]}));
+  const name = index([pair]), original = f.objects.get(name);
+  f.objects.delete(name);
+  assert.equal((await read()).status, 503);
+  f.objects.set(name, encode({pairs:[pair]}));
+  assert.equal((await read()).status, 503);
+  f.objects.set(name, original);
+  const allowed = await read();
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
+  const valid = JSON.parse(f.objects.get(key));
+  f.objects.set(key, encode({...valid, blobs:[f.entry.sha256]}));
+  advance(5000);
+  assert.equal((await read()).status, 404);
+  f.objects.set(key, encode({...valid, legacyReleases:[id, 'b'.repeat(24)]}));
+  advance(5000);
+  assert.equal((await read()).status, 503);
+  f.objects.set(key, encode({...emptyPolicy('global'), releases:[id]}));
   advance(5000);
   assert.equal((await read()).status, 200);
 });
@@ -890,7 +897,7 @@ test('invalid revocation records fail closed and are never cached', async () => 
   f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'jp',
     manifestSha256:f.descriptor.manifestSha256}));
   const policy = {schemaVersion:1, region:'jp', updatedAt:1, blobs:[], paths:[], releases:[]};
-  for (const patch of [{schemaVersion:2}, {region:'global'}, {updatedAt:null}, {blobs:['bad']}, {paths:['../file']}, {releases:[1]}, {legacyReleases:null}, {legacyReleases:['bad']}]) {
+  for (const patch of [{schemaVersion:2}, {region:'global'}, {updatedAt:null}, {blobs:['bad']}, {paths:['../file']}, {releases:[1]}, {legacyReleases:null}, {legacyReleases:['bad']}, {legacyMediaSha256:1}]) {
     f.objects.set(key, encode({...policy, ...patch}));
     const res = await gateway.fetch(new Request(f.url), f.env);
     assert.equal(res.status, 503);
@@ -899,5 +906,7 @@ test('invalid revocation records fail closed and are never cached', async () => 
   f.objects.set(key, Buffer.from('invalid json'));
   assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 503);
   f.objects.delete(key);
+  assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 503);
+  f.objects.set(key, encode(policy));
   assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 200);
 });

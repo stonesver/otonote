@@ -422,6 +422,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     };
     if(conditionalGains.size>=64)conditionalGains.delete(conditionalGains.keys().next().value);
     gainFor.assignmentKey=kind+':'+members.map((member,i)=>member+'@'+positions[i]).join('|');
+    gainFor.gainIndex=edge=>profileFor(edge).signature*6+(fixed.get(edge[kind])??5);
     conditionalGains.set(key,gainFor);return gainFor;
   };
   // Every order uses each position once. Subtract any five position
@@ -458,10 +459,14 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     }
     return normalizedBase;
   };
+  const skillIndex=edge=>profileFor(edge).signature;
   const normalize=(threshold,gainFor,assignmentKey,extra=0)=>{
     const baseCoefficient=(baseForAllTeams()+extra)/threshold*(1+1e-10);
     if(!Number.isFinite(baseCoefficient))return null;
-    return {baseCoefficient,gainFor:edge=>gainFor(edge)/threshold*(1+1e-10),assignmentKey};
+    // A skill has one gain here, except in a conditional minimum where
+    // each of five fixed positions and the optional cards need separate slots.
+    return {baseCoefficient,gainFor:edge=>gainFor(edge)/threshold*(1+1e-10),assignmentKey,
+      gainIndex:gainFor.gainIndex??skillIndex,gainCount:uniqueProfiles.length*(gainFor.gainIndex?6:1)};
   };
   bound.normalizedPowerEnvelope=(threshold,requiredMembers=[],witness,requiredSupports=[])=>{
     if(!bonusBound||!Number.isFinite(threshold)||threshold<=0)return null;

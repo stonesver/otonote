@@ -386,7 +386,7 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
  const done=()=>{report.matchingCalls=bound.bonusConstraintStats.matchingCalls+conditionalMatchingCalls;report.boundScoreCalculations=bound.stats.fullScoreCalculations;return {report,bound};};
  const characterFor=new Map(rules.tables.MemberCard.map(r=>[`member-card-${r._id}`,r._characterID]));
  const grid=createGridPairingFactory({compact:false}),compactGrid=createGridPairingFactory();
- const bonusSumsCache=new Map();
+ const bonusSumsCache=new Map(),matchingBuffers=[];
  const restrictLeader=createLeaderRestriction(rules,input,eventAdapters);
  const incumbentLeader=result.results[0].draft.slots[2].memberCardId;
  // A strong incumbent can close later roots without enumerating pairings.
@@ -457,6 +457,7 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
          };
          let upper,witnesses;
          if(conditional){
+           if(!domain.matchingCache.data)domain.matchingCache.buffer=matchingBuffers.pop();
            const before=conditional.stats.matchingCalls;
            upper=conditional(domain.available,constrainedPower.edges.filter(e=>fixed.has(e.key)),leader,
              constrainedPower,0,bonusFor,min,state,grade._requiredScore,domain.matchingCache);
@@ -480,6 +481,11 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
      }
      if(unresolved)break;
      if(retryGrade)gradeIndex--;
+   }
+   // Only the storage survives a partition. Even when two domains have the
+   // same width, their powers, bonuses and matching constraints can differ.
+   for(const {matchingCache} of bonusDomains.values()){
+     if(matchingCache.data)matchingBuffers.push(matchingCache.data.buffer);
    }
    if(unresolved){
      if(!partitionSearch)return done();

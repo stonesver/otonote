@@ -5,6 +5,7 @@ import {optimizeEventYield,eventBonusCeiling} from '../src/lib/event-yield-optim
 import {proveEventYieldGroups} from '../src/lib/event-yield-group-proof.mjs';
 import {createFormalSongCalculator} from '../../packages/scoring/scoring-rules/formal-song-score.mjs';
 import {createFormalSkillResolver} from '../../packages/scoring/scoring-rules/formal-skills.mjs';
+import {createBonusConstrainedScoreEnvelopeBound} from '../../packages/scoring/scoring-rules/bonus-constrained-score-bound.mjs';
 import {createOrdinaryScoreBound} from '../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
 import {resolveSearchInput} from '../../packages/scoring/scoring-rules/formation-input.mjs';
 import {createFormationCalculator} from '../../packages/scoring/scoring-rules/formation-power.mjs';
@@ -135,6 +136,15 @@ test('position envelopes bound native scores for every pairing and forced-member
  const maximum=createOrdinaryScoreBound({song,pairSkills,legacyFactor:Infinity,input,metric:'maximumScore',bonusConstraintBound:true});
  const priced=[undefined,witness,alternative].map(w=>maximum.normalizedPowerEnvelope(threshold,[],w));
  const average=maximum.normalizedMeanEnvelope(threshold);
+ // The same skill may appear both with a fixed activation position and
+ // on an optional card. Indexed gains must agree before any rounding.
+ for(const env of [...envelopes,...conditional.flatMap(c=>c.envelopes),...priced,average]){
+  const cached=createBonusConstrainedScoreEnvelopeBound(env).envelope;
+  for(const member of f.inventory.memberCardIds)for(const support of f.inventory.supportCardIds){
+   const edge={member,support,key:member+'|'+support};
+   assert.equal(cached.gainFor(edge),env.gainFor(edge));
+  }
+ }
  let tightened=false,tighterMaximum=false;
  for(const supports of permutations(f.inventory.supportCardIds,5)){
   const draft={...f.draft,slots:f.inventory.memberCardIds.map((memberCardId,i)=>({memberCardId,supportCardId:supports[i]}))};

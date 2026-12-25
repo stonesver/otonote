@@ -8,18 +8,13 @@ const noStore = response => {
   return safe;
 };
 
-// Short in-process cache for visibility reads, isolated per CONTENT binding and region.
-const VISIBILITY_TTL_MS = 5_000;
+// Short in-process cache for revocation reads, isolated per CONTENT binding and region.
+const POLICY_TTL_MS = 5_000;
 
 async function readPolicy(bucket, region) {
-  const prefix = `content/reviews/${region}/`;
-  const [revokedBlob, epochBlob] = await Promise.all([
-    bucket.get(prefix + 'revoked.json'), bucket.get(prefix + 'visibility.json'),
-  ]);
-  const revoked = revokedBlob ? parseRevoked(await revokedBlob.json(), region) : null;
-  const epoch = epochBlob ? (await epochBlob.json()).epoch : null;
-  if (epochBlob && (typeof epoch !== 'string' || !/^[a-f0-9]{24}$/.test(epoch))) throw Error('invalid epoch');
-  return {epoch, releases: revoked?.releases};
+  const object = await bucket.get(`content/reviews/${region}/revoked.json`);
+  if (!object) throw Error('Missing revocation policy');
+  return parseRevoked(await object.json(), region).releases;
 }
 
 export default {
@@ -57,9 +52,8 @@ export default {
       let stale;
       try {
         const policies = await Promise.all(regions.map(region =>
-          reviewControl(env.CONTENT, region, VISIBILITY_TTL_MS, () => readPolicy(env.CONTENT, region), ctx)));
-        stale = regions.some((region, i) => policies[i].releases?.has(env.RENDER_RELEASES?.[region])
-          || policies[i].epoch !== (env.RENDER_EPOCHS?.[region] ?? null));
+          reviewControl(env.CONTENT, region, POLICY_TTL_MS, () => readPolicy(env.CONTENT, region), ctx)));
+        stale = regions.some((region, i) => policies[i].has(env.RENDER_RELEASES[region]));
       } catch { return denied(503); }
       if (stale) return render ? denied() : noStore(await shell());
     }

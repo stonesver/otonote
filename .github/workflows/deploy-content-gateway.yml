@@ -19,6 +19,20 @@ jobs:
         run: |
           gh run list --repo "$GITHUB_REPOSITORY" --workflow check.yml --branch "${GITHUB_REF_NAME}" \
             --commit "$GITHUB_SHA" --event push --status success --json databaseId | jq -e 'length > 0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install transport dependencies
+        run: python -m pip install -r tools/r2-requirements.txt
+      - name: Verify sealed historical media before gateway activation
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_PUBLIC_BUCKET: otonote-public-content
+        run: |
+          python -m tools.legacy_media --region global --verify
+          python -m tools.legacy_media --region jp --verify
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc

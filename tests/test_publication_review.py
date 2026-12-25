@@ -29,6 +29,25 @@ class PublicationReviewTests(unittest.TestCase):
         publication.record(self.bucket, store, region, run, sha(current[0]) if current else 'none')
         return store, json.loads(pointer.read_bytes())
 
+    def test_grants_ignore_retired_metadata_but_reject_revoked_and_mismatched_snapshots(self):
+        pointer = json.loads(fixture(self.root).read_bytes())
+        region = 'global'
+        release = pointer['manifest'].split('/')[3]
+        key = review.access_key(release)
+        grant = {'schemaVersion': 1, 'region': region, 'releaseId': release,
+                 'manifestSha256': pointer['sha256'], 'epoch': 'b' * 24}
+        self.bucket.put_new(key, content.canonical(grant))
+        review.grant(self.bucket, pointer, region)
+        self.assertTrue(review.has_access(self.bucket, pointer, region))
+        self.assertFalse(review.has_access(self.bucket, pointer, 'jp'))
+        self.assertFalse(review.has_access(self.bucket, dict(pointer, sha256='0' * 64), region))
+        policy, tag = review.read_revocations(self.bucket, region)
+        review.save_revocations(self.bucket, policy, tag, legacyReleases=[release])
+        self.assertFalse(review.has_access(self.bucket, pointer, region))
+        del self.bucket.objects['content/reviews/global/revoked.json']
+        with self.assertRaisesRegex(ValueError, 'missing revocation'):
+            review.has_access(self.bucket, pointer, region)
+
     def test_unmigrated_jp_cannot_publish_a_due_legacy_candidate(self):
         self.bucket = TrackedBucket()
         store, pointer = self.prepare(region='jp')
@@ -192,7 +211,7 @@ class AllowlistPublicationTests(AllowlistFixture):
         self.process()
 
     def test_confirm_updates_retry_withdraw_and_reapprove(self):
-        from tools.item_publication import epoch, load_signatures
+        from tools.item_publication import load_signatures
         from tools.r2_shared_media import load_first_seen
         for action in ('publish', 'schedule'):
             with self.assertRaisesRegex(ValueError, '更新'):
@@ -228,11 +247,9 @@ class AllowlistPublicationTests(AllowlistFixture):
         self.assertTrue(load_first_seen(self.public, 'global'))
         self.assertEqual(review.migrate_allowlist(self.public, 'global')['status'], 'unchanged')
         self.assertEqual(allow, review.read_allowlist(self.public, 'global')[0])
-        previous_epoch = epoch(self.public, 'global')
         self.decide('withdraw', 'item-1')
         self.process()
         self.assertFalse(review.has_access(self.public, first, 'global'))
-        self.assertEqual(epoch(self.public, 'global'), previous_epoch)
         self.decide('publish', 'item-1')
         self.process()
         current = json.loads(self.public.get('content/current.json')[0])
@@ -468,12 +485,7 @@ class AllowlistWithdrawalTests(AllowlistFixture):
         self.assertNotEqual(self.public.get('content/current.json'), clean)
 
     def test_current_is_accessible_at_every_write_and_post_cas_retry_finishes_purge(self):
-        from tools.item_publication import epoch_key
         region = 'global'
-        visibility = epoch_key(region)
-        prior_epoch = self.row['public']['manifest'].split('/')[3]
-        # Start with a public snapshot issued under a pre-existing visibility epoch.
-        self.public.put_new(visibility, content.canonical({'epoch': prior_epoch}))
         self.decide('publish', 'item-0')
         self.process()
         old = json.loads(self.public.get('content/current.json')[0])
@@ -490,8 +502,8 @@ class AllowlistWithdrawalTests(AllowlistFixture):
             identifier = pointer['manifest'].split('/')[3]
             self.assertNotIn(identifier, review.read_revocations(self.public, region)[0]['releases'])
             access = json.loads(self.public.get(review.access_key(identifier))[0])
-            self.assertEqual(access['epoch'], prior_epoch)
-            self.assertEqual(json.loads(self.public.get(visibility)[0])['epoch'], prior_epoch)
+            self.assertEqual(access, {'schemaVersion': 1, 'region': region, 'releaseId': identifier,
+                                      'manifestSha256': pointer['sha256']})
             self.assertEqual(content.digest(self.public.get(pointer['manifest'].lstrip('/'))[0]), pointer['sha256'])
             return identifier
 

@@ -9,7 +9,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 from tools import publication_review as review
-from tools.r2_content import RELEASE, S3Bucket, baseline, digest
+from tools.r2_content import RELEASE, S3Bucket, baseline, canonical, digest
 from tools.r2_shared_media import SharedMediaResolver, _control
 
 
@@ -39,7 +39,7 @@ def media_hashes(bucket, grant):
     return {item['sha256'] for item in resolver.all_records().values()}
 
 
-def retire(bucket, region, *, apply=False):
+def retire(bucket, region, *, expected_plan=None):
     pointers = baseline(bucket, region)
     policy, etag = review.read_revocations(bucket, region)
     row, _ = review.read(bucket, region)
@@ -52,7 +52,7 @@ def retire(bucket, region, *, apply=False):
             (visible.get('previousEpoch') is not None and not RELEASE.fullmatch(visible['previousEpoch']))):
         raise ValueError('invalid visibility record')
     grants = {g['releaseId']: g for g in regional_grants(bucket, region)}
-    listed = set(policy['releases'])
+    listed = review.revoked_releases(policy)
     active = {key for key, g in grants.items() if g.get('epoch') == epoch}
     for name in ('pointer', 'previousPointer'):
         pointer = pointers[name]
@@ -65,7 +65,7 @@ def retire(bucket, region, *, apply=False):
     # A release denial alone still permits shared media. Preserve all bytes
     # already served by the current generation and by precise withdrawals.
     retired = set(grants) - active
-    covered = {key for key in listed & retired if 'previousEpoch' in visible
+    covered = {key for key in set(policy['releases']) & retired if 'previousEpoch' in visible
                and grants[key].get('epoch') == visible['previousEpoch']}
     permitted, historical = set(), set()
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -76,22 +76,28 @@ def retire(bucket, region, *, apply=False):
                 historical.update(hashes)
     releases = retired - listed
     blobs = historical - permitted - set(policy['blobs'])
-    if apply and (releases or blobs):
-        review.save_revocations(bucket, policy, etag, releases=sorted(listed | releases),
+    plan = digest(canonical([region, sorted(releases), sorted(blobs)]))
+    if expected_plan is not None and expected_plan != plan:
+        raise ValueError('migration plan changed; repeat dry run')
+    if expected_plan is not None and (releases or blobs):
+        # Only precise withdrawals can bypass the previous generation's path check.
+        legacy = set(policy.get('legacyReleases', ())) | releases
+        review.save_revocations(bucket, policy, etag, legacyReleases=sorted(legacy),
                                 blobs=sorted(set(policy['blobs']) | blobs))
     return {'region': region, 'grants': len(grants), 'legacy': len(retired), 'addReleases': len(releases),
-            'addBlobs': len(blobs), 'status': 'applied' if apply else 'planned'}
+            'addBlobs': len(blobs), 'planSha256': plan,
+            'status': 'applied' if expected_plan is not None else 'planned'}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--region', choices=('global', 'jp'), required=True)
-    mode = parser.add_mutually_exclusive_group()
+    mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--dry-run', action='store_true')
-    mode.add_argument('--apply', action='store_true')
+    mode.add_argument('--apply', metavar='PLAN_SHA256')
     args = parser.parse_args()
     try:
-        print(json.dumps(retire(S3Bucket.from_environment(4), args.region, apply=args.apply)))
+        print(json.dumps(retire(S3Bucket.from_environment(4), args.region, expected_plan=args.apply)))
     except Exception as error:
         print(json.dumps({'status': 'failed', 'errorType': type(error).__name__}))
         raise SystemExit(1) from None

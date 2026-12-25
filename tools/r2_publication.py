@@ -96,6 +96,7 @@ def retry(bucket, region, publication, *, source_run, workers=8, publish=False):
 
 
 def main(argv=None):
+    from tools.publication_review import AllowlistMigrationRequired
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('record', 'verify', 'promote'))
     parser.add_argument('--region', required=True, choices=('global', 'jp'))
@@ -117,6 +118,8 @@ def main(argv=None):
             result = retry(bucket, args.region, args.publication, source_run=args.source_run,
                            workers=args.workers, publish=args.action == 'promote')
         print(json.dumps(result))
+    except AllowlistMigrationRequired as error:
+        raise SystemExit(str(error)) from None
     except Exception as error:
         raise SystemExit('Publication recovery failed: ' + type(error).__name__) from None
 

@@ -20,7 +20,7 @@ class EpochRetirementTests(unittest.TestCase):
                   r2_content.canonical({'epoch': self.epoch, 'previousEpoch': self.older}))
         for name, token, extra in [('a', self.epoch, b'current'), ('b', self.epoch, b'previous'),
                                    ('c', self.older, b'covered'), ('d', None, b'private'),
-                                   ('e', None, b'covered')]:
+                                   ('e', self.older, b'covered')]:
             root, rid = Path(tmp.name) / name, name * 24
             pointer = fixture(root, 'jp', rid)
             (root / 'releases' / rid / 'public/media/extra.webp').write_bytes(extra)
@@ -49,49 +49,67 @@ class EpochRetirementTests(unittest.TestCase):
     def test_only_historical_exclusive_media_and_stale_snapshots_are_added_once(self):
         before = self.bucket.objects.copy()
         result = retirement.retire(self.bucket, 'jp')
+        plan = result.pop('planSha256')
         self.assertEqual(result, {'region': 'jp', 'grants': 5, 'legacy': 3, 'addReleases': 2,
                                   'addBlobs': 1, 'status': 'planned'})
         self.assertEqual(before, self.bucket.objects)
-        retirement.retire(self.bucket, 'jp', apply=True)
+        retirement.retire(self.bucket, 'jp', expected_plan=plan)
         self.assertEqual([k for k in self.bucket.objects if self.bucket.objects[k] != before.get(k)],
                          ['content/reviews/jp/revoked.json'])
         policy, tag = review.read_revocations(self.bucket, 'jp')
-        self.assertEqual(policy['releases'], [k * 24 for k in 'cde'])
+        self.assertEqual(policy['releases'], ['c' * 24])
+        self.assertEqual(policy['legacyReleases'], [k * 24 for k in 'de'])
+        self.assertEqual(review.revoked_releases(policy), {k * 24 for k in 'cde'})
         self.assertEqual(set(policy['blobs']), {sha(b'private'), sha(b'existing')})
         self.assertEqual(policy['paths'], ['en/music-charts/chart.json'])
-        again = retirement.retire(self.bucket, 'jp', apply=True)
+        again = retirement.retire(self.bucket, 'jp')
+        retirement.retire(self.bucket, 'jp', expected_plan=again['planSha256'])
         self.assertEqual((again['addReleases'], again['addBlobs']), (0, 0))
         self.assertEqual(review.read_revocations(self.bucket, 'jp')[1], tag)
+
+    def test_apply_rejects_changed_plan_even_when_counts_match(self):
+        plan = retirement.retire(self.bucket, 'jp')
+        policy, tag = review.read_revocations(self.bucket, 'jp')
+        review.save_revocations(self.bucket, policy, tag, releases=['e' * 24])
+        changed = retirement.retire(self.bucket, 'jp')
+        self.assertEqual(changed['addReleases'], plan['addReleases'])
+        self.assertEqual(changed['addBlobs'], plan['addBlobs'])
+        before = self.bucket.objects.copy()
+        with self.assertRaisesRegex(ValueError, 'migration plan changed'):
+            retirement.retire(self.bucket, 'jp', expected_plan=plan['planSha256'])
+        self.assertEqual(before, self.bucket.objects)
 
     def test_no_changes_when_previous_grant_depends_on_retired_generation(self):
         self.bucket.objects['content/jp/previous.json'] = r2_content.canonical({
             'schemaVersion': 1, 'manifest': '/content/releases/' + 'd' * 24 + '/manifest.json',
             'sha256': json.loads(self.bucket.get(review.access_key('d' * 24))[0])['manifestSha256']})
         with self.assertRaisesRegex(ValueError, 'previous grant'):
-            retirement.retire(self.bucket, 'jp', apply=True)
+            retirement.retire(self.bucket, 'jp', expected_plan='stale')
 
     def test_corrupt_inventory_aborts_before_writing(self):
         key = f"content/releases/{'d' * 24}/manifest.json"
         self.bucket.objects[key] = b'{}'
         before = self.bucket.objects.copy()
         with self.assertRaisesRegex(ValueError, 'manifest'):
-            retirement.retire(self.bucket, 'jp', apply=True)
+            retirement.retire(self.bucket, 'jp', expected_plan='stale')
         self.assertEqual(before, self.bucket.objects)
 
     def test_pending_withdrawal_must_finish_first(self):
         policy, tag = review.read_revocations(self.bucket, 'jp')
         review.save_revocations(self.bucket, policy, tag, pendingWithdrawal={'id': 'in-progress'})
         with self.assertRaisesRegex(ValueError, 'outstanding'):
-            retirement.retire(self.bucket, 'jp', apply=True)
+            retirement.retire(self.bucket, 'jp', expected_plan='stale')
 
     def test_grants_outside_the_legacy_namespace_are_not_touched(self):
         key = 'content/access/static/' + 'd' * 24 + '.json'
         self.bucket.objects[key] = b'not a snapshot grant'
-        self.assertEqual(retirement.retire(self.bucket, 'jp', apply=True)['addReleases'], 2)
+        plan = retirement.retire(self.bucket, 'jp')
+        applied = retirement.retire(self.bucket, 'jp', expected_plan=plan['planSha256'])
+        self.assertEqual(applied['addReleases'], 2)
         self.assertEqual(self.bucket.get(key)[0], b'not a snapshot grant')
 
     def test_old_controls_must_be_valid_before_applying(self):
         self.bucket.objects['content/reviews/jp/visibility.json'] = r2_content.canonical({
             'epoch': self.epoch, 'previousEpoch': 'bad'})
         with self.assertRaisesRegex(ValueError, 'visibility'):
-            retirement.retire(self.bucket, 'jp', apply=True)
+            retirement.retire(self.bucket, 'jp', expected_plan='stale')

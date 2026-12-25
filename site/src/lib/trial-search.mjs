@@ -465,7 +465,9 @@ export async function evaluateTrialChart(rules,request,row,chart,cache){
     const {lineups,key}=cache;
     lineups.delete(key);
     lineups.set(key,search);
-    if(lineups.size>4)lineups.delete(lineups.keys().next().value);
+    // Gekisou score searches also retain chart-specific mission coverage
+    // per pair. Keep fewer of these larger candidate sets alive.
+    if(lineups.size>(estimateScore?2:4))lineups.delete(lineups.keys().next().value);
   }
   const {teams,excluded,refinement}=await search;
   const timeline=cache?.timeline??prepareFormalChart(rules,{...chart,sourceReleaseId:chart.sourceReleaseId??rules.sourceReleaseId});

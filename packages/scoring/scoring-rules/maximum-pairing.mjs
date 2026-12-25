@@ -81,7 +81,7 @@ function gridTopology(width,rows,characters,compact){
   const pairs=rows*width,arcs=2*(firstSupport-2+width+pairs);
   const offsets=new Int32Array(nodes+1),adjacency=new Int32Array(arcs);
   const destinations=new Int32Array(arcs),initial=new Uint8Array(arcs);
-  const candidateArcs=new Int32Array(pairs),indices=new Int32Array(pairs),memberArcs=[];
+  const candidateArcs=compact?null:new Int32Array(pairs),indices=compact?null:new Int32Array(pairs),memberArcs=[];
   offsets[1]=characters;offsets[2]=width;
   for(let i=0;i<characters;i++)offsets[3+i]=compact?width+1:1;
   if(!compact)for(let i=0;i<rows;i++){
@@ -105,7 +105,8 @@ function gridTopology(width,rows,characters,compact){
     if(!compact)memberArcs.push(add(character,member));
     for(let j=0;j<width;j++){
       const index=i*width+j;
-      indices[index]=index;candidateArcs[index]=add(member,firstSupport+j);
+      const arc=add(member,firstSupport+j);
+      if(!compact){indices[index]=index;candidateArcs[index]=arc;}
     }
   }
   return {count:5,compact,offsets,adjacency,destinations,initial,indices,candidateArcs,memberArcs,firstSupport};
@@ -160,7 +161,7 @@ export function createGridPairingFactory({compact=true}={}){
           indices=new Int32Array(edges.length);
           for(let i=0;i<indices.length;i++)indices[i]=i;
         }
-        base={...graph,indices:indices.subarray(0,edges.length),layout,width};
+        base={...graph,indices:indices.subarray(0,edges.length),layout};
       }else base={...graph,header:memberLayout(graph,layout,rows.length)};
       if(layouts.size>=64)layouts.delete(layouts.keys().next().value);
       layouts.set(key,base);

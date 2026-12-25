@@ -152,3 +152,22 @@ test('grid kernels preserve augmenting paths across interleaved shapes and tied 
   }
  }
 });
+
+test('compact grids exhaust mandatory rows before optional variants without breaking ties',()=>{
+ const grid=createGridPairingFactory();
+ for(const width of [5,31]){
+  // Two variants share the first character, with mandatory rows in
+  // between. Optional characters compete once the last required row is used.
+  const edges=[0,1,2,0,3,4,5].flatMap((character,member)=>Array.from({length:width},(_,support)=>({
+   key:member+'|'+support,member,support,character,
+   weight:character===0?2**29:(support===0?-1:-(2**29))
+  })));
+  for(const requiredMembers of [[],[2],[1,2,4,5],[1,2,4,5,6]]){
+   const requiredSupports=[width-1];
+   const solve=grid(edges,requiredMembers,requiredSupports);
+   const reference=createMaximumPairing({edges,compact:true,requiredMembers,requiredSupports});
+   for(const weight of [undefined,e=>-e.weight,new Float64Array(edges.length)])
+    assert.deepEqual(solve(weight),reference(weight));
+  }
+ }
+});

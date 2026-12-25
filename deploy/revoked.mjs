@@ -3,7 +3,7 @@ const MAX_CONTROLS = 256;
 
 // Only share the parsed result. The initiating request owns the R2 stream
 // and keeps the read alive if its client disconnects while peers are waiting.
-export function reviewControl(bucket, key, ttlMs, read, ctx, cacheMissing = false) {
+export function reviewControl(bucket, key, ttlMs, read, ctx) {
   let cache = controls.get(bucket);
   if (!cache) controls.set(bucket, cache = new Map());
   const now = Date.now();
@@ -23,7 +23,7 @@ export function reviewControl(bucket, key, ttlMs, read, ctx, cacheMissing = fals
     if (cache.get(key) === entry) cache.delete(key);
   };
   const settled = entry.value.then(value => {
-    if (value === null && !cacheMissing) discard();
+    if (value === null) discard();
     else entry.value = value;
   }, discard);
   ctx?.waitUntil(settled);
@@ -43,10 +43,12 @@ export function parseRevoked(value, region) {
       || !list(value.blobs, sha => /^[0-9a-f]{64}$/.test(sha))
       || !list(value.paths, path)
       || !list(value.releases, release)
+      || (value.legacyMediaSha256 !== undefined && (typeof value.legacyMediaSha256 !== 'string'
+          || !/^[0-9a-f]{64}$/.test(value.legacyMediaSha256)))
       || (value.legacyReleases !== undefined && !list(value.legacyReleases, release))) {
     throw Error('Invalid revocation policy');
   }
   return {blobs: new Set(value.blobs), paths: new Set(value.paths),
     releases: new Set([...value.releases, ...(value.legacyReleases ?? [])]),
-    preciseReleases: new Set(value.releases)};
+    legacyReleases: new Set(value.legacyReleases), legacyMediaSha256: value.legacyMediaSha256};
 }

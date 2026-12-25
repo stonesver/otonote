@@ -111,11 +111,11 @@ async function control(bucket, key) {
   return bytes;
 }
 
-function cachedControl(bucket, key, ttlMs, {parse, cacheMissing, ctx}) {
+function cachedControl(bucket, key, ttlMs, {parse, ctx}) {
   return reviewControl(bucket, key, ttlMs, async () => {
     const bytes = await control(bucket, key);
     return bytes === null ? null : parse(JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes)));
-  }, ctx, cacheMissing);
+  }, ctx);
 }
 
 function record(value) {
@@ -230,6 +230,28 @@ async function sharedObject(bucket, id, path, ctx) {
   return rememberLookup(cache, lookupKey, {...entry, key: `content/blobs/${entry.sha256}`});
 }
 
+// Historical snapshots may use only the exact paths and bytes approved at cutover.
+async function historicalMedia(bucket, region, policy, path, shared, ctx) {
+  const digest = policy.legacyMediaSha256;
+  if (!digest) return null;
+  const key = `content/reviews/${region}/legacy-media/${digest}.json`;
+  const cache = cacheFor(bucket);
+  const index = await mediaIndex(cache, key, ctx, async () => {
+    const raw = await control(bucket, key);
+    if (!raw || await hash(raw) !== digest) throw Error('Invalid historical media index');
+    const index = JSON.parse(new TextDecoder().decode(raw));
+    if (index.region !== region || !record(index.pairs) || !Array.isArray(index.releases))
+      throw Error('Invalid historical media index');
+    return remember(cache, key, index, raw.byteLength);
+  });
+  if (index.releases.length !== policy.legacyReleases.size
+      || !index.releases.every(id => policy.legacyReleases.has(id))) throw Error('Historical media scope changed');
+  const pair = await hash(utf8.encode(`${path}\0${shared.sha256}`));
+  if (!Object.hasOwn(index.pairs, pair)) return null;
+  // A historical descriptor can predate publication timestamps.
+  return {...shared, firstPublishedAt: index.pairs[pair] ?? undefined};
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (!['GET', 'HEAD'].includes(request.method)) {
@@ -242,7 +264,6 @@ export default {
     const allowed = contentKey(url.pathname);
     if (!allowed) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
     let shared = null;
-    let reviewedChartKey;
     const match = release.exec(url.pathname);
     const staticMatch = staticAsset.exec(url.pathname);
     try {
@@ -252,56 +273,31 @@ export default {
           return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
       }
       if (match && env.PUBLICATION_REVIEW !== 'disabled') {
-        const access = await cachedControl(env.CONTENT, `content/access/${match[1]}.json`, ACCESS_CACHE_TTL_MS, {
+        const region = await cachedControl(env.CONTENT, `content/access/${match[1]}.json`, ACCESS_CACHE_TTL_MS, {
           ctx,
           parse(value) {
             if (!record(value) || value.schemaVersion !== 1 || value.releaseId !== match[1]
                 || !['global', 'jp'].includes(value.region)
-                || typeof value.manifestSha256 !== 'string' || !SHA256.test(value.manifestSha256)
-                || (value.epoch != null && (typeof value.epoch !== 'string' || !/^[a-f0-9]{24}$/.test(value.epoch))))
+                || typeof value.manifestSha256 !== 'string' || !SHA256.test(value.manifestSha256))
               throw Error('Invalid publication permission');
-            return {region: value.region, epoch: value.epoch ?? null};
+            return value.region;
           },
         });
-        if (access === null) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
-        const [revoked, visibility] = await Promise.all([
-          cachedControl(env.CONTENT, `content/reviews/${access.region}/revoked.json`, POLICY_CACHE_TTL_MS, {
-            ctx, cacheMissing: true, parse: value => parseRevoked(value, access.region),
-          }),
-          cachedControl(env.CONTENT, `content/reviews/${access.region}/visibility.json`, POLICY_CACHE_TTL_MS, {
-            ctx, cacheMissing: true,
-            parse(value) {
-              if (typeof value?.epoch !== 'string' || !/^[a-f0-9]{24}$/.test(value.epoch))
-                throw Error('Invalid visibility epoch');
-              if (value.previousEpoch != null && (typeof value.previousEpoch !== 'string'
-                  || !/^[a-f0-9]{24}$/.test(value.previousEpoch))) throw Error('Invalid previous epoch');
-              return value;
-            },
-          }),
-        ]);
+        if (region === null) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
+        const revoked = await cachedControl(env.CONTENT, `content/reviews/${region}/revoked.json`, POLICY_CACHE_TTL_MS, {
+          ctx, parse: value => parseRevoked(value, region),
+        });
+        if (!revoked) throw Error('Missing revocation policy');
         if (sharedPath(match[2])) shared = await sharedObject(env.CONTENT, match[1], match[2], ctx);
-        const listed = revoked?.releases.has(match[1]);
-        if (shared?.sha256 ? revoked?.blobs.has(shared.sha256) : listed || revoked?.paths.has(match[2]))
+        if (shared?.sha256) {
+          if (revoked.blobs.has(shared.sha256))
+            return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
+          if (revoked.legacyReleases.has(match[1])) {
+            shared = await historicalMedia(env.CONTENT, region, revoked, match[2], shared, ctx);
+            if (!shared) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
+          }
+        } else if (revoked.releases.has(match[1]) || revoked.paths.has(match[2])) {
           return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
-        const epoch = visibility?.epoch ?? null;
-        // The precise writer covered the formerly active epoch. Permissions
-        // retired by older epoch-only withdrawals still need the legacy check.
-        const coveredMedia = revoked?.preciseReleases.has(match[1]) && shared?.sha256
-          && visibility?.previousEpoch === access.epoch;
-        if (access.epoch !== epoch && !coveredMedia) {
-          // Keep old image/audio URLs only for identical bytes that the clean
-          // snapshot independently permits. Old aggregate JSON stays closed.
-          const old = shared;
-          shared = null;
-          if (epoch && old?.key) {
-            const clean = await sharedObject(env.CONTENT, epoch, match[2], ctx);
-            if (old.key === clean?.key) shared = clean;
-          }
-          if (epoch && /^(?:zh-CN|en)\/music-charts\/music-chart-[0-9]+\.json$/.test(match[2])
-              && await env.CONTENT.head(allowed.key)) {
-            reviewedChartKey = `content/releases/${epoch}/${match[2]}`;
-          }
-          if (!shared && !reviewedChartKey) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
         }
       }
       if (match && env.PUBLICATION_REVIEW === 'disabled' && sharedPath(match[2]))
@@ -310,10 +306,8 @@ export default {
       return new Response(null, {status: 503, headers: {'Cache-Control': 'no-store'}});
     }
     if (shared?.missing) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
-    const objectKey = shared?.key ?? reviewedChartKey ?? allowed.key;
+    const objectKey = shared?.key ?? allowed.key;
     // Consult the body cache after the applicable permission check.
-    // Key by resolved immutable object, so an old chart URL cannot reuse the
-    // body from a different clean snapshot. Internal keys are not public routes.
     const cache = !allowed.mutable && ctx && globalThis.caches?.default;
     const cacheURL = new URL(`/__reviewed_content_cache/v1/${objectKey}`, url.origin);
     if (shared) cacheURL.searchParams.set('type', shared.contentType);

@@ -103,13 +103,12 @@ class SitePackageTests(unittest.TestCase):
                     b"old prerender",
                 )
 
-    def test_build_binds_rendered_content_ids_and_legacy_epochs_to_each_region(self):
+    def test_build_binds_rendered_content_ids_without_reading_snapshot_grants(self):
         ids = {'global': 'a'*24, 'jp': 'b'*24}
         pointers = {r: {'manifest': f'/content/releases/{i}/manifest.json', 'contentReleaseId': 'master-version'}
                     for r, i in ids.items()}
         desired = {'code': {'revision': 'test-revision'}, 'pointers': pointers}
         public = Mock()
-        public.control.side_effect = lambda key: json.dumps({'epoch': 'c'*24}) if ids['jp'] in key else None
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for subtree in ('app', 'rendered'):
@@ -122,7 +121,7 @@ class SitePackageTests(unittest.TestCase):
             ):
                 static_site.build(root, public, Mock(), desired, {}, 'https://example.org', 'test')
             self.assertEqual(package.call_args.kwargs['render_releases'], ids)
-            self.assertEqual(package.call_args.kwargs['epochs'], {'global': None, 'jp': 'c'*24})
+            public.control.assert_not_called()
             self.assertEqual(package.call_args.kwargs['pairs'], {'global': 'global', 'jp': 'jp'})
 
     def test_origin_export_is_limited_to_three_fields(self):

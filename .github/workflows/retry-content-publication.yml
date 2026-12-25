@@ -17,7 +17,7 @@ on:
         required: true
         default: verify
         type: choice
-        options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, inventory, bootstrap, migrate-allowlist, seed-first-seen-dry-run, seed-first-seen-apply]
+        options: [verify, promote, publish, schedule, hold, withdraw, withdraw-cover, allow-cover, cancel, process, inventory, bootstrap, migrate-allowlist, seed-first-seen-dry-run, seed-first-seen-apply, retire-epoch-dry-run, retire-epoch-apply]
       stable_timestamp:
         description: Verified first-publication time for media shared by both snapshots (Unix seconds, seed modes only)
         type: string
@@ -95,6 +95,9 @@ jobs:
         run: |
           set -euo pipefail
           case "$MODE" in
+            retire-epoch-dry-run|retire-epoch-apply)
+              python -m tools.epoch_retirement --region "$REGION" "--${MODE#retire-epoch-}" \
+                > "$RUNNER_TEMP/review-result.json" ;;
             seed-first-seen-dry-run|seed-first-seen-apply)
               args=(--region "$REGION" "--${MODE#seed-first-seen-}")
               if [[ -n "$STABLE_TIMESTAMP" ]]; then

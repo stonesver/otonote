@@ -422,6 +422,8 @@ class LightCompileTests(unittest.TestCase):
                 doc = lambda key: read(dest / files[key]['path'])
                 catalog = doc('projection/catalog.json')
                 rules = doc('supplemental/formal-scoring-rules.json')
+                self.assertEqual(rules['skillSemantics']['sourceReleaseId'], catalog['release']['id'])
+                self.assertEqual(rules['skillSemantics']['levels'], {})
                 systems = doc('projection/global-systems.json')
                 expected = list(range(1, 88 if approved else 87))
                 self.assertEqual(sorted(r['masterId'] for r in catalog['memberCards']), expected)

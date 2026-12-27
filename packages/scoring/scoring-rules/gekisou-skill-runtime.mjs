@@ -3,11 +3,13 @@ import { resolveGekisouSkills } from './gekisou-rules.mjs';
 import { nativeSkillDuration } from './formal-frame-clock.mjs';
 import { compileSkillConditions } from './skill-condition-program.mjs';
 import { gekisouEffectOperators, compileGekisouCumulative } from './gekisou-effect-operators.mjs';
-import { UnsupportedSkillMechanismError } from './skill-mechanism-error.mjs';
+import { UnsupportedSkillMechanismError, requireSkillLevel } from './skill-mechanism-error.mjs';
 
-export function compileGekisouEffects(rules, draft, dynamic = false, missions = null, power = createFormationCalculator(rules)) {
+export function compileGekisouEffects(rules, draft, dynamic = false, missions = null, power = createFormationCalculator(rules), onlySkill = null) {
   const maximumLife = Number(rules.tables.LiveSettings.find(r => r._key === 'life_base')._value);
-  return resolveGekisouSkills(rules, draft, { missions, calculator: power }).flatMap(skill => {
+  return resolveGekisouSkills(rules, draft, { missions, calculator: power, onlySkill }).flatMap(skill => {
+    const family = skill.kind === 'member' ? 'GekisouSkill' : 'GekisouSupportSkill';
+    requireSkillLevel(rules, family, skill.id, skill.level, skill.sourceCardId);
     const member = power.card(draft.slots[skill.slotIndex].memberCardId, 'member');
     const band = rules.tables.Character.find(c => c._id === member._characterID)._bandID;
     return skill.effects.map(effect => {

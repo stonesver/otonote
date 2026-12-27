@@ -59,6 +59,8 @@ python3 -m tools.arena_sync check
 
 两服的生产指纹只按 `tools/jp_update.py` 中 `NON_PRODUCTION_FILES` 列出的完整路径排除已核实的运维工具和独立浏览器测试。新增工具默认计入，资源生成、计分、审核和生产工作流变更仍会触发重新验证。若生产代码开始引用排除项，须同步将该文件移出名单。
 
+技能模型变更后，两服分别用新版本完整生产或在审核过滤后轻量重编译。只发布前端不会改写已有内容。检查 `supplemental/formal-scoring-rules.json` 的 `skillSemantics.sourceReleaseId` 与目录一致，再看 `supplemental/scoring-compatibility.json` 中的 `leaderChecks`、`issues` 和 `pendingMechanisms`。未知机制按[新技能接入流程](../reference/skill-semantics.md#新技能接入与差异关闭)处理。确认待审卡未进入公开诊断，受限配队未声称全卡池最优。
+
 Global 升级先遵循官方推荐客户端、包签名和解码绑定，见[Global 解码器](../reference/global-decoder.md)。JP 见[自动升级](../reference/jp-client-upgrade.md)和[出口配置](jp-egress.md)。未知材料、版本拒绝或解码失败均保留旧公开内容。
 
 Global 目录中的资源名可含内部空格。下载计划和缓存回执保留原名，仅发送 HTTP 请求时将空格编码为 `%20`。目录输入仍拒绝预编码路径、路径穿越和非预期主机。

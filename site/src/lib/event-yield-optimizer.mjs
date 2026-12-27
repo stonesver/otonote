@@ -7,7 +7,7 @@ import {searchEventFormations,restrictCardGrid,createLeaderRestriction} from './
 import {createFormationCalculator} from './scoring-rules/formation-power.mjs';
 import {resolveSearchInput} from './scoring-rules/formation-input.mjs';
 import {maximumPairing,partitionPairing,createGridPairingFactory} from './scoring-rules/maximum-pairing.mjs';
-import {compilePairingModels,draftFromPairing} from './inventory-optimizer.mjs';
+import {blockedSkillIssues,compilePairingModels,draftFromPairing} from './inventory-optimizer.mjs';
 import {createCandidateEvaluator} from './formation-candidate-evaluator.mjs';
 import {skillMechanismIssue} from '../../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
 import {createFormalSongCalculator} from './scoring-rules/formal-song-score.mjs';
@@ -184,7 +184,9 @@ export async function optimizeEventYield({rules,eventId,draft,chart,candidate,sc
    return report;
  };
  let result,exact,bonusCeiling,witnessReport;
- if(searchMethod==='certified'&&!refineScoreTies&&!next.modifiers.performanceScenario){
+ // A ceiling witness bypasses normal pair screening. On a known gap let
+ // practical search report the exclusions before any stability swaps.
+ if(searchMethod==='certified'&&!refineScoreTies&&!next.modifiers.performanceScenario&&blockedSkillIssues(rules,resolved,[]).next().done){
    const input=resolved;
    const witnessKey=candidateCache?eventCandidateKey(rules,next,inventory,scope,eventAdapters,true,constraints)+':ceiling-witness-event='+eventId:null;
    let prepared=witnessKey?candidateCache.get(witnessKey):null;

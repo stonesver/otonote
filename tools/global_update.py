@@ -30,6 +30,8 @@ CHART_PROJECTION_SOURCES = (
     'tools/arena_rank.py', 'tools/build_site_catalog.py', 'catalog/evidence/arena-client.json',
     'tools/arena_content.py', 'tools/arena_review_inputs.py', 'tools/ranking_regions.py',
     'tools/arena_assets.py', 'tools/arena_trends.py',
+    'analysis/build_skill_semantics_inventory.py', 'tools/skill_semantics.py', 'tools/scoring_content.py',
+    'tools/game_database.py', 'tools/database_shards.py', 'packages/scoring/data/formal-scoring-rules.json',
     'tools/conversion_cache.py', 'tools/media_parallel.py', 'tools/media_derivatives.py',
 )
 
@@ -316,11 +318,11 @@ def run_update(config, journal, client, *, rebuild=False):
                 raise ValueError('cached candidate input plan mismatch')
             # Rebind even when a sealed candidate is reused: older candidates
             # predate scoring artifacts and must not undo a repaired publication.
-            from tools.scoring_content import bind_scoring_rules
+            from tools.scoring_content import bind_source_scoring_rules
             sources = read_json(plan)['environments']
             if len(sources) != 1: raise ValueError('scoring content requires one bound source')
             source = sources[0]
-            rules = bind_scoring_rules(ROOT/source['masterRoot'], source['contentReleaseId'])
+            rules = bind_source_scoring_rules(ROOT, source)
             if (file_hash(plan) != plan_sha or inspect_plan(plan, require_production=True)['status'] != 'passed'
                     or chart_projection_fingerprint() != projection_fingerprint):
                 raise ValueError('scoring inputs changed during binding')

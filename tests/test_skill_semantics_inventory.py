@@ -43,7 +43,7 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
             self.assertEqual(s['expressionStatus'], 'complete')
             self.assertEqual(s['consumers']['summary']['status'], 'derivable')
             self.assertEqual(s['consumers']['team']['status'], 'conditional')
-            self.assertFalse(s['consumers']['summary']['integrated'])
+            self.assertEqual(s['projectionEligible'], bool(s['references']))
         single = self.skills['GekisouSkill:13']['effects'][-1]
         self.assertEqual(single['timing']['installTime'], 'last_combo_judgement')
         for e in self.skills['GekisouSkill:18']['effects']:
@@ -95,6 +95,18 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
         self.assertEqual(ss['GekisouSkill:99001']['references'][0]['cardId'], 1)
         self.assertEqual(ss['GekisouSkill:99001']['consumers']['team']['status'], 'blocked')
 
+    def test_missing_interval_unit_is_reported_without_interrupting_other_skills(self):
+        tables = copy.deepcopy(self.tables)
+        for row in tables['SkillCondition']:
+            if row['_conditionType'] == 1030:
+                row['_conditionValues'] = []
+        skills = Inventory(tables, 'synthetic').build()['skills']
+        affected = [e for s in skills for e in s['effects']
+                    if 'condition_parameter_semantics:1030' in e['unresolved']]
+        self.assertTrue(affected)
+        self.assertFalse(any(e['intervalCounters'] for e in affected))
+        self.assertEqual(len(skills), len(self.skills))
+
     def test_new_values_reuse_shape_but_new_conditions_do_not(self):
         tables = copy.deepcopy(self.tables)
         for row in tables['LiveSkillEffect']:
@@ -103,7 +115,7 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
         variant = Inventory(tables, 'synthetic-parameter-change').build(); annotate(variant, self.inventory)
         s = next(s for s in variant['skills'] if s['key'] == 'LiveSkill:1')
         self.assertFalse(s['sameEffectClosureAsFormal'])
-        self.assertEqual(s['onboarding'], 'parameter_import_candidate_after_consumer_integration')
+        self.assertEqual(s['onboarding'], 'parameter_reuse')
         original = copy.deepcopy(self.skills['GekisouSkill:18'])
         changed = copy.deepcopy(original)
         changed['effects'][0]['conditions']['trigger']['anyOf'][0]['allOf'][0]['positive'] ^= True
@@ -119,7 +131,8 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
         annotate(changed, changed)
         skill = next(s for s in changed['skills'] if s['key'] == 'GekisouSkill:13')
         self.assertEqual(skill['evidence']['nativeFieldEvidence'], [])
-        self.assertEqual(skill['consumers']['score']['status'], 'blocked')
+        self.assertEqual(skill['consumers']['score']['status'], 'conditional')
+        self.assertEqual(skill['onboarding'], 'parameter_reuse')
 
     def test_member_target_sentinel_is_not_a_judgement_predicate(self):
         selectors = [x for s in self.skills.values() for e in s['effects'] for x in e['targets']['selectors']
@@ -139,10 +152,10 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
         self.assertEqual(effect['operation']['name'], 'power.performance.per_member')
         self.assertEqual(effect['raw']['_skillEffectType'], 1503)
 
-    def test_build86_zero_cumulative_is_identity_but_runtime_still_blocks(self):
+    def test_build86_zero_cumulative_is_identity_for_reviewed_mission_target(self):
         tables = copy.deepcopy(self.tables)
         row = tables['LeaderSkillEffect'][0]
-        row.update(_skillEffectType=1503, _skillCumulativeConditionID=0)
+        row.update(_skillEffectType=1503, _skillCumulativeConditionID=0, _skillTargetIDs=[51])
         snapshot = Inventory(tables, 'global-1.1.0-86').build()
         annotate(snapshot, self.inventory)
         skill = next(s for s in snapshot['skills'] if s['key'] == f"LeaderSkill:{row['_leaderSkillID']}")
@@ -156,9 +169,10 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
         self.assertEqual(effect['raw']['_skillEffectType'], 1503)
         self.assertEqual(skill['consumers']['summary']['status'], 'derivable')
         self.assertEqual(skill['consumers']['tags']['status'], 'derivable')
-        self.assertEqual(skill['consumers']['score']['status'], 'blocked')
-        self.assertEqual(skill['consumers']['team']['status'], 'blocked')
-        self.assertIn('leader_zero_cumulative_runtime_mismatch', skill['runtimeAdaptations'])
+        self.assertEqual(skill['consumers']['score']['status'], 'conditional')
+        self.assertEqual(skill['consumers']['team']['status'], 'conditional')
+        self.assertFalse(skill['runtimeAdaptations'])
+        self.assertTrue(skill['levelDecisions']['1']['identityWithoutCondition'])
         self.assertIn('表演加成', skill['tagsPreview'])
         self.assertNotIn('按人数增加表演', skill['tagsPreview'])
         self.assertTrue(skill['evidence']['nativeFieldEvidence'])
@@ -197,7 +211,7 @@ class SkillSemanticsInventoryTests(unittest.TestCase):
         self.assertEqual(skill['mechanismReview'], [])
         self.assertEqual(skill['onboarding'], 'verified_existing_implementation')
         self.assertEqual(skill['consumers']['score']['status'], 'conditional')
-        self.assertFalse(skill['consumers']['score']['integrated'])
+        self.assertEqual(skill['levelDecisions']['1']['reasonCodes'], ['new_combination_review'])
         self.assertEqual(skill['evidence']['nativeFieldEvidence'], [])
         for change in ['data', 'code', 'version', 'failed_probe', 'runtime_mismatch', 'unresolved']:
             variant, proof = copy.deepcopy(snapshot), copy.deepcopy(receipt)

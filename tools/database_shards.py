@@ -81,6 +81,7 @@ def _detail(
 def _skill_index(skill: Mapping[str, Any]) -> dict[str, Any]:
     levels = list(skill.get("levels", []))
     effects = [effect for level in levels for effect in level.get("effects", [])]
+    reviews = sorted({level["skillReview"] for level in levels if level.get("skillReview")})
     return {
         key: skill.get(key)
         for key in (
@@ -96,6 +97,7 @@ def _skill_index(skill: Mapping[str, Any]) -> dict[str, Any]:
     } | {
         "highestLevel": int(levels[-1].get("level", 0)) if levels else 0,
         "highestSummary": str(levels[-1].get("renderedSummary", "")) if levels else "",
+        **({"skillReviews": reviews} if reviews else {}),
         "effects": [
             {"type": effect_type, "name": name}
             for effect_type, name in sorted(

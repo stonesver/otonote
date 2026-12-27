@@ -26,7 +26,7 @@ from tools.gallery import project_gallery
 from tools.supplemental_inputs import read_supplemental
 from tools.immutable_files import link_or_copy
 from tools.bgm_catalog import project_bgm, read_bgm_inputs
-from tools.scoring_content import bind_scoring_rules
+from tools.scoring_content import bind_source_scoring_rules
 from tools.formal_chart_projection import project_formal_charts
 from tools.costume_catalog import project_costumes
 from tools.costume_posters import poster_inputs
@@ -69,8 +69,8 @@ def compile_core(source: dict, destination: Path, locales: tuple[str, ...], root
     posters = poster_inputs(source, root)
     if posters:
         shutil.copytree(posters, public / 'costumes/posters', copy_function=link_or_copy)
-    write_json(destination / 'supplemental-data/formal-scoring-rules.json',
-               bind_scoring_rules(root / source['masterRoot'], source['contentReleaseId']))
+    rules = bind_source_scoring_rules(root, source)
+    write_json(destination / 'supplemental-data/formal-scoring-rules.json', rules)
     # Gallery is maintained separately. Freeze and validate it before lengthy
     # media work so concurrent refreshes cannot mix formats between locales.
     gallery_input = capture_gallery_inputs(root / source['masterRoot'], source['contentReleaseId'], locales[0],
@@ -87,6 +87,7 @@ def compile_core(source: dict, destination: Path, locales: tuple[str, ...], root
                 live2d_runtime_report={}, adv_runtime_report={},
                 published_music_data_root=None, include_music=scores is not None,
                 bound_score_payloads=scores, arena_review=arena_review,
+                skill_semantics=rules.get('skillSemantics'),
                 supplemental_extracted_roots=(), functional_ui_extracted_roots=(),
             )
             project_formal_charts(build)

@@ -3,7 +3,7 @@ import { createFormationCalculator } from './scoring-rules/formation-power.mjs';
 import { createFormalSkillResolver } from './scoring-rules/formal-skills.mjs';
 import { pairingProfileBound } from './scoring-rules/pairing-bound.mjs';
 import { createMaximumPairing,createGridPairingFactory } from './scoring-rules/maximum-pairing.mjs';
-import { compilePairingModels, draftFromPairing, compareScoredFormations } from './inventory-optimizer.mjs';
+import { compilePairingModels, draftFromPairing, compareScoredFormations, supportedLeaderIds } from './inventory-optimizer.mjs';
 import { createEventPipeline } from './scoring-rules/event-rules.mjs';
 import { createCandidateEvaluator } from './formation-candidate-evaluator.mjs';
 import { compileGekisouEffects } from '../../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs';
@@ -331,17 +331,8 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
       .map(effect => ({ mission: supportSkills.get(card[`_gekisouSupportSkillId0${i}`]), effect })))));
   }
   const isWindow = id => mode === 'gekisou' && supportFeatures.get(id)?.window;
-  // Validate leader power before constructing all pair weights. A known gap
-  // excludes only that leader choice; malformed data still fails the job.
-  const leaderIds = [];
-  for (const leader of input.constraints.leaderId ? [input.constraints.leaderId] : input.inventory.memberCardIds) {
-    if (signal?.aborted) return null;
-    const slots = Array.from({ length: 5 }, () => ({ memberCardId: null, supportCardId: null }));
-    slots[2].memberCardId = leader;
-    try { calculator.calculateSlot({ ...input.draft, slots }, 2); leaderIds.push(leader); }
-    catch (error) { report.unsupportedLeaders.push({ sourceCardId: leader, ...skillMechanismIssue(error) }); }
-    await yieldControl();
-  }
+  const leaderIds = await supportedLeaderIds(calculator, input, report.unsupportedLeaders, { signal, yieldControl });
+  if (signal?.aborted) return null;
   const legal = d => leaderIds.includes(d.slots[2]?.memberCardId) && legalPracticalDraft(d,input,characterFor,isWindow,maxWindowCards) && d.slots.every(s => features.has(`${s.memberCardId}|${s.supportCardId}`));
   const memberCount = input.inventory.memberCardIds.length;
   let leaderCount = input.constraints.leaderId ? 1 : memberCount;

@@ -7,7 +7,7 @@ import { createGekisouSongCalculator, createGekisouTeamResolver } from './scorin
 import { preparePlayerSamples, normalizePerformanceScenario } from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
 import { createFormationCalculator } from './scoring-rules/formation-power.mjs';
 import { resolveSearchInput } from './scoring-rules/formation-input.mjs';
-import { compilePairingModels, draftFromPairing } from './inventory-optimizer.mjs';
+import { compilePairingModels, draftFromPairing, supportedSkillPool } from './inventory-optimizer.mjs';
 import { createTeamDraft } from './team-draft.mjs';
 import { stableSnapshotHash } from './scoring-engine.mjs';
 import { UnsupportedSkillMechanismError } from '../../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
@@ -15,12 +15,13 @@ import { arenaSavedCandidate } from './arena-luck-candidates.mjs';
 import { createArenaLuckSearch } from './arena-luck-search.mjs';
 import { normalizeArenaSkillPreferences, createArenaSkillPolicy, matchArenaSkills, arenaPreferredCandidate } from './arena-skill-policy.mjs';
 
-function arenaInput(rules, profile, context, songs, cardScope) {
+function arenaInput(rules, profile, context, songs, cardScope, prepareSeeds = true) {
   if (!['owned', 'reference'].includes(cardScope)) throw Error('未知的卡库范围');
   const base = createTeamDraft({ selectedSongId: songs[0].trackId, selectedDifficulty: songs[0].difficulty,
     modifiers: { ...structuredClone(profile?.account ?? {}), growth: structuredClone(profile?.inventory?.growth ?? {}) } });
-  return resolveSearchInput(rules, base, { scope: cardScope, inventory: profile?.inventory,
+  const input = resolveSearchInput(rules, base, { scope: cardScope, inventory: profile?.inventory,
     constraints: { bandId: context.bandId } });
+  return prepareSeeds ? supportedSkillPool(rules, input, [arenaTeamMission(rules, songs[0].trackId)]) : input;
 }
 
 // Always read replacement growth from the full inventory, even though each
@@ -103,7 +104,7 @@ async function generateSeeds(rules, input, songs, { onProgress, yieldControl = a
   let completed = 0;
   for (const song of seedSongs) {
     const current = { ...input, draft: { ...input.draft, selectedSongId: song.trackId, selectedDifficulty: song.difficulty } };
-    const models = await compilePairingModels(rules, current, { yieldControl });
+    const models = await compilePairingModels(rules, current, { yieldControl, leaderIds: input.leaderIds });
     for (const focus of [false, true]) {
       const choices = models.map(model => {
         const edges = focus ? model.edges.filter(edge => focused.has(edge.member)) : model.edges;
@@ -211,6 +212,7 @@ async function refineCombo({ rules, input, songs, rooms, ranked, seen, omitted, 
     const leader = ranked[0], proposals = new Map();
     const multi = expanded.has(leader.id);
     const add = ({ slots, name }) => {
+      if (input.leaderIds && !input.leaderIds.includes(slots[2].memberCardId)) return;
       const id = stableSnapshotHash(slots);
       if (seen.has(id)) return;
       seen.add(id);
@@ -271,7 +273,7 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
     if (mission && mission !== current) throw Error('暂不支持混段，曲池中所有歌曲须为同一种任务');
     mission = current;
   }
-  const input = arenaInput(rules, profile, context, songs, cardScope);
+  const input = arenaInput(rules, profile, context, songs, cardScope, !fixedTeam && mission !== 2);
   let fixedCandidate;
   if (fixedTeam) {
     if (!comparisonTeam) throw Error('请先选择要评估的已保存队伍。');
@@ -315,6 +317,6 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
     inputHash: stableSnapshotHash({ rules: stableSnapshotHash(sourceRules), profile, cardScope, ...(fixedCandidate ? { fixedSlots: fixedCandidate.draft.slots } : {}), skillPreferences: settings, stage: context, songs: summaries, performance, searchVersion: version }),
     ...(reference ? { method: 'combo_reference_score', opponentModel: 'full_growth_count_teams', comboReference: reference }
       : { method: 'pairwise_rank_envelope', opponentModel: 'independent_rank_envelope' }),
-    generated: ranked.length + omitted.length, omitted, candidates: ranked, ...(refinement ? { refinement } : {}),
+    generated: ranked.length + omitted.length, omitted, excludedSkills: input.excludedSkills, candidates: ranked, ...(refinement ? { refinement } : {}),
     orderCount: 120, optimality: 'candidate_set_only' };
 }

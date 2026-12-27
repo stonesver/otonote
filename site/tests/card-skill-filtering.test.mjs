@@ -2,12 +2,44 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildCardSkillFilters, buildSkillArchiveFilters } from "../src/lib/card-skill-filtering.mjs";
 import { evaluateFacets, facetParams, selectedFacetsFromParams } from "../src/lib/faceted-filter.mjs";
+import { filterSkills, skillParams } from "../src/lib/database-filtering.mjs";
 
 const skill = (id, kind, types, missionTypeCode = 0) => ({
   id, kind, missionTypeCode,
   levels: [{ effects: types.map(effectType => ({ effectType, effectName: `Effect ${effectType}` })) }]
 });
 const projection = (cardId, ...ids) => ({ cardId, skillRefs: ids.map(skillId => ({ skillId })) });
+
+test("a missing mechanism only suppresses tags for the affected level, while pending scoring keeps known roles", () => {
+  const mixed = skill("mixed", "support", [3001]);
+  mixed.levels[0].skillReview = "mechanism";
+  mixed.levels[0].supportOperations = ["life.recover"];
+  mixed.levels.push({ effects: [{effectType: 3003}], supportOperations: ["life.guard"], skillReview: "scoring" });
+  const leader = skill("leader", "leader", [1503]);
+  leader.levels[0].skillReview = "scoring";
+  const pending = skill("unknown", "gekisou", [13000], 3);
+  pending.levels[0].skillReview = "mechanism";
+  const cards = buildCardSkillFilters([projection("snap", "mixed"), projection("member", "leader", "unknown")],
+    [mixed, leader, pending], "zh-CN", "archive");
+  assert.deepEqual(cards.records.get("snap")["skill-role"], ["guard"]);
+  assert.deepEqual(cards.records.get("snap")["skill-review"], ["mechanism", "scoring"]);
+  assert.deepEqual(cards.records.get("member")["gekisou-type"], ["just"]);
+  assert.deepEqual(cards.records.get("member")["gekisou-effect"], []);
+  assert.equal(cards.facets.find(f => f.name === "skill-role").options.at(-1).label, "生命保护");
+  const archive = buildSkillArchiveFilters([mixed, leader, pending], "en");
+  assert.deepEqual(archive.facets.find(f => f.name === "skill-review").options.map(o => o.value), ["mechanism", "scoring"]);
+  const records = [...archive.records].map(([id, facets]) => ({id, facets}));
+  const params = skillParams({"skill-review": "mechanism"});
+  assert.deepEqual(filterSkills(records, Object.fromEntries(params)).map(s => s.id), ["mixed", "unknown"]);
+});
+
+test("foreign-only skill reviews arrive through the compact index without inheriting local skills", () => {
+  const local = skill("s", "support", [3001]);
+  const {records} = buildSkillArchiveFilters([local], "en", [{id: "s"}, {id: "jp--s", skillReviews: ["scoring"]}]);
+  assert.deepEqual(records.get("s")["skill-review"], []);
+  assert.deepEqual(records.get("jp--s")["skill-review"], ["scoring"]);
+  assert.deepEqual(records.get("jp--s")["skill-role"], []);
+});
 
 test("roles use effects, exclude leaders, and retain multiple roles", () => {
   const { records } = buildCardSkillFilters([

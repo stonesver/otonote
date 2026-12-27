@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { syntheticReplayChart } from './fixtures/synthetic-replay-chart.mjs';
 import { maximumPairing, partitionPairing } from '../src/lib/scoring-rules/maximum-pairing.mjs';
 import { optimizeInventory, gekisouPlacements } from '../src/lib/inventory-optimizer.mjs';
 import { optimizeProductionPairing } from '../src/lib/production-optimizer.mjs';
 import { resolveSearchInput } from '../src/lib/scoring-rules/formation-input.mjs';
 import { createTeamDraft } from '../src/lib/team-draft.mjs';
-const rules = JSON.parse(readFileSync(new URL('../src/data/formal-scoring-rules.json', import.meta.url)));
+const rules = JSON.parse(readFileSync(new URL('../../packages/scoring/data/formal-scoring-rules.json', import.meta.url)));
 const draft = () => createTeamDraft({ slots: [1,2,3,4,5].map(i => ({ memberCardId: `member-card-${i}`, supportCardId: `support-card-${i}` })), selectedSongId: 'music-100001' });
 const yieldControl = async () => {};
 test('Gekisou placement search covers all 24 pair orders while retaining the leader', () => {
@@ -70,7 +71,7 @@ test('owned pool requires explicit growth and full inventory can select unselect
   assert.ok(result.results[0].draft.slots.some(s=>s.memberCardId==='member-card-6'&&s.supportCardId==='support-card-6'));
 });
 test('song objectives use full scoring, and upper bounds cover the exhaustive optimum', async () => {
-  const chart=JSON.parse(readFileSync(new URL('../public/data/music-charts/music-chart-10000103.json', import.meta.url)));
+  const chart = syntheticReplayChart();
   const d=draft();d.selectedDifficulty=chart.difficulty;
   const exhaustive=await optimizeProductionPairing({rules,draft:d,chart,objective:'expected_song_score',topN:1,yieldControl});
   const partial=await optimizeInventory({rules,draft:d,chart,objective:'expected_song_score',maxEvaluations:1,topN:1,yieldControl});

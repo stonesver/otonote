@@ -14,6 +14,12 @@ from tools.database_shards import (
 
 
 class DatabaseShardsTest(unittest.TestCase):
+    def test_review_filter_survives_index_and_level_stays_in_detail(self) -> None:
+        self.database["skills"][0]["levels"][0]["skillReview"] = "mechanism"
+        files = build_database_shards(self.database, self.projections, "release-1").files
+        self.assertEqual(files["skills-index.json"]["records"][0]["skillReviews"], ["mechanism"])
+        self.assertEqual(files["skills/live-skill-1.json"]["record"]["levels"][0]["skillReview"], "mechanism")
+
     def setUp(self) -> None:
         self.database = {
             "schemaVersion": 1,

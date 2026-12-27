@@ -244,6 +244,7 @@ def compile_locale(
         live2d_runtime_report={},
         adv_runtime_report={},
         verified_arena=arena,
+        skill_semantics=rules.get('skillSemantics'),
         sealed_textures=textures,
         sealed_audio=audio,
         generated_at=sealed['generatedAt'],
@@ -527,7 +528,9 @@ def light_compile(private_bucket, public_bucket, region, publication, allowlist,
         blocked.update(removed_files - public_paths)
         hashes.update(media[name]['sha256'] for name in removed_files)
         hashes.difference_update(media[name]['sha256'] for name in public_paths if name in media)
-        rules = bind_scoring_rules(master, meta['contentReleaseId'])
+        record = meta['releaseRecord']
+        version = f"{region}-{record['clientVersion']}-{record['clientVersionCode']}" if record.get('clientVersionCode') else None
+        rules = bind_scoring_rules(master, meta['contentReleaseId'], client_version=version)
         recognition = slice_index(bundle / 'card-recognition', approved, work / 'recognition')
         if recognition['cards']:
             path = stage / recognition['featuresPath']

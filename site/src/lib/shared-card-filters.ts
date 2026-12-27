@@ -14,14 +14,21 @@ export async function sharedCardFilters(mode:'member'|'support', projections:Car
   ]);
   if(!secondary||!definitions)return native;
   const records=(group:Record<string,{record:unknown}>)=>Object.values(group).map(value=>value.record);
-  const foreign=buildCardSkillFilters(records(secondary) as CardDetailProjection[],records(definitions) as SkillDefinition[],locale,mode);
-  for(const card of cards)if(card.sourceEdition===other) {
+  const foreignCards=cards.filter(card=>card.sourceEdition===other);
+  const foreignIds=new Set(foreignCards.map(card=>card.sourceId));
+  const foreign=buildCardSkillFilters((records(secondary) as CardDetailProjection[]).filter(p=>foreignIds.has(p.cardId)),
+    records(definitions) as SkillDefinition[],locale,mode);
+  for(const card of foreignCards) {
     const value=foreign.records.get(card.sourceId);
     if(value)native.records.set(card.id,value);
   }
-  for(const facet of native.facets) {
-    const additions=foreign.facets.find(f=>f.name===facet.name)?.options??[];
-    for(const option of additions)if(!facet.options.some(o=>o.value===option.value))facet.options.push(option);
+  for(const addition of foreign.facets) {
+    const facet=native.facets.find(f=>f.name===addition.name);
+    if(!facet) {
+      native.facets.push(addition);
+      continue;
+    }
+    for(const option of addition.options)if(!facet.options.some(o=>o.value===option.value))facet.options.push(option);
   }
   return native;
 }

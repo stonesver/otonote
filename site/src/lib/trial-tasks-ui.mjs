@@ -640,11 +640,12 @@ export function openTrialTasks(host){
       render();scrollTop();
     },'tt-pages'));
     const pool=report.pool;
-    if(page!=='songs'&&(item?.excluded.length||item?.omitted)){
+    if(page!=='songs'&&(item?.excluded.length||item?.omitted||item?.excludedSkills?.length)){
       const coverage=node('details');
       const pairs=item.excluded.reduce((n,row)=>n+row.pairs,0);
-      const message=[pairs&&pairs+' 个配对',item.omitted&&item.omitted+' 支候选队伍'].filter(Boolean).join('、');
+      const message=[item.excludedSkills?.length&&item.excludedSkills.length+' 项技能',pairs&&pairs+' 个配对',item.omitted&&item.omitted+' 支候选队伍'].filter(Boolean).join('、');
       coverage.append(node('summary','部分技能暂不支持 · 已跳过 '+message));
+      for(const skill of item.excludedSkills??[])coverage.append(node('p',(cards.get(skill.sourceCardId)?.displayName??skill.sourceCardId)+(skill.family==='LeaderSkill'?' · 仅限制队长位置':' · 暂不参与配队')));
       for(const row of item.excluded)coverage.append(node('p',(cards.get(row.supportId)?.displayName??row.supportId)+' · '+row.pairs+' 个配对'));
       coverage.append(node('p','结果仅比较已支持的队伍，卡库和已保存队伍保持原样。'));
       result.append(coverage);

@@ -1,4 +1,4 @@
-import { UnsupportedSkillMechanismError } from './skill-mechanism-error.mjs';
+import { UnsupportedSkillMechanismError, requireSkillLevel } from './skill-mechanism-error.mjs';
 import {
   createCardPowerBP, createCardPowerInt, addCardPower,
   multiplyCardPower, floorCardPower, cardPowerPoints
@@ -147,28 +147,39 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
     const match = formation.some(row => row && condition._conditionTargetIDs.some(id => matchesTarget(row.member, id)));
     return match === Boolean(condition._isPositive);
   }
-  function effectRates(member, effects, formation = [], leaderUpperBound = false) {
+  function effectRates(member, effects, formation = [], leaderUpperBound = false, leaderId) {
     const values = [0, 0, 0];
     for (const effect of effects) {
+      const semantics = effect._leaderSkillID != null && rules.skillSemantics
+        ? requireSkillLevel(rules, 'LeaderSkill', effect._leaderSkillID, effect._level, leaderId) : null;
       const conditional = effect._skillEffectType >= 1500 && effect._skillEffectType <= 1503;
       if (!conditional && effect._skillCumulativeConditionID) throw new UnsupportedSkillMechanismError(`Unsupported conditional power effect ${effect._id}`, { effectId: effect._id });
-      const cumulative = conditional ? t.SkillCumulativeCondition.find(row => row._id === effect._skillCumulativeConditionID) : null;
+      // A verified ID=0 branch returns one without a counter. Both exact
+      // power and the search relaxation must leave its multiplier unchanged.
+      const countMembers = conditional && !(effect._skillCumulativeConditionID === 0 && semantics?.identityWithoutCondition === true);
+      const cumulative = countMembers && effect._skillCumulativeConditionID
+        ? t.SkillCumulativeCondition.find(row => row._id === effect._skillCumulativeConditionID) : null;
+      if (countMembers && effect._skillCumulativeConditionID && !cumulative) throw new Error(`Missing leader cumulative condition ${effect._skillCumulativeConditionID}`);
       let count, active;
       try {
-        count = conditional ? formationTargetCount(cumulative, formation) : 1;
+        count = countMembers ? formationTargetCount(cumulative, formation) : 1;
         active = !effect._skillConditionGroup || leaderCondition(effect._skillConditionGroup, formation);
       } catch (error) {
         if (error instanceof UnsupportedSkillMechanismError) error.detail.effectId = effect._id;
         throw error;
       }
+      const type = conditional ? effect._skillEffectType - 500 : effect._skillEffectType;
+      const component = { 1001: 1, 1002: 2, 1003: 0 }[type];
+      if (type !== 1000 && component === undefined) {
+        const message = `Unsupported power effect ${effect._skillEffectType}`;
+        if (effect._leaderSkillID == null) throw new Error(message);
+        throw new UnsupportedSkillMechanismError(message, { effectId: effect._id, skillId: effect._leaderSkillID, sourceCardId: leaderId });
+      }
       if (!active && !leaderUpperBound) continue;
       if (effect._skillTargetIDs.length && !effect._skillTargetIDs.some((n) => matchesTarget(member, n))) continue;
-      const type = conditional ? effect._skillEffectType - 500 : effect._skillEffectType;
-      const value = effect._effectValue * (conditional && leaderUpperBound ? cumulative._maxCumulativeCount : count);
-      const component = { 1001: 1, 1002: 2, 1003: 0 }[type];
+      const value = effect._effectValue * (countMembers && leaderUpperBound ? cumulative._maxCumulativeCount : count);
       if (type === 1000) values.forEach((_, i) => { values[i] += value; });
-      else if (component !== undefined) values[component] += value;
-      else throw new Error(`Unsupported power effect ${effect._skillEffectType}`);
+      else values[component] += value;
     }
     return values;
   }
@@ -215,7 +226,7 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
       const leader = leaders.get(leaderId), member = card(memberId, 'member');
       // A pairing relaxation does not know all five members. A complete
       // neighbour does, so evaluate its conditional leader at the real count.
-      const rates = effectRates(member, leader.effects, roster ?? (member === leader.member ? [leader] : [{member}, leader]), !roster);
+      const rates = effectRates(member, leader.effects, roster ?? (member === leader.member ? [leader] : [{member}, leader]), !roster, leaderId);
       return cardPowerPoints(bonus(bases.get(memberId), rates)).total;
     }
     return { pair, leaderBonus };
@@ -297,7 +308,7 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
         support: supportRates,
         typeLink: [linkRate, linkRate, linkRate],
         bandItems: effectRates(member, bandEffects),
-        leader: effectRates(member, leaderEffects, resolved, leaderUpperBound),
+        leader: effectRates(member, leaderEffects, resolved, leaderUpperBound, draft.slots[2].memberCardId),
         musicType: [musicRate, musicRate, musicRate],
         musicTag: [tagRate, tagRate, tagRate],
         tgw: [vipValue ?? 0, vipValue ?? 0, vipValue ?? 0]

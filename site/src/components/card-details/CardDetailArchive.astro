@@ -24,6 +24,7 @@ import {
 } from "../../lib/game-database";
 import { createGrowthSnapshot, maximumGrowthState } from "../../lib/growth-simulator.mjs";
 import { formatCardPower } from "../../lib/card-power-display.mjs";
+import { skillReviewLabel } from "../../lib/card-skill-filtering.mjs";
 import BandMark from "../BandMark.astro";
 import CardAttributeBadge from "../CardAttributeBadge.astro";
 import CardRarityBadge from "../CardRarityBadge.astro";
@@ -241,7 +242,7 @@ const rate = (value: number) => `${Number((value / 100).toFixed(2))}%`;
                 {skill.levels.map((level) => (
                   <tr>
                     <td>Lv.{level.level}</td>
-                    <td>{level.renderedSummary}</td>
+                    <td>{level.renderedSummary} {level.skillReview && <span class="ui-tag ui-tag--warning">{skillReviewLabel(level.skillReview, locale)}</span>}</td>
                     <td>{level.effects.length}</td>
                   </tr>
                 ))}

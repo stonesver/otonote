@@ -90,6 +90,7 @@ export function createArenaLuckSearch(input, {
       poolMode: 'one_difficulty_per_song', weightMeaning: 'evaluation_importance', inputHash,
       method: reference ? 'reference_opponent_regret' : 'expected_rank_envelope', generated: source?.generated ?? 0, evaluated: archives[0].size,
       pendingCandidates: allIds().length - archives[0].size + (source?.pending ?? 0), omitted: [...omitted.values()],
+      excludedSkills: source?.excludedSkills,
       candidates: reference ? rows.map(row => ({ ...row, songs: row.songs.map(song =>
         ({ power: song.power, samples: [...song.samples] })) })) : rows,
       orderCount: null, possibleOrderCount: 120, opponentModel: reference ? 'independent_complete_reference_teams' : 'fixed_opponent_results_per_song_section', optimality: 'candidate_set_only',

@@ -24,6 +24,7 @@ from tools.item_publication import withheld_media
 from tools.library_metadata import enrich_projection
 from tools.master_catalog import parse_resource_identity
 from tools.master_filter import filter_master, withheld_covers
+from tools.r2_charts import CHART_STORAGE
 from tools.r2_content import S3Bucket, canonical, digest
 from tools.r2_shared_media import blob_key, _verified_etag
 from tools.r2_state import PrivateS3Bucket
@@ -539,6 +540,7 @@ def light_compile(private_bucket, public_bucket, region, publication, allowlist,
             contentReleaseId=meta['contentReleaseId'],
             region=region,
             channel='production',
+            chartStorage=CHART_STORAGE,
             root=prefix,
             locales={},
             limitations=['formal_gameplay_not_verified'],

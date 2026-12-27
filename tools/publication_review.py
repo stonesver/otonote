@@ -515,7 +515,9 @@ def revoke_replaced_release(bucket, region, pointer):
     save_revocations(bucket, policy, etag, releases=sorted(set(policy['releases']) | {identifier}), pendingWithdrawal=None)
     root = f'content/releases/{identifier}/'
     # Repeat the purge even if the deny was saved on a previous attempt.
-    purge_files(['/' + key for key in sorted(bucket.list_identities(root))])
+    declared, _ = snapshot_inventory(bucket, region, pointer)
+    keys = set(bucket.list_identities(root)) | {root + path for path in declared}
+    purge_files(['/' + key for key in sorted(keys)])
 
 
 def restore_references(bucket, region, pointer):

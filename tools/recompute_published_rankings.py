@@ -20,6 +20,7 @@ import subprocess
 from tools.r2_content import (S3Bucket, SHA256, SMALL_LIMIT, canonical, digest,
     pointer_key, check_public_path, _run_bounded, same_object, TransferProgress,
     _promote_verified_pointer)
+from tools.r2_charts import CHART_STORAGE, chart_key, chart_records, local_charts, upload_charts
 from tools.r2_shared_media import SharedMediaResolver, _control, blob_key, seal_media_index
 from tools.materialize_r2_content import parse_pointer, parse_manifest, required_records
 
@@ -82,8 +83,12 @@ def download_snapshot(bucket, region, raw_pointer, directory, workers):
     verified_media(bucket, media)
     prefix = manifest['root'].lstrip('/')
     listed = bucket.list_identities(prefix)
-    if not listed or len(listed) + len(media) > 100_000 or sum(size for size, _ in listed.values()) > 8 * 1024**3:
+    charts = chart_records(manifest)
+    total = sum(size for size, _ in listed.values()) + sum(size for _, size in charts.values())
+    if not listed or len(listed) + len(media) + len(charts) > 100_000 or total > 8 * 1024**3:
         raise ValueError('source inventory exceeds bounds')
+    if any(prefix + name in listed for name in charts):
+        raise ValueError('shared chart overlaps a direct source object')
     directory.mkdir(parents=True, exist_ok=False)
 
     def download(entry):
@@ -102,6 +107,23 @@ def download_snapshot(bucket, region, raw_pointer, directory, workers):
 
     files = dict(_run_bounded(sorted(listed.items()), download, workers,
                              progress=TransferProgress('download-public-snapshot')))
+    # Scoring and review read the original locale paths from disk.
+    by_digest = {}
+    for name, identity in charts.items():
+        by_digest.setdefault(identity, []).append(name)
+
+    def download_chart(entry):
+        (sha, size), names = entry
+        value = bucket.get(chart_key(sha))
+        if value is None or len(value[0]) != size or digest(value[0]) != sha:
+            raise ValueError('shared chart is missing or damaged')
+        for name in names:
+            path = directory / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(value[0])
+
+    _run_bounded(by_digest.items(), download_chart, workers)
+    files.update((name, sha) for name, (sha, _) in charts.items())
     inventory = {**files, **{name: row['sha256'] for name, row in media.items()}}
     if (files.get('manifest.json') != pointer['sha256'] or
             digest(canonical(inventory)) != resolver.descriptor['inventorySha256']):
@@ -236,11 +258,12 @@ def recompute(bucket, region, expected, work, *, model, source_run, workers=8,
         replacements[records['supplemental/scoring-compatibility.json']['path']] = canonical(compatibility)
         coverage[locale] = {'status':compatibility['status'],'issues':len(compatibility['issues'])}
         counts[locale] = {mode:len(data[mode]) for mode in ('ordinary', 'gekisou')}
-    identifier = digest(canonical({'parent':pointer['sha256'], 'model':model,
+    identifier = digest(canonical({'parent':pointer['sha256'], 'model':model, 'chartStorage':CHART_STORAGE,
                                   'rankings':{k:digest(v) for k,v in replacements.items()}}))[:24]
     old_root, new_root = manifest['root'], f'/content/releases/{identifier}/'
     target = work/'prepared'; target.mkdir()
-    updated = deepcopy(manifest); updated['root'] = new_root
+    updated = deepcopy(manifest)
+    updated.update(root=new_root, chartStorage=CHART_STORAGE)
     new_files = {}
     for locale,name in arena_paths.items():updated['locales'][locale]['files']['projection/arena.json']={'path':name}
     for name in sorted(set(files)|set(replacements)):
@@ -305,7 +328,9 @@ def upload_snapshot(bucket, target, manifest, new_files, media, workers, region)
         if not same_object(bucket, key, new_files[name], len(raw)):
             raise ValueError('immutable ranking snapshot failed readback')
 
-    _run_bounded(sorted(name for name in new_files if name != 'manifest.json'), upload, workers,
+    charts = local_charts(target, manifest, new_files)
+    upload_charts(bucket, target, identifier, new_files['manifest.json'], charts, workers)
+    _run_bounded(sorted(new_files.keys() - charts.keys() - {'manifest.json'}), upload, workers,
                  progress=TransferProgress('upload-ranking-snapshot'))
     verified_media(bucket, media)
     inventory = {**new_files, **{name:row['sha256'] for name,row in media.items()}}

@@ -161,7 +161,8 @@ def publish_content(candidate, store, *, scoring_rules=None, recognition_index=N
                         continue
                     shutil.copytree(source_root / 'public' / group, stage / 'public' / group, copy_function=link_or_copy, ignore=shutil.ignore_patterns('.DS_Store'))
                 bundle_live2d_tree(stage / 'public' / 'live2d')
-                manifest = {'schemaVersion':SCHEMA,'contentReleaseId':release,'region':edition,'channel':'production','root':public_root,'locales':{},
+                from tools.r2_charts import CHART_STORAGE
+                manifest = {'schemaVersion':SCHEMA,'chartStorage':CHART_STORAGE,'contentReleaseId':release,'region':edition,'channel':'production','root':public_root,'locales':{},
                             'limitations':['formal_gameplay_not_verified'],
                             'releaseRecord':{'region':edition,'sourceReleaseId':release,**observation}}
                 if recognition:

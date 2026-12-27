@@ -1,3 +1,5 @@
+import gzip
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -233,7 +235,72 @@ def bundle_fixture(base, bucket):
     return arena
 
 
+def chart_inputs(root, public):
+    bundle = root / 'bundle'
+    private = FakePrivateBucket()
+    bundle_fixture(bundle, public)
+    reward = dict(_group=1, _resourceType=1, _resourceId=1, _resourceCount=1)
+    tables(bundle / 'master', {
+        'Text': [{'_id': 'title', '_english': 'Track'}],
+        'LiveMusic': [
+            {'_id': 99, '_jacketAssetName': 'unreleased'},
+            dict(_id=100, _titleTextID='title', _easyID=1, _normalID=2, _hardID=3, _expertID=4,
+                 _liveScoreRankGroup=1, _scoreRankRewardGroup=1, _comboRewardGroup=1,
+                 _gekisouMission1=1, _gekisouMission2=2, _gekisouMission3=3),
+        ],
+        'LiveMusicScore': [dict(_id=i, _musicScoreTextFileName='sample', _fullComboCount=1)
+                           for i in range(1, 5)],
+        'LiveScoreRank': [dict(_group=1, _liveScoreRank=1, _requiredScore=10)],
+        'LiveMusicScoreReward': [dict(reward, _liveScoreRank=1)],
+        'LiveMusicComboReward': [dict(reward, _difficulty=0, _comboRateType=0)],
+    })
+    score = dict(
+        events={'bpm': [{'t': 0, 'bpm': 120}]},
+        notes=[dict(type='tap', t=480, pos=2, size=3)],
+    )
+    (bundle / 'scores').mkdir()
+    (bundle / 'scores/sample.bytes').write_bytes(
+        gzip.compress(json.dumps({'meta': {'version': 100}, 'score': score}).encode())
+    )
+    pack(bundle, root / 'inputs.tgz', private)
+    allow = {'schemaVersion': 1, 'region': 'global', 'entities': {'music-100': {'status': 'approved'}}}
+    return private, allow
+
+
 class LightCompileTests(unittest.TestCase):
+    def test_bilingual_charts_keep_logical_urls_and_share_verified_bodies_on_retry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            public = Bucket()
+            private, allow = chart_inputs(root, public)
+            dest = root / 'out'
+            pointer = light_compile(private, public, 'global', '1_1', allow, dest)
+            manifest = read(dest / 'manifest.json')
+            self.assertEqual(manifest['chartStorage'], 'sha256-v1')
+            bodies = set()
+            for locale in ('en', 'zh-CN'):
+                charts = read(dest / locale / 'catalog.json')['musicCharts']
+                self.assertEqual(len(charts), 4)
+                for chart in charts:
+                    relative = f"music-charts/{chart['id']}.json"
+                    path = f'{locale}/{relative}'
+                    data = (dest / path).read_bytes()
+                    record = manifest['locales'][locale]['files']['projection/' + relative]
+                    self.assertEqual(record, dict(path=path, sha256=digest(data), bytes=len(data)))
+                    self.assertEqual(chart['analysisDataUrl'], manifest['root'] + path)
+                    self.assertNotIn(chart['analysisDataUrl'].lstrip('/'), public.objects)
+                    key = 'content/charts/' + digest(data)
+                    self.assertEqual(public.objects[key], data)
+                    bodies.add(key)
+            self.assertEqual(len(bodies), 4)
+            for calls in (public.puts, public.gets):
+                self.assertCountEqual([key for key in calls if key.startswith('content/charts/')], bodies)
+            public.puts.clear()
+            public.gets.clear()
+            retry = light_compile(private, public, 'global', '1_1', allow, root / 'retry')
+            self.assertEqual(retry, pointer)
+            self.assertTrue(bodies.isdisjoint(public.gets + public.puts))
+
     def test_only_approved_arena_activity_periods_are_published(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -21,7 +21,7 @@
 
 先核对线上文件 SHA-256，避免覆盖服务器热修。备份将修改的应用文件、`/etc/ournotes-admin/{admin,node}.json`、状态导出 unit 与 `latest-run.json`；不复制或输出 env 文件、令牌或任务数据库。
 
-1. 更新 `/srv/ournotes-admin/app/backend/admin/` 的应用与静态文件，包括 `publications.py`、`update_health.py` 和 `static/publication-review.mjs`；同步健康采样器及其 `tools.publication_review`、`tools.r2_content`、`tools.materialize_r2_content` 依赖。这里没有新 Python/Node 依赖。
+1. 更新 `/srv/ournotes-admin/app/backend/admin/` 的应用与静态文件，包括 `publications.py`、`update_health.py` 和 `static/publication-review.mjs`；同步健康采样器及同版本的 `tools.publication_review`、`tools.r2_content`、`tools.materialize_r2_content`、`tools.r2_shared_media`、`tools.r2_charts` 和 `tools.r2_verified_release` 依赖。这里没有新 Python/Node 依赖。
 2. 目标 profile 设置 `productionSource: "github-actions-r2"`、`stateWorkspace: "/resource-state"`、`capabilities: []`，名称改为“Global / JP 内容交付”。保留原 profile ID 以维持历史任务关联。移除该 profile 的旧 `workspace`、`configFile`、`publishUsers`；如果节点没有其他本机生产 profile，也可移除顶层 `repository`。新代码读取状态不再需要任何旧更新器路径。
 3. [只读节点示例](node.r2.example.json) 仅供核对字段。保留实际环境现有端口、数据库位置、令牌环境变量名与其他 profile；不要用示例整份覆盖生产配置。`writeTokenEnv` 仍是节点认证合同的一部分，但 R2 profile 没有任何可提交的本机生产任务。
 4. 新导出器位于 `/srv/ournotes-admin/export_r2_delivery_state.py`，配套 `ournotes-r2-delivery-state.service/.timer` 放到 `/etc/systemd/system/`。停用旧 `ournotes-resource-state.path`，避免覆盖新状态；运行一次新导出器，确认 schemaVersion=2、productionOwner=github-actions-r2 和两服 delivery.regions。

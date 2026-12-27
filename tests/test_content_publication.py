@@ -33,6 +33,35 @@ class ContentPublicationTests(unittest.TestCase):
                         'projections':[{'locale':'zh-CN'},{'locale':'en'}]}], 'files':inventory(candidate)})
         return candidate
 
+    def test_full_publication_keeps_chart_paths_and_only_shares_identical_bytes(self):
+        from tests.test_r2_shared_media import TrackedBucket
+        from tools.r2_content import upload_release
+        candidate = self.candidate()
+        for locale in ('en', 'zh-CN'):
+            data = candidate / 'global/test-1/generated/releases/test-1' / locale
+            charts = []
+            for i in (1, 2):
+                relative = f'music-charts/music-chart-{i}.json'
+                write(data / relative, {'notes': [i], 'label': locale if i == 2 else ''})
+                charts.append({'id': f'music-chart-{i}', 'analysisDataUrl': '/data/' + relative})
+            write(data / 'catalog.json', {**read_json(data / 'catalog.json'),
+                                         'release': {'id': 'test-1'}, 'musicCharts': charts})
+        receipt = candidate / 'candidate.json'
+        write(receipt, {**read_json(receipt), 'files': inventory(candidate, exclude=('candidate.json',))})
+        release = Path(publish_content(candidate, self.store)['snapshot'])
+        manifest = read_json(release / 'manifest.json')
+        self.assertEqual(manifest['chartStorage'], 'sha256-v1')
+        bucket = TrackedBucket()
+        report = upload_release(bucket, self.store, 'global', shared_media=True)
+        self.assertEqual((report['chartFiles'], report['uniqueCharts']), (4, 3))
+        for locale in ('en', 'zh-CN'):
+            for chart in read_json(release / locale / 'catalog.json')['musicCharts']:
+                name = f"{locale}/music-charts/{chart['id']}.json"
+                self.assertEqual(chart['analysisDataUrl'], manifest['root'] + name)
+                self.assertNotIn(chart['analysisDataUrl'].lstrip('/'), bucket.objects)
+                path = release / name
+                self.assertEqual(bucket.objects['content/charts/' + file_hash(path)], path.read_bytes())
+
     def test_arena_projection_is_optional_and_release_bound(self):
         from tools.arena_content import build_arena_content
         candidate = self.candidate()

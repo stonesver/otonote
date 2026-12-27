@@ -121,14 +121,14 @@ function sharedFixture() {
       if (!bytes) return null;
       const range = options?.range ? {offset: 1, length: 3} : null;
       const body = range ? bytes.subarray(1, 4) : bytes;
-      return {size: bytes.length, httpEtag: '"verified"', range,
+      return {size: bytes.length, httpEtag: '"verified"', range, customMetadata: {sha256: hash(bytes)},
         body: new ReadableStream({start(controller) {controller.enqueue(body); controller.close();}}),
         writeHttpMetadata(headers) {headers.set('Content-Type', 'application/octet-stream');}};
     },
     async head(key) {
       calls.push([key, 'head']);
       const bytes = objects.get(key);
-      return bytes ? {size: bytes.length, httpEtag: '"verified"', writeHttpMetadata() {}} : null;
+      return bytes ? {size: bytes.length, httpEtag: '"verified"', customMetadata: {sha256: hash(bytes)}, writeHttpMetadata() {}} : null;
     },
   };
   const env = {PUBLICATION_REVIEW: 'disabled', CONTENT: bucket};
@@ -569,6 +569,11 @@ function edgeCache(t) {
         headers.delete('Content-Length');
         return new Response(null, {status: 304, headers});
       }
+      if (request.headers.get('Range') === 'bytes=1-3') {
+        headers.set('Content-Range', `bytes 1-3/${entry.body.byteLength}`);
+        headers.set('Content-Length', '3');
+        return new Response(entry.body.slice(1, 4), {status: 206, headers});
+      }
       return new Response(entry.body.slice(0), {status: entry.status, headers});
     },
     async put(request, response) {
@@ -909,4 +914,187 @@ test('invalid revocation records fail closed and are never cached', async () => 
   assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 503);
   f.objects.set(key, encode(policy));
   assert.equal((await gateway.fetch(new Request(f.url), f.env)).status, 200);
+});
+
+function chartRelease(f, cache, identifier = id, region = 'global', change = () => {}) {
+  const root = '/content/releases/' + identifier + '/';
+  const path = 'music-charts/music-chart-11.json';
+  const body = encode({notes: [1, 2, 3]});
+  const sha = hash(body), key = 'content/charts/' + sha;
+  const access = 'content/access/' + identifier + '.json';
+  const manifest = {schemaVersion: 1, channel: 'production', root, region, chartStorage: 'sha256-v1', locales: {}};
+  for (const locale of ['en', 'zh-CN']) {
+    manifest.locales[locale] = {files: {['projection/' + path]: {
+      path: locale + '/' + path, bytes: body.length, sha256: sha,
+    }}};
+  }
+  change(manifest, manifest.locales.en.files['projection/' + path]);
+  const raw = encode(manifest);
+  f.env.PUBLICATION_REVIEW = 'required';
+  f.objects.set(key, body);
+  f.objects.set(root.slice(1) + 'manifest.json', raw);
+  f.objects.set(access, encode({schemaVersion: 1, releaseId: identifier, region, manifestSha256: hash(raw)}));
+  const policy = value => f.objects.set('content/reviews/' + region + '/revoked.json',
+    encode({...emptyPolicy(region), ...value}));
+  const read = (locale = 'en', options = {}) => gateway.fetch(
+    new Request('https://example.org' + root + locale + '/' + path, options), f.env, cache.ctx);
+  return {root, path, body, key, access, policy, read};
+}
+
+test('24 cold bilingual chart GETs share one permission, policy, manifest, body and cache fill', async t => {
+  const cache = edgeCache(t), f = sharedFixture();
+  const {read, body, key, root, access} = chartRelease(f, cache);
+  const writes = t.mock.method(caches.default, 'put');
+  const batch = () => Promise.all(Array.from({length: 24}, (_, i) => read(i % 2 ? 'en' : 'zh-CN')));
+  for (const status of ['MISS', 'HIT']) {
+    for (const response of await batch()) {
+      assert.equal(response.headers.get('X-Content-Cache'), status);
+      assert.equal(response.headers.get('Content-Type'), 'application/json');
+      assert.equal(response.headers.get('Cache-Control'), 'private, no-cache, must-revalidate');
+      assert.equal(response.headers.get('CDN-Cache-Control'), 'no-store');
+      assert.equal(await response.text(), body.toString());
+    }
+    await cache.flush();
+    assert.deepEqual(f.calls.map(([name]) => name), [
+      access, 'content/reviews/global/revoked.json', root.slice(1) + 'manifest.json', key,
+    ]);
+    assert.equal(writes.mock.callCount(), 1);
+  }
+  const other = chartRelease(f, cache, 'b'.repeat(24), 'jp');
+  assert.equal((await other.read()).headers.get('X-Content-Cache'), 'HIT');
+  assert.equal(f.calls.length, 7);
+  assert.equal(f.calls.filter(([name]) => name === key).length, 1);
+});
+
+test('charts revalidate on cold and cached HEAD, Range and 304 even after 14 days', async t => {
+  const advance = clock(t), cache = edgeCache(t), f = sharedFixture();
+  const {read, body} = chartRelease(f, cache, id, 'global', (_, row) => {row.firstPublishedAt = 1;});
+  for (const status of ['MISS', 'HIT']) {
+    const head = await read('en', {method: 'HEAD'});
+    const range = await read('en', {headers: {Range: 'bytes=1-3'}});
+    const conditional = await read('en', {headers: {'If-None-Match': '"verified"'}});
+    for (const r of [head, range, conditional]) {
+      assert.equal(r.headers.get('X-Content-Cache'), status);
+      assert.equal(r.headers.get('Cache-Control'), 'private, no-cache, must-revalidate');
+      assert.equal(r.headers.get('CDN-Cache-Control'), 'no-store');
+      assert.equal(r.headers.get('ETag'), '"verified"');
+    }
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('Content-Length'), String(body.length));
+    assert.equal(await head.text(), '');
+    assert.equal(range.status, 206);
+    assert.equal(range.headers.get('Content-Range'), 'bytes 1-3/' + body.length);
+    assert.equal(await range.text(), body.toString().slice(1, 4));
+    assert.equal(conditional.status, 304);
+    assert.equal(await conditional.text(), '');
+    await cache.flush();
+    if (status === 'MISS') {
+      assert.equal(cache.entries.size, 0);
+      assert.equal((await read()).status, 200);
+      await cache.flush();
+      advance(15 * 86400_000);
+    }
+  }
+});
+
+test('chart cache never grants access across releases, locales, withdrawals or regions', async t => {
+  const advance = clock(t), cache = edgeCache(t), f = sharedFixture();
+  const old = chartRelease(f, cache);
+  const jp = chartRelease(f, cache, 'b'.repeat(24), 'jp');
+  const next = chartRelease(f, cache, 'c'.repeat(24));
+  const access = f.objects.get(next.access);
+  f.objects.delete(next.access);
+  assert.equal((await old.read()).status, 200);
+  await cache.flush();
+  const matches = t.mock.method(caches.default, 'match');
+  const denied = async read => {
+    const count = matches.mock.callCount();
+    for (const options of [{}, {method: 'HEAD'}, {headers: {Range: 'bytes=1-3'}}, {headers: {'If-None-Match': '"verified"'}}]) {
+      const response = await read('en', options);
+      assert.equal(response.status, 404);
+      assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    }
+    assert.equal(matches.mock.callCount(), count);
+  };
+  await denied(next.read);
+  old.policy({paths: ['en/' + old.path]});
+  advance(4999);
+  assert.equal((await old.read()).status, 200);
+  advance(1);
+  await denied(old.read);
+  assert.equal((await old.read('zh-CN')).status, 200);
+  assert.equal((await jp.read()).status, 200);
+  f.objects.set(next.access, access);
+  await denied(next.read);
+  old.policy({releases: [id]});
+  advance(5000);
+  assert.equal((await next.read()).headers.get('X-Content-Cache'), 'HIT');
+  await denied(old.read);
+  assert.equal((await old.read('zh-CN')).status, 404);
+  f.objects.delete(next.access);
+  advance(60_000);
+  await denied(next.read);
+  assert.equal((await jp.read()).status, 200);
+  assert.equal(f.calls.filter(([name]) => name === old.key).length, 1);
+});
+
+test('chart failures do not fall back to direct keys, unverified bytes or cached grants', async t => {
+  const cache = edgeCache(t);
+  for (const [status, change] of [
+    [404, m => {m.locales.en.files = {};}],
+    [503, m => {m.region = 'jp';}],
+    [503, m => {m.root = '/content/releases/' + 'b'.repeat(24) + '/';}],
+    [503, m => {m.chartStorage = 'unknown';}],
+    [503, (_, r) => {r.path = r.path.replace('en/', 'zh-CN/');}],
+    [503, (_, r) => {r.sha256 = r.sha256.slice(0, 24);}],
+    [503, (_, r) => {r.bytes++;}],
+  ]) {
+    const f = sharedFixture(), chart = chartRelease(f, cache, id, 'global', change);
+    const direct = chart.root.slice(1) + 'en/' + chart.path;
+    f.objects.set(direct, chart.body);
+    const response = await chart.read();
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.ok(!f.calls.some(([name]) => name === direct));
+  }
+  const f = sharedFixture(), chart = chartRelease(f, cache);
+  assert.equal(contentKey('/' + chart.key), null);
+  f.env.PUBLICATION_REVIEW = 'disabled';
+  const grant = f.objects.get(chart.access);
+  f.objects.delete(chart.access);
+  assert.equal((await chart.read()).status, 404);
+  f.objects.set(chart.access, grant);
+  const path = chart.root.slice(1) + 'manifest.json', raw = f.objects.get(path);
+  f.objects.set(path, encode({}));
+  assert.equal((await chart.read()).status, 503);
+  f.objects.set(path, raw);
+  f.objects.delete(chart.key);
+  assert.equal((await chart.read()).status, 404);
+  f.objects.set(chart.key, Buffer.alloc(chart.body.length));
+  const failed = await Promise.all(Array.from({length: 12}, () => chart.read()));
+  assert.ok(failed.every(r => r.status === 503 && r.headers.get('Cache-Control') === 'no-store'));
+  assert.equal(f.calls.filter(([key]) => key === chart.key).length, 2);
+  for (const options of [{method: 'HEAD'}, {headers: {Range: 'bytes=1-3'}}])
+    assert.equal((await chart.read('en', options)).status, 503);
+  assert.equal(cache.entries.size, 0);
+  f.objects.set(chart.key, chart.body);
+  assert.equal((await chart.read()).status, 200);
+  await cache.flush();
+});
+
+test('a chart can use the manifest verified for an image but only under its own grant', async t => {
+  const advance = clock(t), cache = edgeCache(t), f = sharedFixture();
+  const {read, root, access} = chartRelease(f, cache);
+  const manifestKey = root.slice(1) + 'manifest.json';
+  f.descriptor.manifestSha256 = hash(f.objects.get(manifestKey));
+  f.objects.set(f.descriptorKey, encode(f.descriptor));
+  assert.equal((await gateway.fetch(new Request(f.url), f.env, cache.ctx)).status, 200);
+  assert.equal((await read()).status, 200);
+  await cache.flush();
+  assert.equal(f.calls.filter(([name]) => name === manifestKey).length, 1);
+  advance(60_000);
+  f.objects.set(access, encode({schemaVersion: 1, releaseId: id, region: 'global', manifestSha256: '0'.repeat(64)}));
+  const denied = await read();
+  assert.equal(denied.status, 503);
+  assert.equal(denied.headers.get('Cache-Control'), 'no-store');
 });

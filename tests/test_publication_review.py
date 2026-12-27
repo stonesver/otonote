@@ -48,6 +48,49 @@ class PublicationReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing revocation'):
             review.has_access(self.bucket, pointer, region)
 
+    def test_shared_charts_purge_logical_urls_and_restore_only_the_new_snapshot(self):
+        from tests.test_light_compile import chart_inputs
+        from tools.light_compile import light_compile
+        private, allow = chart_inputs(self.root, self.bucket)
+        old = light_compile(private, self.bucket, 'global', '1_1', allow, self.root / 'old')
+        review.grant(self.bucket, old, 'global')
+        root = old['manifest'].removesuffix('manifest.json')
+        paths = {f'{locale}/music-charts/music-chart-{i}.json'
+                 for locale in ('en', 'zh-CN') for i in range(1, 5)}
+        urls = {root + path for path in paths}
+        direct = {'/' + key for key in self.bucket.list_identities(root.lstrip('/'))}
+        self.assertTrue(urls.isdisjoint(direct))
+
+        def withdraw(files, media):
+            review.revoke_withdrawn_files(self.bucket, 'global', old, files, media, 'withdraw')
+
+        with patch('tools.cf_purge.purge_files') as purge:
+            light_compile(private, self.bucket, 'global', '1_1', dict(allow, entities={}),
+                          self.root / 'clean', before_upload=withdraw)
+            purge.assert_called_once_with(sorted(urls))
+        policy, _ = review.read_revocations(self.bucket, 'global')
+        self.assertCountEqual(policy['paths'], paths)
+        self.assertEqual(policy['blobs'], [])
+        self.assertTrue(review.has_access(self.bucket, old, 'global'))
+
+        with patch('tools.cf_purge.purge_files', side_effect=[OSError('interrupted'), None]) as purge:
+            with self.assertRaises(OSError):
+                review.revoke_replaced_release(self.bucket, 'global', old)
+            self.assertFalse(review.has_access(self.bucket, old, 'global'))
+            review.revoke_replaced_release(self.bucket, 'global', old)
+            self.assertEqual(purge.call_count, 2)
+            for call in purge.call_args_list:
+                self.assertCountEqual(call.args[0], direct | urls)
+
+        new = light_compile(private, self.bucket, 'global', '1_1', allow,
+                            self.root / 'new', operation_id='reapprove')
+        review.grant(self.bucket, new, 'global')
+        with patch.object(review.time, 'sleep'):
+            review.restore_references(self.bucket, 'global', new)
+        self.assertEqual(review.read_revocations(self.bucket, 'global')[0]['paths'], [])
+        self.assertTrue(review.has_access(self.bucket, new, 'global'))
+        self.assertFalse(review.has_access(self.bucket, old, 'global'))
+
     def test_unmigrated_jp_cannot_publish_a_due_legacy_candidate(self):
         self.bucket = TrackedBucket()
         store, pointer = self.prepare(region='jp')

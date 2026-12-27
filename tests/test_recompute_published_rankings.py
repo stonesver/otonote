@@ -6,11 +6,17 @@ import unittest
 from tools import r2_content as content
 from tools import r2_shared_media as shared
 from tools import recompute_published_rankings as refresh
+from tools.r2_charts import CHART_STORAGE, chart_key
 from tests.test_r2_content import fixture
 from tests.test_r2_shared_media import TrackedBucket, reseal
 
 
 MODEL = 'ournotes-native-score-v12'
+CHART_PATH = 'music-charts/music-chart-10000103.json'
+CHART = {'id': 'music-chart-10000103', 'trackId': 'music-100001', 'difficulty': 'expert',
+         'duration': 45, 'bpmEvents': [{'tick': 0, 'bpm': 120}], 'skillTimings': [0, 10, 20, 30, 40],
+         'notes': [{'id': 'tap-0', 'type': 'tap', 'tick': 480}],
+         'feverRanges': [{'start': t, 'end': t + 4} for t in (1, 11, 21)]}
 
 
 def reference_rules():
@@ -41,20 +47,36 @@ class RecomputePublishedRankingsTests(unittest.TestCase):
         self.bucket = TrackedBucket()
         self.identifier = 'a' * 24
 
-    def seed(self, region='global'):
+    def seed(self, region='global', *, chart_layout=None):
         self.region = region
         store = self.root / 'store'
         pointer_path = fixture(store, region=region)
         release = store / 'releases' / self.identifier
         manifest = json.loads((release / 'manifest.json').read_bytes())
+        rules = {'sourceReleaseId': 'sample', 'verificationStatus': 'unavailable'}
+        if chart_layout:
+            rules = json.loads((refresh.ROOT / 'packages/scoring/data/formal-scoring-rules.json').read_bytes())
+            manifest['contentReleaseId'] = rules['sourceReleaseId']
+            if chart_layout == 'shared':
+                manifest['chartStorage'] = CHART_STORAGE
         for locale in ('en', 'zh-CN'):
-            catalog = {'release': {'id': 'sample'}, 'musicCharts': [{'id': 'chart-1'}],
+            catalog = {'release': {'id': manifest['contentReleaseId']}, 'musicCharts': [{'id': 'chart-1'}],
                        'cover': manifest['root'] + 'public/media/sample.webp'}
-            for key, value in [('projection/catalog.json', catalog),
-                               ('supplemental/formal-scoring-rules.json', {'sourceReleaseId':'sample','verificationStatus':'unavailable'}),
-                               ('supplemental/scoring-compatibility.json', {'sourceReleaseId':'sample','status':'unavailable','issues':[]}),
-                               ('supplemental/song-rankings.json', {'old': True})]:
-                name = locale + '/' + key
+            records = {'projection/catalog.json': catalog,
+                       'supplemental/formal-scoring-rules.json': rules,
+                       'supplemental/scoring-compatibility.json': {'sourceReleaseId': rules['sourceReleaseId'],
+                                                                   'status': 'unavailable', 'issues': []},
+                       'supplemental/song-rankings.json': {'old': True}}
+            if chart_layout:
+                summary = {k: CHART[k] for k in ('id', 'trackId', 'difficulty', 'duration')}
+                summary['analysisDataUrl'] = manifest['root'] + locale + '/' + CHART_PATH
+                catalog.update(musicCharts=[summary],
+                               musicTracks=[{'id': CHART['trackId'], 'title': locale, 'bandIds': ['band-1'],
+                                             'bandLabels': ['band'], 'musicTypeLabel': 'type', 'audioDuration': 45}],
+                               memberCards=[{'id': 'member-card-1'}], supportCards=[{'id': 'support-card-1'}])
+                records['projection/' + CHART_PATH] = CHART
+            for key, value in records.items():
+                name = locale + '/' + key.removeprefix('projection/')
                 raw = content.canonical(value)
                 path = release / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -67,7 +89,7 @@ class RecomputePublishedRankingsTests(unittest.TestCase):
         raw = content.canonical(manifest)
         (release / 'manifest.json').write_bytes(raw)
         pointer = json.loads(pointer_path.read_bytes())
-        pointer['sha256'] = content.digest(raw)
+        pointer.update(sha256=content.digest(raw), contentReleaseId=manifest['contentReleaseId'])
         pointer_path.write_bytes(content.canonical(pointer))
         reseal(store, self.identifier)
         content.upload_release(self.bucket, store, region, shared_media=True)
@@ -84,6 +106,52 @@ class RecomputePublishedRankingsTests(unittest.TestCase):
     def assert_no_publication(self):
         self.assertEqual(self.bucket.objects[self.key], self.before[self.key])
         self.assertFalse(any('/refresh-' in key for key in self.bucket.objects))
+
+    def test_real_scores_survive_direct_then_shared_chart_recomputation(self):
+        from tools.r2_publication import retry
+        self.seed(chart_layout='direct')
+        result = self.run_refresh(publish=True, publication='123_1')
+        key = chart_key(content.digest(content.canonical(CHART)))
+        self.assertEqual(self.bucket.puts.count(key), 1)
+        self.assertEqual(retry(self.bucket, 'global', '123_1', source_run='retry')['status'], 'unchanged')
+        for locale in ('en', 'zh-CN'):
+            path = locale + '/' + CHART_PATH
+            self.assertEqual(self.bucket.objects[f'content/releases/{self.identifier}/{path}'],
+                             content.canonical(CHART))
+            self.assertNotIn(f"content/releases/{result['releaseId']}/{path}", self.bucket.objects)
+        self.bucket.gets.clear()
+        self.bucket.puts.clear()
+        second = self.root / 'second'
+        refresh.recompute(self.bucket, 'global', result['pointerSha256'], second, model=MODEL,
+                          source_run='second', workers=2, publish=True)
+        self.assertEqual(self.bucket.gets.count(key), 1)
+        self.assertNotIn(key, self.bucket.puts)
+        for locale in ('en', 'zh-CN'):
+            first = json.loads((self.root / 'work/computed' / (locale + '.json')).read_bytes())
+            again = json.loads((second / 'computed' / (locale + '.json')).read_bytes())
+            for mode in ('ordinary', 'gekisou'):
+                self.assertGreater(first[mode][0]['expectedScore'], 0)
+                self.assertEqual(again[mode], first[mode])
+
+    def test_shared_chart_missing_damaged_or_duplicated_stops_before_scoring(self):
+        self.seed(chart_layout='shared')
+        key = chart_key(content.digest(content.canonical(CHART)))
+        for fault in ('missing', 'damaged', 'overlap'):
+            with self.subTest(fault=fault):
+                self.bucket.objects = dict(self.before)
+                if fault == 'missing':
+                    del self.bucket.objects[key]
+                elif fault == 'damaged':
+                    self.bucket.objects[key] = b'x' * len(self.bucket.objects[key])
+                else:
+                    self.bucket.put_new(f'content/releases/{self.identifier}/en/{CHART_PATH}', self.bucket.objects[key])
+                self.bucket.puts.clear()
+                with self.assertRaisesRegex(ValueError, 'shared chart'):
+                    refresh.recompute(self.bucket, 'global', self.expected, self.root / fault, model=MODEL,
+                                      source_run='refresh', publish=True,
+                                      compute=lambda *_: self.fail('invalid chart reached scoring'))
+                self.assert_no_publication()
+                self.assertEqual(self.bucket.puts, [])
 
     def test_reviewed_arena_projection_joins_the_same_immutable_publication(self):
         from unittest.mock import patch

@@ -2,6 +2,7 @@ import {parseRevoked, reviewControl} from './revoked.mjs';
 
 /** Serve only public content keys from a private R2 bucket on /content/*. */
 const release = /^\/content\/releases\/([a-f0-9]{24})\/([A-Za-z0-9_./()\-]+)$/;
+const chartPath = /^(en|zh-CN)\/(music-charts\/music-chart-[0-9]+\.json)$/;
 const staticAsset = /^\/content\/static\/([a-f0-9]{24})\/([A-Za-z0-9_./()\-]+)$/;
 const pointer = new Map([
   ['/content/current.json', 'content/current.json'],
@@ -26,6 +27,7 @@ export function contentKey(pathname) {
 const SHA256 = /^[a-f0-9]{64}$/;
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 const MAX_CONTROL_BYTES = 4 * 1024 * 1024;
+const MAX_CHART_BYTES = 16 * 1024 * 1024;
 const MAX_CACHE_BYTES = 8 * 1024 * 1024;
 const bucketCaches = new WeakMap();
 const MAX_LOOKUP_BYTES = 1024 * 1024;
@@ -86,28 +88,29 @@ function rememberLookup(cache, key, value) {
 async function control(bucket, key) {
   const object = await bucket.get(key);
   if (!object) return null;
-  if (!Number.isSafeInteger(object.size) || object.size < 0 || object.size > MAX_CONTROL_BYTES) {
+  return readBytes(object, MAX_CONTROL_BYTES);
+}
+
+async function readBytes(object, limit) {
+  if (!Number.isSafeInteger(object.size) || object.size < 0 || object.size > limit) {
     await object.body?.cancel();
     throw Error('Oversized storage control object');
   }
   const reader = object.body.getReader();
-  const parts = [];
+  const bytes = new Uint8Array(object.size);
   let size = 0;
   try {
     while (true) {
       const {value, done} = await reader.read();
       if (done) break;
+      if (size + value.byteLength > object.size) throw Error('Oversized storage object');
+      bytes.set(value, size);
       size += value.byteLength;
-      if (size > MAX_CONTROL_BYTES) throw Error('Oversized storage control object');
-      parts.push(value);
     }
   } finally {
     await reader.cancel();
   }
   if (size !== object.size) throw Error('Truncated storage control object');
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
   return bytes;
 }
 
@@ -151,8 +154,8 @@ function sharedPath(path) {
 }
 
 // The first request owns the R2 streams through validation. Peers share only
-// the parsed index. Discard the in-flight read even on absence or failure.
-function mediaIndex(cache, key, ctx, load) {
+// validated data, never streams. Discard the read even on absence or failure.
+function coalesce(cache, key, ctx, load) {
   const stored = cache.entries.get(key);
   if (stored) return stored.value;
   const pending = cache.pending.get(key);
@@ -163,6 +166,57 @@ function mediaIndex(cache, key, ctx, load) {
   const settled = read.then(clear, clear);
   ctx?.waitUntil(settled);
   return read;
+}
+
+function releaseManifest(bucket, id, sha, ctx) {
+  const path = `content/releases/${id}/manifest.json`;
+  const key = `${path}:${sha}`;
+  const cache = cacheFor(bucket);
+  return coalesce(cache, key, ctx, async () => {
+    const bytes = await control(bucket, path);
+    if (!bytes || await hash(bytes) !== sha) throw Error('Release manifest mismatch');
+    // Media needs only the digest. Parse the manifest on the first chart lookup.
+    return remember(cache, key, {bytes}, bytes.byteLength);
+  });
+}
+
+async function chartObject(bucket, access, match, ctx) {
+  const stored = await releaseManifest(bucket, access.releaseId, access.manifestSha256, ctx);
+  if (stored.bytes) {
+    const value = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(stored.bytes));
+    if (!record(value) || value.schemaVersion !== 1 || value.root !== `/content/releases/${access.releaseId}/`)
+      throw Error('Invalid release manifest');
+    stored.manifest = value;
+    delete stored.bytes;
+  }
+  const {manifest} = stored;
+  if (manifest.chartStorage === undefined) {
+    if (manifest.region !== undefined && manifest.region !== access.region) throw Error('Wrong chart region');
+    return null; // Original direct layout.
+  }
+  const files = manifest.locales?.[match[1]]?.files;
+  if (manifest.chartStorage !== 'sha256-v1' || manifest.region !== access.region
+      || manifest.channel !== 'production' || !record(files)) throw Error('Invalid chart manifest');
+  const name = 'projection/' + match[2];
+  if (!Object.hasOwn(files, name)) return {missing: true};
+  const entry = files[name];
+  if (!record(entry) || entry.path !== match[0] || typeof entry.sha256 !== 'string'
+      || !SHA256.test(entry.sha256) || !Number.isSafeInteger(entry.bytes)
+      || entry.bytes <= 0 || entry.bytes > MAX_CHART_BYTES) throw Error('Invalid chart record');
+  return {key: `content/charts/${entry.sha256}`, sha256: entry.sha256, bytes: entry.bytes};
+}
+
+async function chartBody(bucket, chart, ctx) {
+  const key = `${chart.key}:${chart.bytes}`;
+  const result = await coalesce(cacheFor(bucket), key, ctx, async () => {
+    const object = await bucket.get(chart.key);
+    if (!object) return null;
+    const bytes = await readBytes(object, chart.bytes);
+    if (bytes.length !== chart.bytes || await hash(bytes) !== chart.sha256) throw Error('Invalid chart bytes');
+    return {bytes, httpEtag: object.httpEtag};
+  });
+  return result && {body: new Response(result.bytes).body, size: result.bytes.length,
+    httpEtag: result.httpEtag, transfer: result};
 }
 
 async function sharedObject(bucket, id, path, ctx) {
@@ -178,7 +232,7 @@ async function sharedObject(bucket, id, path, ctx) {
     return hit.value;
   }
   const descriptorKey = `content/storage/${id}/descriptor.json`;
-  const descriptor = await mediaIndex(cache, descriptorKey, ctx, async () => {
+  const descriptor = await coalesce(cache, descriptorKey, ctx, async () => {
     const bytes = await control(bucket, descriptorKey);
     // Never cache absence: a release may be in the middle of publication.
     if (bytes === null) return null;
@@ -193,9 +247,7 @@ async function sharedObject(bucket, id, path, ctx) {
           || !Number.isSafeInteger(shard.bytes) || shard.bytes <= 0 || shard.bytes > MAX_CONTROL_BYTES)
         throw Error('Invalid storage shard record');
     }
-    const manifest = await control(bucket, `content/releases/${id}/manifest.json`);
-    if (manifest === null || await hash(manifest) !== descriptor.manifestSha256)
-      throw Error('Storage descriptor does not match release manifest');
+    await releaseManifest(bucket, id, descriptor.manifestSha256, ctx);
     return remember(cache, descriptorKey, descriptor, bytes.byteLength);
   });
   if (!descriptor) return null;
@@ -203,7 +255,7 @@ async function sharedObject(bucket, id, path, ctx) {
   const expected = descriptor.shards[prefix];
   if (!expected) return {missing: true};
   const shardKey = `content/storage/${id}/${prefix}.json`;
-  const shard = await mediaIndex(cache, shardKey, ctx, async () => {
+  const shard = await coalesce(cache, shardKey, ctx, async () => {
     const bytes = await control(bucket, shardKey);
     if (bytes === null || bytes.byteLength !== expected.bytes || await hash(bytes) !== expected.sha256)
       throw Error('Missing or invalid storage shard');
@@ -236,7 +288,7 @@ async function historicalMedia(bucket, region, policy, path, shared, ctx) {
   if (!digest) return null;
   const key = `content/reviews/${region}/legacy-media/${digest}.json`;
   const cache = cacheFor(bucket);
-  const index = await mediaIndex(cache, key, ctx, async () => {
+  const index = await coalesce(cache, key, ctx, async () => {
     const raw = await control(bucket, key);
     if (!raw || await hash(raw) !== digest) throw Error('Invalid historical media index');
     const index = JSON.parse(new TextDecoder().decode(raw));
@@ -264,26 +316,30 @@ export default {
     const allowed = contentKey(url.pathname);
     if (!allowed) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
     let shared = null;
+    let chart = null;
     const match = release.exec(url.pathname);
     const staticMatch = staticAsset.exec(url.pathname);
+    const chartMatch = match && chartPath.exec(match[2]);
+    const reviewed = !staticMatch && (env.PUBLICATION_REVIEW !== 'disabled' || !!chartMatch);
     try {
       if (staticMatch) {
         const manifest = await staticManifest(env.CONTENT, staticMatch[1]);
         if (!manifest || !Object.hasOwn(manifest.files, staticMatch[2]))
           return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
       }
-      if (match && env.PUBLICATION_REVIEW !== 'disabled') {
-        const region = await cachedControl(env.CONTENT, `content/access/${match[1]}.json`, ACCESS_CACHE_TTL_MS, {
+      if (match && reviewed) {
+        const access = await cachedControl(env.CONTENT, `content/access/${match[1]}.json`, ACCESS_CACHE_TTL_MS, {
           ctx,
           parse(value) {
             if (!record(value) || value.schemaVersion !== 1 || value.releaseId !== match[1]
                 || !['global', 'jp'].includes(value.region)
                 || typeof value.manifestSha256 !== 'string' || !SHA256.test(value.manifestSha256))
               throw Error('Invalid publication permission');
-            return value.region;
+            return {releaseId: value.releaseId, region: value.region, manifestSha256: value.manifestSha256};
           },
         });
-        if (region === null) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
+        if (access === null) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
+        const {region} = access;
         const revoked = await cachedControl(env.CONTENT, `content/reviews/${region}/revoked.json`, POLICY_CACHE_TTL_MS, {
           ctx, parse: value => parseRevoked(value, region),
         });
@@ -299,25 +355,26 @@ export default {
         } else if (revoked.releases.has(match[1]) || revoked.paths.has(match[2])) {
           return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
         }
+        if (chartMatch) chart = await chartObject(env.CONTENT, access, chartMatch, ctx);
       }
       if (match && env.PUBLICATION_REVIEW === 'disabled' && sharedPath(match[2]))
         shared = await sharedObject(env.CONTENT, match[1], match[2], ctx);
     } catch {
       return new Response(null, {status: 503, headers: {'Cache-Control': 'no-store'}});
     }
-    if (shared?.missing) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
-    const objectKey = shared?.key ?? allowed.key;
+    if (shared?.missing || chart?.missing) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
+    const objectKey = chart?.key ?? shared?.key ?? allowed.key;
     // Consult the body cache after the applicable permission check.
     const cache = !allowed.mutable && ctx && globalThis.caches?.default;
     const cacheURL = new URL(`/__reviewed_content_cache/v1/${objectKey}`, url.origin);
     if (shared) cacheURL.searchParams.set('type', shared.contentType);
+    if (chart) cacheURL.searchParams.set('bytes', chart.bytes);
     const cacheHeaders = new Headers();
     for (const name of ['Range', 'If-None-Match']) {
       if (request.headers.has(name) && (name !== 'Range' || request.method === 'GET'))
         cacheHeaders.set(name, request.headers.get(name));
     }
     const cacheRequest = new Request(cacheURL, {headers: cacheHeaders});
-    const reviewed = !staticMatch && env.PUBLICATION_REVIEW !== 'disabled';
     const firstPublishedAt = shared?.firstPublishedAt;
     const isStableMedia = reviewed && firstPublishedAt !== undefined
       && Math.floor(Date.now() / 1000) - firstPublishedAt >= IMMUTABLE_AGE_SECONDS;
@@ -341,16 +398,24 @@ export default {
       if (hit) return deliver(hit, 'HIT');
     }
     const requestedRange = !allowed.mutable && request.headers.has('range') && request.method === 'GET';
-    const object = request.method === 'HEAD'
-      ? await env.CONTENT.head(objectKey)
-      : await env.CONTENT.get(objectKey, requestedRange ? {range: request.headers} : undefined);
+    const fullChart = chart && request.method === 'GET' && !requestedRange;
+    let object;
+    try {
+      if (fullChart) object = await chartBody(env.CONTENT, chart, ctx);
+      else if (request.method === 'HEAD') object = await env.CONTENT.head(objectKey);
+      else object = await env.CONTENT.get(objectKey, requestedRange ? {range: request.headers} : undefined);
+    } catch {
+      return new Response(null, {status: 503, headers: {'Cache-Control': 'no-store'}});
+    }
     if (!object) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
-    if (shared && (object.size !== shared.bytes || object.httpEtag !== shared.etag)) {
+    if ((shared && (object.size !== shared.bytes || object.httpEtag !== shared.etag))
+        || (chart && !fullChart && (object.size !== chart.bytes || object.customMetadata?.sha256 !== chart.sha256))) {
       await object.body?.cancel();
       return new Response(null, {status: 503, headers: {'Cache-Control': 'no-store'}});
     }
     const headers = new Headers();
-    object.writeHttpMetadata(headers);
+    if (chart) headers.set('Content-Type', 'application/json');
+    else object.writeHttpMetadata(headers);
     if (shared) headers.set('Content-Type', shared.contentType);
     headers.set('ETag', object.httpEtag);
     headers.set('Cache-Control', IMMUTABLE_CACHE);
@@ -375,7 +440,8 @@ export default {
     const response = new Response(request.method === 'HEAD' ? null : object.body,
       {status: partial ? 206 : 200, headers});
     // Cache API accepts full GET responses, never HEAD bodies or partial 206s.
-    if (cache && request.method === 'GET' && !requestedRange) {
+    if (cache && request.method === 'GET' && !requestedRange && !object.transfer?.caching) {
+      if (fullChart) object.transfer.caching = true;
       ctx.waitUntil(cache.put(new Request(cacheURL), response.clone()).catch(error => {
         console.warn('Content cache write failed', {name: error.name});
       }));

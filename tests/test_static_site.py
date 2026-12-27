@@ -2,12 +2,141 @@ import io
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 
+from deploy import static_site_retention as retention
 from tests.test_release_candidate import candidate
 from tools import static_site, sync_static_origin
+
+
+class StaticRetentionTests(unittest.TestCase):
+    def setUp(self):
+        self.live_key = static_site.STATE + "/live.json"
+        self.keys = {}
+        pairs = {}
+        for label in "abcdef":
+            code_id = label * 24
+            pair = {r: code_id + "-" + str(i) * 24 for i, r in enumerate(static_site.REGIONS)}
+            pairs[label] = pair
+            self.keys[label] = [
+                static_site.archive_key({"codeId": code_id, "receiptSha256": label * 64}),
+                *(f"{static_site.STATE}/renders/{v}.tar.gz" for v in pair.values()),
+                static_site.retained_key(pair),
+            ]
+        pointers = {
+            r: {"schemaVersion": 1, "manifest": f"/content/releases/{str(i) * 24}/manifest.json",
+                "sha256": str(i) * 64}
+            for i, r in enumerate(static_site.REGIONS)
+        }
+        code = {"codeId": "a" * 24, "receiptSha256": "a" * 64, "revision": "a" * 40}
+        live = {"inputs": {"code": code, "pointers": pointers}, "pairs": pairs["a"]}
+        keys = [self.live_key] + [k for group in self.keys.values() for k in group]
+        self.inventory = {
+            "asOf": "2026-07-01T00:00:00+00:00", "live": live,
+            "objects": [{"key": k, "bytes": 3, "lastModified": "2026-05-01T00:00:00+00:00"} for k in keys],
+        }
+        self.refs = {
+            "asOf": self.inventory["asOf"], "active": pairs["a"], "previous": pairs["b"],
+            "rollback": [pairs["c"]], "inFlight": [pairs["d"]], "compatibility": [pairs["e"]],
+            "retired": [pairs["f"]], "pins": [], "recentReads": [], "unresolved": [],
+        }
+
+    def test_collect_only_lists_pages_and_checks_live_for_movement(self):
+        store = Mock(bucket="private")
+        raw = json.dumps(self.inventory["live"]).encode()
+        store.control.return_value = raw
+        keys = [self.live_key, *self.keys["a"]]
+        rows = [{"Key": k, "Size": 3, "LastModified": datetime(2026, 5, 1, tzinfo=timezone.utc)}
+                for k in keys]
+        pages = [{"Contents": rows[:2]}, {"Contents": rows[2:]}]
+        store.client.get_paginator.return_value.paginate.return_value = pages
+        result = retention.collect(store)
+        self.assertEqual(result["live"], self.inventory["live"])
+        self.assertEqual({row["key"] for row in result["objects"]}, set(keys))
+        self.assertEqual(store.mock_calls, [
+            call.control(self.live_key), call.client.get_paginator("list_objects_v2"),
+            call.client.get_paginator().paginate(Bucket="private", Prefix=static_site.STATE + "/"),
+            call.control(self.live_key),
+        ])
+        origin = static_site.STATE + "/origin.json"
+        pages[1]["Contents"].append(dict(rows[0], Key=origin))
+        store.control.side_effect = [raw, json.dumps(self.refs["previous"]).encode(), raw]
+        self.assertEqual(retention.collect(store)["origin"], self.refs["previous"])
+        self.assertEqual(store.control.call_args_list[-3:], [call(self.live_key), call(origin), call(self.live_key)])
+        store.control.side_effect = [raw, b"{}", b"{}"]
+        with self.assertRaises(ValueError):
+            retention.collect(store)
+
+    def test_protected_releases_win_and_age_alone_never_qualifies(self):
+        self.refs["retired"] += [self.refs["active"], self.refs["previous"], *self.refs["rollback"],
+                                 *self.refs["inFlight"], *self.refs["compatibility"]]
+        orphan = static_site.archive_key({"codeId": "9" * 24, "receiptSha256": "8" * 64})
+        for key in ("state/objects/body", "content/blobs/chart", "state/manifests/backup",
+                    static_site.STATE + "/future.tar.gz", orphan):
+            self.inventory["objects"].append(dict(self.inventory["objects"][0], key=key))
+        report = retention.evaluate(self.inventory, self.refs)
+        kept = {r["key"] for r in report["objects"] if r["status"] == "keep"}
+        self.assertIn(self.live_key, kept)
+        for label in "abcde":
+            self.assertTrue(set(self.keys[label]) <= kept)
+        candidates = [r for r in report["objects"] if r["status"] == "candidate"]
+        self.assertCountEqual([r["key"] for r in candidates], self.keys["f"])
+        self.assertEqual(report["summary"]["candidate"], {"count": 4, "bytes": 12})
+        self.assertTrue(all(r["reasons"] for r in report["objects"]))
+
+    def test_missing_or_stale_evidence_holds_old_packages(self):
+        for refs in ({}, dict(self.refs, asOf="2026-06-01T00:00:00+00:00"),
+                     dict(self.refs, active=self.refs["previous"]),
+                     dict(self.refs, unresolved=["external rollback"])):
+            report = retention.evaluate(self.inventory, refs)
+            self.assertTrue(report["gaps"])
+            self.assertEqual(report["summary"]["candidate"]["count"], 0)
+        incomplete = [r for r in self.inventory["objects"] if r["key"] != self.keys["b"][-1]]
+        for inventory in (dict(self.inventory, live={}), dict(self.inventory, live=["invalid"]),
+                          dict(self.inventory, objects=incomplete)):
+            report = retention.evaluate(inventory, self.refs)
+            self.assertTrue(report["gaps"])
+            self.assertEqual(report["summary"]["candidate"]["count"], 0)
+
+    def test_ambiguous_retired_receipt_stays_under_review(self):
+        extra = static_site.archive_key({"codeId": "f" * 24, "receiptSha256": "0" * 64})
+        self.inventory["objects"].append(dict(self.inventory["objects"][0], key=extra))
+        report = retention.evaluate(self.inventory, self.refs)
+        self.assertEqual(report["summary"]["review"]["count"], 5)
+        self.assertEqual(report["summary"]["candidate"]["count"], 0)
+
+    def test_origin_still_using_retired_worker_keeps_its_archives(self):
+        origin = static_site.STATE + "/origin.json"
+        self.inventory["origin"] = self.refs["retired"][0]
+        self.inventory["objects"].append(dict(self.inventory["objects"][0], key=origin))
+        report = retention.evaluate(self.inventory, self.refs)
+        kept = {r["key"] for r in report["objects"] if r["status"] == "keep"}
+        self.assertTrue({origin, *self.keys["f"]} <= kept)
+
+    def test_pins_reads_and_thirty_day_window_override_retirement(self):
+        assets = self.keys["f"][-1]
+        for field in ("pins", "recentReads", "lastModified"):
+            with self.subTest(field=field):
+                refs = self.refs.copy()
+                if field == "lastModified":
+                    row = next(r for r in self.inventory["objects"] if r["key"] == assets)
+                    row[field] = "2026-06-01T00:00:00+00:00"
+                else:
+                    refs[field] = [assets]
+                report = retention.evaluate(self.inventory, refs)
+                self.assertEqual(report["summary"]["keep"]["count"], len(self.inventory["objects"]))
+
+    def test_unclassified_render_keeps_code_shared_with_retired_release(self):
+        pair = "f" * 24 + "-" + "8" * 24
+        key = f"{static_site.STATE}/renders/{pair}.tar.gz"
+        self.inventory["objects"].append(dict(self.inventory["objects"][0], key=key))
+        report = retention.evaluate(self.inventory, self.refs)
+        statuses = {r["key"]: r["status"] for r in report["objects"]}
+        self.assertEqual(statuses[key], "review")
+        self.assertEqual(statuses[self.keys["f"][0]], "keep")
 
 
 class SitePackageTests(unittest.TestCase):

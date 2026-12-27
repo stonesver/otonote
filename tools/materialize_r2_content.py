@@ -17,7 +17,8 @@ import re
 import shutil
 import tempfile
 
-from tools.r2_content import SHA256, check_public_path, pointer_key, _run_bounded
+from tools.r2_charts import chart_key, chart_records
+from tools.r2_content import SHA256, check_public_path, manifest_region, pointer_key, _run_bounded
 from tools.r2_shared_media import SharedMediaResolver
 
 
@@ -142,7 +143,7 @@ def parse_manifest(raw: bytes, pointer: dict, release_id: str, region: str) -> d
     except (ValueError, UnicodeDecodeError) as error:
         raise ValueError("invalid R2 content manifest") from error
     if (not isinstance(manifest, dict) or manifest.get("schemaVersion") != 1 or
-            manifest.get("region", "global") != region or
+            manifest_region(manifest) != region or
             manifest.get("root") != f"/content/releases/{release_id}/" or
             manifest.get("contentReleaseId") != pointer.get("contentReleaseId")):
         raise ValueError("R2 manifest does not match content pointer")
@@ -326,6 +327,7 @@ def _materialize(reader, store: Path, regions=("global", "jp"), *, allow_missing
             raise ValueError("R2 current release manifest is missing")
         manifest = parse_manifest(manifest_raw, pointer, release_id, region)
         required = required_records(manifest)
+        charts = chart_records(manifest)
         resolver = SharedMediaResolver(reader.control, release_id, manifest_raw)
         # The renderer fetches manifest-record projection/group files, and
         # shared-gallery may fetch its public manifest. Loading art only needs
@@ -392,11 +394,18 @@ def _materialize(reader, store: Path, regions=("global", "jp"), *, allow_missing
             stage = Path(tempfile.mkdtemp(prefix=".materialize-", dir=releases))
             try:
                 downloads = []
+                copies = {}
                 for name, expected in selected.items():
                     target = _safe_local_file(stage, name)
                     target.parent.mkdir(parents=True, exist_ok=True)
                     if name == "manifest.json":
                         target.write_bytes(manifest_raw)
+                        continue
+                    if name in charts:
+                        object_key = chart_key(expected[0])
+                        if object_key not in copies:
+                            downloads.append((object_key, target, expected))
+                        copies.setdefault(object_key, []).append(target)
                         continue
                     shared = resolver.resolve(name)
                     if shared and (shared["sha256"], shared["bytes"]) != expected:
@@ -407,6 +416,8 @@ def _materialize(reader, store: Path, regions=("global", "jp"), *, allow_missing
                     object_key, target, expected = item
                     if reader.download(object_key, target) != expected:
                         raise ValueError("R2 release record differs during materialization")
+                    for duplicate in copies.get(object_key, ())[1:]:
+                        shutil.copyfile(target, duplicate)
 
                 # The bounded pool joins all started work on error before staging
                 # cleanup. Neither local pointer is changed until all regions pass.

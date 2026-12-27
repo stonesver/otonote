@@ -7,12 +7,23 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from tools import r2_production_gate as gate
+from tools import jp_update, r2_production_gate as gate
 
 
 IMAGE = "ghcr.io/example/producer@sha256:" + "a" * 64
 RELEASE = "1" * 24
 ORIGINAL_CODE_FINGERPRINTS = gate.code_fingerprints
+
+
+def write_producer_sources(root):
+    browser_test = 'tools/workbench_browser_regression.cjs'
+    for name in jp_update.FINGERPRINT_ROOTS:
+        (root / name).mkdir(parents=True, exist_ok=True)
+    for name in (*jp_update.FINGERPRINT_FILES, '.github/workflows/content-r2.yml', browser_test):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('original')
+    return root / browser_test
 
 
 class Bucket:
@@ -316,7 +327,6 @@ class ProductionGateTests(unittest.TestCase):
         self.assertFalse(stage.exists())
 
     def test_global_receipt_matches_clean_runner_without_private_config_files(self):
-        from tools import jp_update
         root = self.root.resolve()
         private_config = self.root / 'config/global-update.r2.json'
         private_profile = self.root / 'config/bundle-decoder-profiles.json'
@@ -324,9 +334,7 @@ class ProductionGateTests(unittest.TestCase):
         private_config.write_text('{}')
         private_profile.write_text('{}')
         public_config.write_text('{"edition":"global"}')
-        workflow = self.root / '.github/workflows/content-r2.yml'
-        workflow.parent.mkdir(parents=True)
-        workflow.write_text('name: fixture\n')
+        browser_test = write_producer_sources(root)
         self.package.update(etag='"trusted-etag"', lastModified='Tue, 01 Oct 2026 00:00:00 GMT')
         self.state['package'] = self.package
         self.state['inputPlan'] = str(root / self.plan.relative_to(self.root))
@@ -347,8 +355,6 @@ class ProductionGateTests(unittest.TestCase):
         stage.parent.mkdir(parents=True)
         with patch.object(gate, 'ROOT', root), \
              patch.object(jp_update, 'ROOT', root), \
-             patch.object(jp_update, 'FINGERPRINT_ROOTS', {'config': frozenset({'.json'})}), \
-             patch.object(jp_update, 'FINGERPRINT_FILES', ()), \
              patch.object(gate, 'code_fingerprints', ORIGINAL_CODE_FINGERPRINTS), \
              patch('tools.global_update.load_config', return_value={'clientVersion': '1.0.1', 'intakePackages': False,
                                                                       'workspace': root / 'output/global-update-workflow'}), \
@@ -362,6 +368,7 @@ class ProductionGateTests(unittest.TestCase):
             private = PrivateBucket(root, 'global', selections, files)
             private_config.unlink()
             private_profile.unlink()
+            browser_test.write_text('updated browser test')
             result = gate.light_prepare(private, root, 'global', selections, stage,
                                         image=IMAGE, config=paths['config'],
                                         decoder_profile=paths['decoderProfile'])
@@ -622,7 +629,7 @@ class LightJpGateTests(unittest.TestCase):
         from tools import jp_phone_inputs
         self.temporary = TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         self.stage = self.root / 'output/tmp/r2-light'
         self.stage.parent.mkdir(parents=True)
         self.metadata = b'reviewed JP metadata fixture'
@@ -652,7 +659,15 @@ class LightJpGateTests(unittest.TestCase):
         self.before = {'region': 'jp', 'currentSha256': gate.digest(pointer_bytes)}
         input_sha = gate.digest(gate.canonical({'metadata': self.metadata_sha,
             'unityVersion': gate.digest(self.unity), 'packageSetSha256': 'f' * 64}))
-        self.state = {'status': 'built', 'codeFingerprint': 'b' * 64,
+        self.browser_test = write_producer_sources(self.root)
+        for active in (patch.object(gate, 'ROOT', self.root),
+                       patch.object(jp_update, 'ROOT', self.root),
+                       patch.object(jp_phone_inputs, 'JP_METADATA_SHA256', self.metadata_sha),
+                       patch.object(jp_phone_inputs, 'JP_REVIEWED_PACKAGE_SET_SHA256', 'f' * 64)):
+            active.start()
+            self.addCleanup(active.stop)
+        producer, code = gate.code_fingerprints(self.root)
+        self.state = {'status': 'built', 'codeFingerprint': producer,
                       'versionIdentity': self.version, 'publication': {'pointer': self.pointer}}
         inventory = [{'path': self.paths['metadata'], 'sha256': self.metadata_sha, 'size': len(self.metadata)},
                      {'path': self.paths['apkRoot'] + '/base.apk',
@@ -661,7 +676,7 @@ class LightJpGateTests(unittest.TestCase):
         inventory.sort(key=lambda entry: entry['path'])
         self.state[gate.RECEIPT_FIELD] = {'schemaVersion': gate.RECEIPT_SCHEMA, 'region': 'jp',
             'sourceSha256': gate.source_identity(self.version), 'packageSha256': self.package_sha,
-            'producerCodeSha256': 'b' * 64, 'codeSha256': 'c' * 64, 'inputSha256': input_sha,
+            'producerCodeSha256': producer, 'codeSha256': code, 'inputSha256': input_sha,
             'imageDigest': 'a' * 64, 'inputPaths': self.paths,
             'trustedInputInventory': inventory, 'publicPointer': self.pointer,
             'publicPointerSha256': gate.digest(pointer_bytes),
@@ -671,15 +686,9 @@ class LightJpGateTests(unittest.TestCase):
                       self.paths['unityVersion']: self.unity,
                       self.paths['apkRoot'] + '/base.apk': self.package_bytes}
         self.private = PrivateBucket(self.root, 'jp', ['output/r2-jp'], self.files)
-        self.patches = [patch.object(gate, 'stable_root', return_value=self.root),
-                        patch.object(gate, 'code_fingerprints', return_value=('b' * 64, 'c' * 64)),
-                        patch.object(jp_phone_inputs, 'JP_METADATA_SHA256', self.metadata_sha),
-                        patch.object(jp_phone_inputs, 'JP_REVIEWED_PACKAGE_SET_SHA256', 'f' * 64)]
-        for active in self.patches:
-            active.start()
-            self.addCleanup(active.stop)
 
     def test_jp_light_probe_keeps_reviewed_metadata_and_skips_apk_download(self):
+        self.browser_test.write_text('updated browser test')
         prepared = gate.light_prepare(self.private, self.root, 'jp', ['output/r2-jp'],
                                       self.stage, image=IMAGE)
         self.assertEqual(prepared['status'], 'ready')
@@ -698,6 +707,12 @@ class LightJpGateTests(unittest.TestCase):
         self.assertTrue(result['skip'])
         self.assertEqual(len(self.private.downloads), 2)
         self.assertNotIn('state/objects/' + gate.digest(self.package_bytes), self.private.downloads)
+
+    def test_jp_new_browser_tool_requires_full_restore(self):
+        (self.root / 'tools/new_browser_regression.cjs').write_text('unknown tool')
+        result = gate.light_prepare(self.private, self.root, 'jp', ['output/r2-jp'],
+                                    self.stage, image=IMAGE)
+        self.assertEqual(result, {'status': 'needs_full', 'skip': False, 'reason': 'source_changed'})
 
     def test_jp_light_gate_rejects_changed_package_manifest_and_public_damage(self):
         self.private.manifest = self.private.manifest.replace(gate.digest(self.package_bytes).encode(), b'0' * 64)

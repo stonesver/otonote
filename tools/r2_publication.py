@@ -81,11 +81,13 @@ def retry(bucket, region, publication, *, source_run, workers=8, publish=False):
     if actual != expected and (current is None or current[0] != raw):
         raise ValueError('public content changed since this publication was prepared')
     if not verify_inventory(bucket, manifest_item[0], inventory, workers):
+        from tools.r2_charts import verify_charts
+        charts = verify_charts(bucket, manifest, pointer['sha256'])
         def verify(entry):
             name, spec = entry
             if not same_object(bucket, manifest['root'].lstrip('/') + name, spec['sha256'], spec['bytes']):
                 raise ValueError('publication object is missing or changed')
-        _run_bounded(inventory.items(), verify, workers)
+        _run_bounded(((k, v) for k, v in inventory.items() if k not in charts), verify, workers)
     result = _promote_verified_pointer(bucket, raw, region, actual, source_run=source_run, dry_run=not publish)
     # Confirm the write even when the transport lost a previous acknowledgement.
     if publish and result['status'] in {'published', 'unchanged'}:

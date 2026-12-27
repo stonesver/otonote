@@ -44,3 +44,35 @@ Worker 候选和线上版本均通过网页检查后，工作流记录新的 `li
 需要同步源站时，从本机核对 Worker 的两服 `/site-status/{region}.json` 与成功 CI 的 `static-code-approval`，确认 `codeId` 一致。使用同次 CI 的代码包、回执摘要和源站当前代码 ID，按[源站发布步骤](../docs/runbooks/development.md#源站发布设置与执行)执行。源站预渲染 timer 完成后，直连源站核对代码回执、两服渲染组合和中英文首页。
 
 紧急整站回源时，在面板移除上述五条静态路由，并将 `STATIC_SITE_ENABLED` 设为 `false`。切换前核对源站代码及 Global、JP 实际渲染链接与目标版本。只回退 Worker 版本时，在“部署”中选已验证版本回滚；同时暂停自动交付，确认源站和已批准输入后再恢复。
+
+## 私有静态站历史版本只读预演
+
+在仓库根目录运行。清单、引用和结果均含私有版本标识，保存在仓库外受限目录。已有清单时直接离线复核。采集复用交付环境的 R2 配置和 `tools/r2-requirements.txt`，凭据只需私有桶读、列举权限。客户端初始化读取 `R2_PUBLIC_BUCKET` 变量，采集不访问公开桶。
+
+```sh
+umask 077
+python3 -m deploy.static_site_retention collect > /PRIVATE_DIRECTORY/inventory.json
+python3 -m deploy.static_site_retention review /PRIVATE_DIRECTORY/inventory.json
+python3 -m deploy.static_site_retention review /PRIVATE_DIRECTORY/inventory.json \
+  --references /PRIVATE_DIRECTORY/references.json > /PRIVATE_DIRECTORY/review.json
+```
+
+采集只分页列举 `web-delivery/v1/`，前后各读一次 `live.json`，有 `origin.json` 时再读一次源站同步记录。期间上线记录变化则停止。没有逐包 HEAD、正文下载、写入或删除操作。不要把预演接入定时清理或桶生命周期规则。
+
+每个发布组合使用原始 `pairs` 对象，含 `global`、`jp` 两个完整渲染标识。以代码 ID 关联 `code/` 下的回执包，按双服标识定位两个 `renders/` 包，用发布器的 `retained_key(pairs)` 确定本版兼容包。该包在合入前版资源前生成，重建已上线视图还需当时的前版。渲染标识后半段可能绑定跨服目录，不能当作公开快照 ID。
+
+首次离线运行可省略引用文件，查看缺口。复核时使用同次盘点的 JSON 对象，逐项填写以下字段。数组仅在核实没有相关记录时填 `[]`。
+
+| 字段 | 依据及格式 |
+| --- | --- |
+| `asOf` | 同次清单的原始时间字符串。重新采集后重新核对引用 |
+| `active`、`previous` | 分别填写正式 Worker 当前和上次成功交付的 `pairs`。核对部署记录、版本绑定和交付回执，不能用上传时间推断 |
+| `rollback`、`inFlight` | 各为组合数组，分别覆盖回滚与恢复点、候选 Worker 和排队、上传、激活、失败待恢复的发布 |
+| `compatibility` | 组合数组，覆盖受保护版本各自合入的前版、源站视图和首发重建基线。另核对源站当前、前版、待切换链接及双服回执 |
+| `pins`、`recentReads` | 分别列出其他固定依赖和窗口内读过的完整私有对象键。把对应版本及其依赖一并纳入保护 |
+| `retired` | 经交付记录确认已退出使用的组合数组。没有明确归属的旧包仍待确认 |
+| `unresolved` | 未确认事项的字符串数组。缺前版、来源不明、外部固定引用未查清、读取记录不全或发布状态变化时写明原因 |
+
+输出按 `keep`（保留）、`review`（待确认，继续保留）、`candidate`（可清理候选）汇总数量、字节和逐键理由。30 天覆盖约一个月的发布、补发和读取观测，作为保守的预演窗口。最近写入、已知依赖和读过的包优先保留。只有窗口外、归属明确且无保护引用的已退役包才可能进入候选。缺证据、依赖缺件、当前绑定不一致或有其他 `gaps` 时不产生候选。候选没有删除授权。
+
+公开快照及独立索引另查双服当前和前版、跨服指针、授权、审核、撤回、发布、晋级、重试、回滚、迁移恢复基线和外部引用。首次部署还要查试跑输入。共享媒体和谱面正文、控制记录、私有生产状态及恢复清单均在预演范围外。

@@ -264,5 +264,160 @@ class SharedMediaTests(unittest.TestCase):
         self.promote()
 
 
+class ChartStorageTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.bucket = TrackedBucket()
+
+    def build(self, identifier, region='global', *, legacy=False, count=1):
+        pointer = fixture(self.root, region, identifier)
+        release = self.root / 'releases' / identifier
+        manifest = json.loads((release / 'manifest.json').read_bytes())
+        if not legacy:
+            manifest['chartStorage'] = 'sha256-v1'
+        for locale, records in manifest['locales'].items():
+            (release / locale / 'music-charts').mkdir()
+            for i in range(count):
+                relative = f'music-charts/music-chart-{i}.json'
+                name = locale + '/' + relative
+                data = content.canonical({'notes': [i]})
+                (release / name).write_bytes(data)
+                records['files']['projection/' + relative] = dict(path=name, sha256=sha(data), bytes=len(data))
+        raw = content.canonical(manifest)
+        (release / 'manifest.json').write_bytes(raw)
+        pointer.write_bytes(content.canonical(dict(json.loads(pointer.read_bytes()), sha256=sha(raw))))
+        reseal(self.root, identifier)
+        return pointer.read_bytes()
+
+    def upload(self, region='global', shared_media=True):
+        self.bucket.gets.clear()
+        self.bucket.puts.clear()
+        self.bucket.lists.clear()
+        return content.upload_release(self.bucket, self.root, region, shared_media=shared_media, workers=2)
+
+    def test_publication_cost_across_layouts_snapshots_and_regions(self):
+        def operations(keys):
+            return sum('/music-charts/' in key or key.startswith('content/charts/') for key in keys)
+
+        self.build('a' * 24, legacy=True, count=16)
+        self.upload()
+        self.assertEqual((operations(self.bucket.gets), operations(self.bucket.puts)), (64, 32))
+        old = dict(self.bucket.objects)
+        first = self.build('b' * 24, count=16)
+        uploaded = self.upload()
+        self.assertEqual((uploaded['chartFiles'], uploaded['uniqueCharts']), (32, 16))
+        self.assertEqual((operations(self.bucket.gets), operations(self.bucket.puts)), (16, 16))
+        self.assertEqual(self.bucket.lists.count('content/charts/'), 1)
+        self.assertEqual(sum(k.endswith('/charts.json') for k in self.bucket.puts), 1)
+        self.assertTrue(old.items() <= self.bucket.objects.items())
+        self.assertEqual(content.promote(self.bucket, self.root, 'global', 'none', source_run='first')['status'],
+                         'published')
+        self.assertEqual(shared.load_first_seen(self.bucket, 'global').keys(), {sha(b'public image')})
+        for region, letter, mode in [('global', 'c', True), ('jp', 'd', False)]:
+            self.build(letter * 24, region, count=16)
+            report = self.upload(region, mode)
+            self.assertEqual(report['chartsWithoutReadback'], 16)
+            self.assertEqual((operations(self.bucket.gets), operations(self.bucket.puts)), (0, 0))
+            self.assertEqual(self.upload(region, mode)['uploaded'], 0)
+            baseline = sha(first) if region == 'global' else 'none'
+            content.promote(self.bucket, self.root, region, baseline, source_run='second')
+            self.assertEqual((operations(self.bucket.gets), operations(self.bucket.puts)), (0, 0))
+        self.assertEqual(sum(k.startswith('content/charts/') for k in self.bucket.objects), 16)
+
+    def test_missing_or_changed_chart_blocks_retry_and_rollback_without_direct_fallback(self):
+        from tools import r2_publication as publication
+        old = self.build('a' * 24, legacy=True)
+        self.upload()
+        content.promote(self.bucket, self.root, 'global', 'none', source_run='legacy')
+        new = self.build('b' * 24)
+        self.upload()
+        publication.record(self.bucket, self.root, 'global', '123_1', sha(old))
+        retry = lambda: publication.retry(self.bucket, 'global', '123_1', source_run='test', publish=True)
+        key = next(k for k in self.bucket.objects if k.startswith('content/charts/'))
+        raw = self.bucket.objects.pop(key)
+        with self.assertRaisesRegex(ValueError, 'verified chart'):
+            retry()
+        self.bucket.objects[key] = raw
+        self.assertEqual(retry()['status'], 'published')
+        content.rollback(self.bucket, 'global', sha(new), source_run='to-legacy')
+        self.assertEqual(self.bucket.objects['content/current.json'], old)
+        content.rollback(self.bucket, 'global', sha(old), source_run='to-shared')
+        self.assertEqual(self.bucket.objects['content/current.json'], new)
+        content.rollback(self.bucket, 'global', sha(new), source_run='restore')
+        self.bucket.replace(key, b'!' * len(raw), self.bucket.etags[key])
+        with self.assertRaisesRegex(ValueError, 'verified chart'):
+            content.rollback(self.bucket, 'global', sha(old), source_run='damaged')
+        with self.assertRaisesRegex(ValueError, 'readback'):
+            self.upload()
+        self.assertNotIn(key, self.bucket.puts)
+        self.assertEqual(self.bucket.objects['content/current.json'], old)
+
+    def test_interrupted_first_readback_requires_full_verification_before_reuse(self):
+        self.build('a' * 24)
+        original = self.bucket.get
+
+        def interrupt(key):
+            if key.startswith('content/charts/'):
+                raise OSError('readback interrupted')
+            return original(key)
+
+        with patch.object(self.bucket, 'get', side_effect=interrupt), self.assertRaises(OSError):
+            self.upload()
+        key, = [k for k in self.bucket.objects if k.startswith('content/charts/')]
+        self.assertFalse(any(k.endswith(('/manifest.json', '/charts.json')) for k in self.bucket.objects))
+        report = self.upload()
+        self.assertEqual(report['chartsWithoutReadback'], 0)
+        self.assertEqual(self.bucket.gets.count(key), 1)
+        self.assertNotIn(key, self.bucket.puts)
+        evidence = next(k for k in self.bucket.objects if k.endswith('/charts.json'))
+        self.bucket.objects[evidence] = b'{}'
+        with self.assertRaisesRegex(ValueError, 'evidence'):
+            content.promote(self.bucket, self.root, 'global', 'none', source_run='corrupt')
+        self.assertNotIn('content/current.json', self.bucket.objects)
+
+    def test_direct_media_catalog_still_binds_all_logical_charts(self):
+        from tools import r2_publication as publication
+        identifier = 'd' * 24
+        self.build(identifier)
+        self.upload(shared_media=False)
+        publication.record(self.bucket, self.root, 'global', '123_1', 'none')
+        self.assertEqual(publication.retry(self.bucket, 'global', '123_1', source_run='check')['status'], 'ready')
+        path = self.root / 'releases' / identifier / 'en/music-charts/music-chart-0.json'
+        path.write_bytes(b'x' * path.stat().st_size)
+        reseal(self.root, identifier)
+        with self.assertRaisesRegex(ValueError, 'chart identity'):
+            self.upload(shared_media=False)
+        with self.assertRaisesRegex(ValueError, 'chart identity'):
+            content.promote(self.bucket, self.root, 'global', 'none', source_run='changed')
+        self.assertNotIn('content/current.json', self.bucket.objects)
+
+    def test_mixed_materialization_downloads_shared_body_once_and_checks_hash_before_switch(self):
+        from tests.test_materialize_r2_content import Reader
+        from tools.materialize_r2_content import materialize
+        for region, letter, legacy in [('global', 'a', False), ('jp', 'b', True)]:
+            self.build(letter * 24, region, legacy=legacy)
+            self.upload(region)
+            content.promote(self.bucket, self.root, region, 'none', source_run='test')
+        reader = Reader()
+        reader.objects = dict(self.bucket.objects)
+        key = next(k for k in reader.objects if k.startswith('content/charts/'))
+        target = self.root / 'site'
+        reader.objects[key] = b'!' * len(reader.objects[key])
+        with self.assertRaisesRegex(ValueError, 'differs during materialization'):
+            materialize(reader, target)
+        self.assertFalse((target / 'current.json').exists())
+        reader.objects[key] = self.bucket.objects[key]
+        reader.downloaded.clear()
+        materialize(reader, target)
+        self.assertEqual(reader.downloaded.count(key), 1)
+        self.assertEqual(sum('/music-charts/' in k for k in reader.downloaded), 2)
+        for letter in ('a', 'b'):
+            for locale in ('en', 'zh-CN'):
+                name = Path('releases') / (letter * 24) / locale / 'music-charts/music-chart-0.json'
+                self.assertEqual((target / name).read_bytes(), (self.root / name).read_bytes())
+
+
 if __name__ == '__main__':
     unittest.main()

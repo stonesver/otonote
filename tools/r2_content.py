@@ -112,6 +112,13 @@ def check_public_path(name: str) -> None:
         raise ValueError("unexpected public content path")
 
 
+def manifest_region(manifest):
+    # Only legacy global releases can predate the explicit region field.
+    if "chartStorage" in manifest:
+        return manifest.get("region")
+    return manifest.get("region", "global")
+
+
 def sealed_release(store: Path, region: str) -> tuple[Path, bytes, dict, dict[str, str]]:
     store = Path(store).resolve()
     local_pointer = store / ("current.json" if region == "global" else "jp/current.json")
@@ -128,7 +135,7 @@ def sealed_release(store: Path, region: str) -> tuple[Path, bytes, dict, dict[st
         raise ValueError("local manifest digest mismatch")
     manifest = json.loads(manifest_bytes)
     if (not isinstance(manifest, dict) or manifest.get("schemaVersion") != 1
-            or manifest.get("region", "global") != region
+            or manifest_region(manifest) != region
             or manifest.get("channel") != "production"
             or manifest.get("contentReleaseId") != pointer.get("contentReleaseId")
             or not isinstance(manifest.get("locales"), dict)
@@ -514,7 +521,7 @@ def rollback(bucket, region: str, expected_current: str, *, source_run: str) -> 
         raise ValueError("previous R2 content manifest is missing or damaged")
     manifest = json.loads(manifest_object[0])
     if (not isinstance(manifest, dict) or manifest.get("schemaVersion") != 1
-            or manifest.get("region", "global") != region
+            or manifest_region(manifest) != region
             or manifest.get("channel") != "production"
             or manifest.get("root") != f"/content/releases/{match[1]}/"
             or manifest.get("contentReleaseId") != prior.get("contentReleaseId")):
@@ -526,7 +533,7 @@ def rollback(bucket, region: str, expected_current: str, *, source_run: str) -> 
         if name not in charts and not same_object(bucket, f"content/releases/{match[1]}/{name}", sha, size):
             raise ValueError("previous R2 content record is missing or damaged")
     from tools.publication_review import authorize
-    if not authorize(bucket, prior, region, write=True):
+    if not authorize(bucket, prior, region, write=True, rollback_manifest=manifest):
         raise ValueError('previous content is not approved for publication')
     record = canonical({"schemaVersion": 1, "region": region, "run": source_run,
                         "action": "rollback", "previousPointer": json.loads(current_bytes),

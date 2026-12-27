@@ -240,6 +240,123 @@ class AllowlistFixture(unittest.TestCase):
         return review.process(self.public, 'global', source_run='test', private_bucket=self.private)
 
 
+class AllowlistChartTests(AllowlistFixture):
+    def setUp(self):
+        from tests.test_light_compile import Bucket, chart_inputs
+        from tests.test_r2_state import FakePrivateBucket
+        from tools.compile_bundle import pack, read
+        from tools.content_publication import write
+        from tools.light_compile import light_compile
+        self.enterContext(patch.object(review.time, 'sleep'))
+        self.purge = self.enterContext(patch('tools.cf_purge.purge_files'))
+        self.public, self.private = Bucket(), FakePrivateBucket()
+        review.bootstrap(self.public)
+        review.migrate_allowlist(self.public, 'global')
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        seed, allow = chart_inputs(root, self.public)
+        path = root / 'candidate'
+        pointer = light_compile(seed, self.public, 'global', '1_1', allow, path)
+        meta = root / 'bundle/bundle.json'
+        write(meta, dict(read(meta), candidateReleaseId=pointer['manifest'].split('/')[3]))
+        pack(root / 'bundle', root / 'candidate.tgz', self.private)
+        review.register(self.public, 'global', '1_1', path, content.canonical(pointer),
+                        read(path / 'manifest.json'), private_bucket=self.private)
+
+    def test_retry_checks_shared_chart_and_readback_before_grant(self):
+        self.decide('publish', 'item-0')
+        with patch.object(review, 'grant', side_effect=OSError('interrupted')), self.assertRaises(OSError):
+            self.process()
+        pending = review.read(self.public, 'global')[0]['operation']['pointer']
+        release = pending['manifest'].split('/')[3]
+        objects = self.public.objects
+        body = next(key for key in objects if key.startswith('content/charts/'))
+        manifest_key = pending['manifest'].lstrip('/')
+        with patch.dict(objects):
+            manifest = dict(json.loads(objects[manifest_key]), region='jp')
+            objects[manifest_key] = content.canonical(manifest)
+            row, _ = review.read(self.public, 'global')
+            row['operation']['pointer']['sha256'] = sha(objects[manifest_key])
+            objects[review.review_key('global')] = content.canonical(row)
+            with self.assertRaisesRegex(ValueError, 'manifest does not match'):
+                self.process()
+            self.assertNotIn(review.access_key(release), objects)
+        for key in (body, f'content/verification/{release}/charts.json'):
+            with self.subTest(key=key), patch.dict(objects):
+                del objects[key]
+                with self.assertRaisesRegex(ValueError, 'chart'):
+                    self.process()
+                self.assertNotIn(review.access_key(release), objects)
+                self.assertNotIn('content/current.json', objects)
+        self.assertEqual(self.process()['status'], 'published')
+        self.assertEqual(json.loads(objects['content/current.json']), pending)
+
+    def start_withdrawal(self):
+        self.decide('publish', 'item-0')
+        self.process()
+        first = self.public.objects['content/current.json']
+        self.decide('publish', 'recompile-approved')
+        self.process()
+        self.decide('withdraw', 'item-0')
+        return first
+
+    def assert_rollback_denied(self):
+        before = self.public.objects.copy()
+        with self.assertRaises(ValueError):
+            content.rollback(self.public, 'global', sha(before['content/current.json']), source_run='rollback')
+        self.assertEqual(self.public.objects, before)
+
+    def test_rollback_during_interrupted_chart_withdrawal_cannot_strand_review(self):
+        first = self.start_withdrawal()
+        self.purge.side_effect = OSError('interrupted')
+        with self.assertRaises(OSError):
+            self.process()
+        self.assertIn('pendingWithdrawal', review.read_revocations(self.public, 'global')[0])
+        self.assertEqual(self.public.objects['content/previous.json'], first)
+        self.assert_rollback_denied()
+        self.purge.side_effect = None
+        self.assertEqual(self.process()['status'], 'published')
+        self.assertNotIn('pendingWithdrawal', review.read_revocations(self.public, 'global')[0])
+
+    def test_reapproval_keeps_earlier_chart_grants_stale_for_rollback(self):
+        first = self.start_withdrawal()
+        self.process()
+        self.decide('publish', 'item-0')
+        self.process()
+        policy, _ = review.read_revocations(self.public, 'global')
+        self.assertEqual(policy['paths'], [])
+        objects = self.public.objects
+        old_id = json.loads(first)['manifest'].split('/')[3]
+        new_id = json.loads(objects['content/current.json'])['manifest'].split('/')[3]
+        self.assertNotIn(old_id, policy['releases'])
+        # The clean snapshot and the reapproved chart are both valid rollback targets.
+        for run in ('clean', 'approved'):
+            result = content.rollback(self.public, 'global', sha(objects['content/current.json']), source_run=run)
+            self.assertEqual(result['status'], 'rolled_back')
+        # Simulate an older previous pointer recovered from a promotion journal.
+        self.public.replace('content/previous.json', first, self.public.etags['content/previous.json'])
+        self.assert_rollback_denied()
+        old = json.loads(objects[review.access_key(old_id)])
+        new = json.loads(objects[review.access_key(new_id)])
+        for locale in ('en', 'zh-CN'):
+            revision = policy['chartRevisions'][f'{locale}/music-charts/music-chart-1.json']
+            self.assertLess(old.get('chartRevision', 0), revision)
+            self.assertGreaterEqual(new['chartRevision'], revision)
+
+    def test_reapproval_preserves_chart_denies_from_a_policy_without_revisions(self):
+        policy, etag = review.read_revocations(self.public, 'global')
+        path = 'zh-CN/music-charts/music-chart-1.json'
+        review.save_revocations(self.public, policy, etag, paths=[path])
+        key = 'content/reviews/global/revoked.json'
+        self.assertNotIn('chartRevisions', json.loads(self.public.objects[key]))
+        self.decide('publish', 'item-0')
+        self.process()
+        restored = json.loads(self.public.objects[key])
+        self.assertEqual(restored['paths'], [])
+        self.assertEqual(restored['chartRevisions'], {path: 1})
+        release = json.loads(self.public.objects['content/current.json'])['manifest'].split('/')[3]
+        self.assertEqual(json.loads(self.public.objects[review.access_key(release)])['chartRevision'], 1)
+
+
 class AllowlistPublicationTests(AllowlistFixture):
     def test_update_hold_and_explicit_selection(self):
         self.decide('hold', 'item-0')

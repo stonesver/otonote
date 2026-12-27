@@ -263,7 +263,7 @@ def recompute(bucket, region, expected, work, *, model, source_run, workers=8,
     old_root, new_root = manifest['root'], f'/content/releases/{identifier}/'
     target = work/'prepared'; target.mkdir()
     updated = deepcopy(manifest)
-    updated.update(root=new_root, chartStorage=CHART_STORAGE)
+    updated.update(root=new_root, chartStorage=CHART_STORAGE, region=region)
     new_files = {}
     for locale,name in arena_paths.items():updated['locales'][locale]['files']['projection/arena.json']={'path':name}
     for name in sorted(set(files)|set(replacements)):

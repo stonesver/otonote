@@ -114,6 +114,8 @@ function sharedFixture() {
   objects.set(`content/releases/${id}/manifest.json`, manifest);
   objects.set(`content/blobs/${entry.sha256}`, data);
   objects.set(`content/blobs/${modelEntry.sha256}`, modelData);
+  // Uploaded metadata can still claim the expected digest after the bytes change.
+  const metadata = (key, bytes) => ({sha256: key.startsWith('content/charts/') ? key.split('/').pop() : hash(bytes)});
   const bucket = {
     async get(key, options) {
       calls.push([key, 'get']);
@@ -121,14 +123,14 @@ function sharedFixture() {
       if (!bytes) return null;
       const range = options?.range ? {offset: 1, length: 3} : null;
       const body = range ? bytes.subarray(1, 4) : bytes;
-      return {size: bytes.length, httpEtag: '"verified"', range, customMetadata: {sha256: hash(bytes)},
+      return {size: bytes.length, httpEtag: '"verified"', range, customMetadata: metadata(key, bytes),
         body: new ReadableStream({start(controller) {controller.enqueue(body); controller.close();}}),
         writeHttpMetadata(headers) {headers.set('Content-Type', 'application/octet-stream');}};
     },
     async head(key) {
       calls.push([key, 'head']);
       const bytes = objects.get(key);
-      return bytes ? {size: bytes.length, httpEtag: '"verified"', customMetadata: {sha256: hash(bytes)}, writeHttpMetadata() {}} : null;
+      return bytes ? {size: bytes.length, httpEtag: '"verified"', customMetadata: metadata(key, bytes), writeHttpMetadata() {}} : null;
     },
   };
   const env = {PUBLICATION_REVIEW: 'disabled', CONTENT: bucket};
@@ -533,11 +535,32 @@ test('withdrawal closes warm JSON and media after the five-second policy cache e
   }
 });
 
+test('a legacy chart without a manifest region is global only, even with a cached body', async t => {
+  const advance = clock(t), cache = edgeCache(t), f = sharedFixture();
+  const path = 'en/music-charts/music-chart-11.json';
+  f.objects.set(`content/releases/${id}/${path}`, encode({old:true}));
+  const grant = region => f.objects.set(`content/access/${id}.json`, encode({
+    schemaVersion:1, releaseId:id, region, manifestSha256:f.descriptor.manifestSha256,
+  }));
+  const read = () => gateway.fetch(new Request(f.url.replace(f.path, path)), f.env, cache.ctx);
+  grant('global');
+  assert.deepEqual(await (await read()).json(), {old:true});
+  await cache.flush();
+  assert.equal((await read()).headers.get('X-Content-Cache'), 'HIT');
+  grant('jp');
+  advance(60_000);
+  const response = await read();
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+});
+
 test('retired chart URLs do not remap across releases or consult a cached response', async t => {
   const advance = clock(t), cache = edgeCache(t), f = sharedFixture(), clean = 'c'.repeat(24);
   f.env.PUBLICATION_REVIEW = 'required';
+  const manifest = encode({schemaVersion: 1, root: `/content/releases/${id}/`, region: 'jp'});
+  f.objects.set(`content/releases/${id}/manifest.json`, manifest);
   f.objects.set(`content/access/${id}.json`, encode({schemaVersion:1, releaseId:id, region:'jp',
-    manifestSha256:f.descriptor.manifestSha256, epoch:clean}));
+    manifestSha256:hash(manifest), epoch:clean}));
   for (const locale of ['zh-CN', 'en']) {
     const path = `${locale}/music-charts/music-chart-11.json`;
     f.objects.set(`content/releases/${id}/${path}`, encode({old:true}));
@@ -997,6 +1020,37 @@ test('charts revalidate on cold and cached HEAD, Range and 304 even after 14 day
   }
 });
 
+test('cold chart ranges and HEAD share one full verification and never cache a partial response', async t => {
+  const cache = edgeCache(t), f = sharedFixture();
+  const {read, body, key} = chartRelease(f, cache);
+  const ranges = [['1-3', 1, 4], ['3-', 3, body.length], ['-2', body.length - 2, body.length],
+    ['2-999', 2, body.length]];
+  const [head, invalid, conditional, ...parts] = await Promise.all([
+    read('en', {method:'HEAD', headers:{Range:'bytes=1-3'}}),
+    read('en', {headers:{Range:'bytes=999-'}}),
+    read('en', {headers:{Range:'bytes=999-', 'If-None-Match':'"verified"'}}),
+    ...ranges.map(([range]) => read('zh-CN', {headers:{Range:'bytes=' + range}})),
+  ]);
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('Content-Length'), String(body.length));
+  assert.equal(await head.text(), '');
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers.get('Content-Range'), 'bytes */' + body.length);
+  assert.equal(invalid.headers.get('Cache-Control'), 'no-store');
+  assert.equal(conditional.status, 304);
+  assert.equal(conditional.headers.get('Content-Range'), null);
+  for (const [index, response] of parts.entries()) {
+    const [, start, end] = ranges[index];
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('Content-Range'), `bytes ${start}-${end - 1}/${body.length}`);
+    assert.equal(response.headers.get('Content-Length'), String(end - start));
+    assert.equal(await response.text(), body.subarray(start, end).toString());
+  }
+  await cache.flush();
+  assert.deepEqual(f.calls.filter(([name]) => name === key), [[key, 'get']]);
+  assert.equal(cache.entries.size, 0);
+});
+
 test('chart cache never grants access across releases, locales, withdrawals or regions', async t => {
   const advance = clock(t), cache = edgeCache(t), f = sharedFixture();
   const old = chartRelease(f, cache);
@@ -1038,6 +1092,48 @@ test('chart cache never grants access across releases, locales, withdrawals or r
   assert.equal(f.calls.filter(([name]) => name === old.key).length, 1);
 });
 
+test('reapproval leaves older chart permissions denied only on the withdrawn path and region', async t => {
+  const advance = clock(t), cache = edgeCache(t), f = sharedFixture();
+  const older = chartRelease(f, cache);
+  const jp = chartRelease(f, cache, 'b'.repeat(24), 'jp');
+  const approved = chartRelease(f, cache, 'c'.repeat(24));
+  const path = 'en/' + older.path;
+  assert.equal((await older.read()).status, 200);
+  await cache.flush();
+  const permission = JSON.parse(f.objects.get(approved.access));
+  f.objects.set(approved.access, encode({...permission, chartRevision: 1}));
+  older.policy({chartRevisions: {[path]: 1}});
+  advance(5000);
+  assert.equal((await approved.read()).headers.get('X-Content-Cache'), 'HIT');
+  assert.equal((await older.read('zh-CN')).status, 200);
+  assert.equal((await jp.read()).status, 200);
+  const matches = t.mock.method(caches.default, 'match');
+  const denied = await older.read();
+  assert.equal(denied.status, 404);
+  assert.equal(denied.headers.get('Cache-Control'), 'no-store');
+  older.policy({chartRevisions: {[path]: 2}});
+  advance(5000);
+  assert.equal((await approved.read()).status, 404);
+  assert.equal(matches.mock.callCount(), 0);
+  assert.equal(f.calls.filter(([name]) => name === older.key).length, 1);
+});
+
+test('malformed chart revision records fail closed before cache lookup', async t => {
+  const cache = edgeCache(t);
+  const matches = t.mock.method(caches.default, 'match');
+  for (const revisions of [null, [], {bad: 1}, {'en/music-charts/music-chart-11.json': '2'}, {}]) {
+    const f = sharedFixture(), chart = chartRelease(f, cache);
+    chart.policy({chartRevisions: revisions});
+    if (revisions && !Array.isArray(revisions) && !Object.keys(revisions).length) {
+      f.objects.set(chart.access, encode({...JSON.parse(f.objects.get(chart.access)), chartRevision: null}));
+    }
+    const response = await chart.read();
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  }
+  assert.equal(matches.mock.callCount(), 0);
+});
+
 test('chart failures do not fall back to direct keys, unverified bytes or cached grants', async t => {
   const cache = edgeCache(t);
   for (const [status, change] of [
@@ -1074,8 +1170,12 @@ test('chart failures do not fall back to direct keys, unverified bytes or cached
   const failed = await Promise.all(Array.from({length: 12}, () => chart.read()));
   assert.ok(failed.every(r => r.status === 503 && r.headers.get('Cache-Control') === 'no-store'));
   assert.equal(f.calls.filter(([key]) => key === chart.key).length, 2);
-  for (const options of [{method: 'HEAD'}, {headers: {Range: 'bytes=1-3'}}])
-    assert.equal((await chart.read('en', options)).status, 503);
+  for (const options of [{method: 'HEAD'}, {headers: {Range: 'bytes=1-3'}}, {method:'HEAD', headers:{'If-None-Match':'"verified"'}}]) {
+    const failure = await chart.read('en', options);
+    assert.equal(failure.status, 503);
+    assert.equal(failure.headers.get('Cache-Control'), 'no-store');
+    assert.equal(await failure.text(), '');
+  }
   assert.equal(cache.entries.size, 0);
   f.objects.set(chart.key, chart.body);
   assert.equal((await chart.read()).status, 200);

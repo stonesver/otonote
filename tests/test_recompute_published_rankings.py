@@ -57,6 +57,8 @@ class RecomputePublishedRankingsTests(unittest.TestCase):
         if chart_layout:
             rules = json.loads((refresh.ROOT / 'packages/scoring/data/formal-scoring-rules.json').read_bytes())
             manifest['contentReleaseId'] = rules['sourceReleaseId']
+            if region == 'global' and chart_layout == 'direct':
+                manifest.pop('region', None)  # Legacy global snapshots predate the region field.
             if chart_layout == 'shared':
                 manifest['chartStorage'] = CHART_STORAGE
         for locale in ('en', 'zh-CN'):
@@ -111,6 +113,8 @@ class RecomputePublishedRankingsTests(unittest.TestCase):
         from tools.r2_publication import retry
         self.seed(chart_layout='direct')
         result = self.run_refresh(publish=True, publication='123_1')
+        manifest = json.loads(self.bucket.objects[f"content/releases/{result['releaseId']}/manifest.json"])
+        self.assertEqual((manifest['region'], manifest['chartStorage']), ('global', CHART_STORAGE))
         key = chart_key(content.digest(content.canonical(CHART)))
         self.assertEqual(self.bucket.puts.count(key), 1)
         self.assertEqual(retry(self.bucket, 'global', '123_1', source_run='retry')['status'], 'unchanged')

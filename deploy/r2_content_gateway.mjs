@@ -191,7 +191,8 @@ async function chartObject(bucket, access, match, ctx) {
   }
   const {manifest} = stored;
   if (manifest.chartStorage === undefined) {
-    if (manifest.region !== undefined && manifest.region !== access.region) throw Error('Wrong chart region');
+    const {region = 'global'} = manifest;
+    if (region !== access.region) throw Error('Wrong chart region');
     return null; // Original direct layout.
   }
   const files = manifest.locales?.[match[1]]?.files;
@@ -206,17 +207,25 @@ async function chartObject(bucket, access, match, ctx) {
   return {key: `content/charts/${entry.sha256}`, sha256: entry.sha256, bytes: entry.bytes};
 }
 
-async function chartBody(bucket, chart, ctx) {
+function chartBody(bucket, chart, ctx) {
   const key = `${chart.key}:${chart.bytes}`;
-  const result = await coalesce(cacheFor(bucket), key, ctx, async () => {
+  return coalesce(cacheFor(bucket), key, ctx, async () => {
     const object = await bucket.get(chart.key);
     if (!object) return null;
     const bytes = await readBytes(object, chart.bytes);
     if (bytes.length !== chart.bytes || await hash(bytes) !== chart.sha256) throw Error('Invalid chart bytes');
-    return {bytes, httpEtag: object.httpEtag};
+    return {bytes, size: bytes.length, httpEtag: object.httpEtag};
   });
-  return result && {body: new Response(result.bytes).body, size: result.bytes.length,
-    httpEtag: result.httpEtag, transfer: result};
+}
+
+// R2 custom metadata cannot authenticate a slice. Slice the verified body instead.
+function chartRange(header, size) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header);
+  if (!match || !(match[1] || match[2])) return null; // Ignore unsupported or multipart ranges.
+  const [, start, end] = match;
+  const offset = start ? Number(start) : Math.max(0, size - Number(end));
+  const limit = start && end ? Math.min(size, Number(end) + 1) : size;
+  return {offset, length: limit - offset};
 }
 
 async function sharedObject(bucket, id, path, ctx) {
@@ -335,7 +344,9 @@ export default {
                 || !['global', 'jp'].includes(value.region)
                 || typeof value.manifestSha256 !== 'string' || !SHA256.test(value.manifestSha256))
               throw Error('Invalid publication permission');
-            return {releaseId: value.releaseId, region: value.region, manifestSha256: value.manifestSha256};
+            const {chartRevision = 0} = value;
+            if (!Number.isSafeInteger(chartRevision) || chartRevision < 0) throw Error('Invalid chart permission');
+            return {releaseId: value.releaseId, region: value.region, manifestSha256: value.manifestSha256, chartRevision};
           },
         });
         if (access === null) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
@@ -352,7 +363,8 @@ export default {
             shared = await historicalMedia(env.CONTENT, region, revoked, match[2], shared, ctx);
             if (!shared) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
           }
-        } else if (revoked.releases.has(match[1]) || revoked.paths.has(match[2])) {
+        } else if (revoked.releases.has(match[1]) || revoked.paths.has(match[2])
+            || (chartMatch && access.chartRevision < (revoked.chartRevisions[match[2]] ?? 0))) {
           return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
         }
         if (chartMatch) chart = await chartObject(env.CONTENT, access, chartMatch, ctx);
@@ -398,18 +410,16 @@ export default {
       if (hit) return deliver(hit, 'HIT');
     }
     const requestedRange = !allowed.mutable && request.headers.has('range') && request.method === 'GET';
-    const fullChart = chart && request.method === 'GET' && !requestedRange;
     let object;
     try {
-      if (fullChart) object = await chartBody(env.CONTENT, chart, ctx);
+      if (chart) object = await chartBody(env.CONTENT, chart, ctx);
       else if (request.method === 'HEAD') object = await env.CONTENT.head(objectKey);
       else object = await env.CONTENT.get(objectKey, requestedRange ? {range: request.headers} : undefined);
     } catch {
       return new Response(null, {status: 503, headers: {'Cache-Control': 'no-store'}});
     }
     if (!object) return new Response(null, {status: 404, headers: {'Cache-Control': 'no-store'}});
-    if ((shared && (object.size !== shared.bytes || object.httpEtag !== shared.etag))
-        || (chart && !fullChart && (object.size !== chart.bytes || object.customMetadata?.sha256 !== chart.sha256))) {
+    if (shared && (object.size !== shared.bytes || object.httpEtag !== shared.etag)) {
       await object.body?.cancel();
       return new Response(null, {status: 503, headers: {'Cache-Control': 'no-store'}});
     }
@@ -421,15 +431,6 @@ export default {
     headers.set('Cache-Control', IMMUTABLE_CACHE);
     headers.set('X-Content-Type-Options', 'nosniff');
     headers.set('Accept-Ranges', 'bytes');
-    // R2 may report the full returned span even for an ordinary GET. Only a
-    // client range request can turn that metadata into an HTTP 206 response.
-    const partial = requestedRange && object.range;
-    if (partial) {
-      headers.set('Content-Range', `bytes ${object.range.offset}-${object.range.offset + object.range.length - 1}/${object.size}`);
-      headers.set('Content-Length', String(object.range.length));
-    } else {
-      headers.set('Content-Length', String(object.size));
-    }
     if (!allowed.mutable && request.headers.get('If-None-Match')?.split(',')
       .some(tag => tag.trim() === '*' || tag.trim().replace(/^W\//, '') === object.httpEtag)) {
       await object.body?.cancel();
@@ -437,11 +438,28 @@ export default {
       headers.delete('Content-Range');
       return deliver(new Response(null, {status: 304, headers}), 'MISS');
     }
-    const response = new Response(request.method === 'HEAD' ? null : object.body,
-      {status: partial ? 206 : 200, headers});
+    // R2 may report the full returned span even for an ordinary GET. Only a
+    // client range request can turn that metadata into an HTTP 206 response.
+    const range = requestedRange && (chart ? chartRange(request.headers.get('Range'), object.size) : object.range);
+    let body = chart ? object.bytes : object.body;
+    if (range) {
+      const {offset, length} = range;
+      if (chart) {
+        if (length <= 0) return new Response(null, {status: 416, headers: {
+          'Content-Range': `bytes */${object.size}`, 'Cache-Control': 'no-store',
+        }});
+        body = body.subarray(offset, offset + length);
+      }
+      headers.set('Content-Range', `bytes ${offset}-${offset + length - 1}/${object.size}`);
+      headers.set('Content-Length', String(length));
+    } else {
+      headers.set('Content-Length', String(object.size));
+    }
+    const response = new Response(request.method === 'HEAD' ? null : body,
+      {status: range ? 206 : 200, headers});
     // Cache API accepts full GET responses, never HEAD bodies or partial 206s.
-    if (cache && request.method === 'GET' && !requestedRange && !object.transfer?.caching) {
-      if (fullChart) object.transfer.caching = true;
+    if (cache && request.method === 'GET' && !requestedRange && !object.caching) {
+      if (chart) object.caching = true;
       ctx.waitUntil(cache.put(new Request(cacheURL), response.clone()).catch(error => {
         console.warn('Content cache write failed', {name: error.name});
       }));

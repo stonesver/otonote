@@ -18,7 +18,7 @@ import shutil
 import tempfile
 
 from tools.r2_charts import chart_key, chart_records
-from tools.r2_content import SHA256, check_public_path, pointer_key, _run_bounded
+from tools.r2_content import SHA256, check_public_path, manifest_region, pointer_key, _run_bounded
 from tools.r2_shared_media import SharedMediaResolver
 
 
@@ -143,7 +143,7 @@ def parse_manifest(raw: bytes, pointer: dict, release_id: str, region: str) -> d
     except (ValueError, UnicodeDecodeError) as error:
         raise ValueError("invalid R2 content manifest") from error
     if (not isinstance(manifest, dict) or manifest.get("schemaVersion") != 1 or
-            manifest.get("region", "global") != region or
+            manifest_region(manifest) != region or
             manifest.get("root") != f"/content/releases/{release_id}/" or
             manifest.get("contentReleaseId") != pointer.get("contentReleaseId")):
         raise ValueError("R2 manifest does not match content pointer")

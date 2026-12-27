@@ -1,4 +1,4 @@
-import {compilePairingModels,draftFromPairing} from './inventory-optimizer.mjs';
+import {compilePairingModels,draftFromPairing,supportedSkillPool} from './inventory-optimizer.mjs';
 import {resolveSearchInput} from './scoring-rules/formation-input.mjs';
 import {createGridPairingFactory,createMaximumPairing} from './scoring-rules/maximum-pairing.mjs';
 import {createFormationCalculator} from './scoring-rules/formation-power.mjs';
@@ -344,9 +344,12 @@ async function candidates(rules,request,row,eventAdapters,{pairCache,pairFeature
     if(next.slots.some(s=>!s.memberCardId||!s.supportCardId))throw Error('请选择完整的固定队伍。');
     return {teams:[next],excluded:[]};
   }
-  const input=resolveSearchInput(rules,next,{scope,inventory,constraints:bandId?{bandId}:{}});
+  const pool=resolveSearchInput(rules,next,{scope,inventory,constraints:bandId?{bandId}:{}});
+  const song=mode==='gekisou'&&rules.tables.LiveMusic.find(m=>'music-'+m._id===row.trackId);
+  const input=supportedSkillPool(rules,pool,song?[song._gekisouMission1,song._gekisouMission2,song._gekisouMission3]:[]);
   // The trial adapter adjusts member and support values independently.
-  const models=await compilePairingModels(rules,input,{eventAdapters,pairCache,pairCacheKey:mode,eventYield:true,groupedRows:true});
+  const pairCacheKey=input.excludedSkills?[mode,input.inventory.memberCardIds,input.inventory.supportCardIds]:mode;
+  const models=await compilePairingModels(rules,input,{eventAdapters,pairCache,pairCacheKey,leaderIds:input.leaderIds,eventYield:true,groupedRows:true});
   const excluded=new Map();
   const just=row.justDurationMs?justSeed(rules,input,row.justDurationMs):null;
   const score=hasScoreGoal(request);
@@ -403,7 +406,7 @@ async function candidates(rules,request,row,eventAdapters,{pairCache,pairFeature
       if(match)seeds.push({goal,weight:match.weight,leader:model.leader,edges:match.edges});
     }
   }
-  if(!seeds.length&&excluded.size)throw Error('部分配对的技能暂不支持，剩余卡牌无法按当前条件组队。请调整卡库或筛选条件。');
+  if(!seeds.length&&(excluded.size||input.excludedSkills))throw Error('部分配对的技能暂不支持，剩余卡牌无法按当前条件组队。请调整卡库或筛选条件。');
   if(!seeds.length)throw Error(requireHeal?'无法组成五张生效的恢复留影，请取消全奶或调整卡库。':'未找到支持计算的配对，请调整卡库或乐队。');
   const teams=[];
   // Keep distinct captains for the mission and power searches.
@@ -422,7 +425,7 @@ async function candidates(rules,request,row,eventAdapters,{pairCache,pairFeature
     const byLeader=new Map(models.filter(m=>leaders.has(m.leader)).map(m=>[m.leader,m.rows.flatMap(row=>rows.get(row).edges)]));
     refinement={input,byLeader,focus,priority,luck};
   }
-  return {teams,refinement,excluded:[...excluded].map(([supportId,pairs])=>({supportId,pairs}))};
+  return {teams,refinement,excludedSkills:input.excludedSkills,excluded:[...excluded].map(([supportId,pairs])=>({supportId,pairs}))};
 }
 
 function trialAdapters(rules,{mode,tasks}){
@@ -437,7 +440,7 @@ function trialAdapters(rules,{mode,tasks}){
 export function createTrialEvaluator(rules,request){
   const pairCache=new Map(),lineups=new Map(),pairFeatures=new Map();
   const music=new Map(rules.tables.LiveMusic.map(m=>['music-'+m._id,m]));
-  const coverage=hasScoreGoal(request);
+  const coverage=hasScoreGoal(request)||request.mode==='gekisou'&&rules.skillSemantics;
   const resolveTeam=request.mode==='gekisou'?createGekisouTeamResolver(rules):null;
   let eventAdapters,pipeline;
   return (row,chart,timeline)=>{
@@ -469,7 +472,7 @@ export async function evaluateTrialChart(rules,request,row,chart,cache){
     // per pair. Keep fewer of these larger candidate sets alive.
     if(lineups.size>(estimateScore?2:4))lineups.delete(lineups.keys().next().value);
   }
-  const {teams,excluded,refinement}=await search;
+  const {teams,excluded,excludedSkills,refinement}=await search;
   const timeline=cache?.timeline??prepareFormalChart(rules,{...chart,sourceReleaseId:chart.sourceReleaseId??rules.sourceReleaseId});
   const resolveTeam=mode==='gekisou'?cache?.resolveTeam??createGekisouTeamResolver(rules):null;
   const stateOnly=!tasks.some(t=>t.kind===123||t.kind===99);
@@ -547,7 +550,7 @@ export async function evaluateTrialChart(rules,request,row,chart,cache){
       }
     }
   }
-  return {row,results:results.sort(compareTrial),omitted,excluded};
+  return {row,results:results.sort(compareTrial),omitted,excluded,excludedSkills};
 }
 // Keep the original search seeds stable. A near miss is a final ranking
 // tie-breaker, not a reason to remove a score or section seed.

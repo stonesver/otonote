@@ -15,6 +15,8 @@ class LibraryMetadataTests(unittest.TestCase):
                     "levels": [{"level": 1, "rawValue": 100}], "relatedCardIds": ["card-1"]}
         other = {**original, "name": "名前", "sourceReleaseIds": ["jp-two"], "relatedCardIds": ["card-2"]}
         self.assertEqual(digest(business_fields(original)), digest(business_fields(other)))
+        other["levels"] = [{**original["levels"][0], "skillReview": "scoring", "supportOperations": ["life.guard"]}]
+        self.assertEqual(digest(business_fields(original)), digest(business_fields(other)))
         other["levels"] = [{"level": 1, "rawValue": 200}]
         self.assertNotEqual(digest(business_fields(original)), digest(business_fields(other)))
 

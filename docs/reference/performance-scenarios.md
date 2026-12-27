@@ -198,7 +198,7 @@ node --test site/tests/performance-scenarios.test.mjs
 
 该文件只读取仓库规则表，合成短谱面，不依赖私有音乐资源。覆盖：固定种子、难段局部改变、窗口判定、原始／有效判定分离、完整性校验、动态生命条件、恢复顺序、转换次数、迟到输入、COMBO 保护、分布聚合与配队间玩家样本一致。
 
-已发布谱面另用原有 `formal-performance-replay`、`gekisou-just-boundary`、`gekisou-song-score`、`gekisou-score-settlement` 测试作兼容验证。资源目录只读，不写回正式资源。
+普通回放测试 `formal-performance-replay` 默认用合成谱面，设置 `OTONOTE_REPLAY_CHART` 指向本地 10000103 谱面可另验真实内容。激奏兼容验证使用 `gekisou-just-boundary`、`gekisou-song-score` 和 `gekisou-score-settlement`。资源目录只读，不写回正式资源。
 
 `formal-song-score.test.mjs` 的全谱面校验可通过 `OTONOTE_PUBLISHED_RULES` 和 `OTONOTE_PUBLISHED_CHARTS` 指定同一发布快照的规则 JSON 与谱面目录；手算夹具仍使用原有基线。不要把新谱面与旧 Master 的连击数混用，也不要为通过校验修改连击断言。
 

@@ -72,12 +72,12 @@ def execute(config, journal, action, candidate_id=None):
         if metadata.get('inputPlanSha256') != record['inputPlanSha256'] or metadata.get('status') != 'candidate_generated' or metadata.get('historicalReplay'):
             raise ValueError('candidate input binding is invalid')
         journal.step('verify-candidate', lambda: verify_tree(candidate, metadata['files'], exclude=('candidate.json',)))
-        from tools.scoring_content import bind_scoring_rules
+        from tools.scoring_content import bind_source_scoring_rules
         sources = read_json(plan)['environments']
         if len(sources) != 1:
             raise ValueError('candidate requires one bound source')
         source = sources[0]
-        rules = journal.step('scoring-rules', lambda: bind_scoring_rules(workflow.ROOT/source['masterRoot'], source['contentReleaseId']))
+        rules = journal.step('scoring-rules', lambda: bind_source_scoring_rules(workflow.ROOT, source))
         checked_plan(record)
         if workflow.chart_projection_fingerprint() != projection_fingerprint:
             raise ValueError('chart projection changed during candidate generation')

@@ -56,6 +56,41 @@ def write_tables(
 
 
 class GameDatabaseTest(unittest.TestCase):
+    def test_level_reviews_keep_original_text_and_separate_interpretation_from_scoring(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_tables(root, {
+                "MasterText": [{"_id": "effect", "_simplifiedChinese": "回复 {effects[0].value} LIFE"}],
+                "MasterSupportCard": [{"_id": 4, "_supportSkillId01": 17, "_supportSkillId02": 0,
+                                       "_gekisouSupportSkillId01": 0, "_gekisouSupportSkillId02": 0}],
+                "MasterSupportSkill": [{"_id": 17, "_descriptionTextFormatID": "effect"}],
+                "MasterSupportSkillEffect": [
+                    {"_id": n, "_supportSkillID": 17, "_level": n, "_skillEffectType": 3001,
+                     "_effectValue": 100 * n, "_skillTargetIDs": []}
+                    for n in (1, 2, 3)
+                ],
+                "MasterSkillEffectSetting": [{"_skillEffectType": 3001}],
+            })
+            known = {"status": "conditional", "operations": ["life.recover"], "unresolved": []}
+            semantics = {"sourceReleaseId": "test", "levels": {
+                "SupportSkill:17:1": known,
+                "SupportSkill:17:2": {**known, "status": "blocked"},
+                "SupportSkill:17:3": {**known, "status": "blocked", "unresolved": ["unknown_condition:99"]},
+                "LeaderSkill:17:1": {**known, "status": "blocked"},
+            }}
+            built = build_game_database(root, "test", skill_semantics=semantics)
+            skill = built.database["skills"][0]
+            self.assertEqual(skill["interpretationStatus"], "partial")
+            self.assertEqual([level.get("skillReview") for level in skill["levels"]], [None, "scoring", "mechanism"])
+            self.assertEqual(skill["levels"][0]["supportOperations"], ["life.recover"])
+            self.assertEqual(skill["levels"][2]["renderedSummary"], "回复 300 LIFE")
+            self.assertEqual(built.card_projections["supportCards"][0]["skillSummaries"][0]["summary"], "回复 300 LIFE")
+            semantics["levels"]["SupportSkill:17:3"] = known
+            revised = build_game_database(root, "test", skill_semantics=semantics)
+            self.assertEqual(revised.database["skills"][0]["interpretationStatus"], "identified")
+            with self.assertRaisesRegex(GameDatabaseError, "skill semantics release mismatch"):
+                build_game_database(root, "other", skill_semantics=semantics)
+
     def test_rejects_missing_required_table(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

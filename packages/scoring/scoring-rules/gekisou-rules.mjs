@@ -59,10 +59,10 @@ export function createGekisouComboFactor(rules) {
 export function gekisouComboFactor(rules, count) {
   return createGekisouComboFactor(rules)(count);
 }
-export function resolveGekisouSkills(rules,draft,{ missions = null, calculator = createFormationCalculator(rules) } = {}) {
+export function resolveGekisouSkills(rules,draft,{ missions = null, calculator = createFormationCalculator(rules), onlySkill = null } = {}) {
   const t=rules.tables;
   function skill(kind,id,level,slotIndex,sourceCardId) {
-    if(!id)return [];
+    if(!id || (onlySkill && (onlySkill.sourceCardId !== sourceCardId || onlySkill.skillId !== id || onlySkill.level !== level)))return [];
     const name=kind==='member'?'GekisouSkill':'GekisouSupportSkill';
     const parent=t[name].find(r=>r._id===id);
     if(!parent)throw new Error(`Unknown ${name}: ${id}`);

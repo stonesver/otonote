@@ -566,6 +566,7 @@ def _build_skills(
     icon_asset_ids: Mapping[str, str],
     condition_group_ids: set[int],
     cumulative_condition_ids: set[int],
+    semantic_levels: Mapping[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     warnings: list[str] = []
     template_conditions, template_cumulative = _skill_template_conditions(tables, texts)
@@ -650,14 +651,25 @@ def _build_skills(
                     effect["interpretationStatus"] == "identified"
                     for effect in effects
                 )
-                levels.append(
-                    {
-                        "level": level,
-                        "effects": effects,
-                        "renderedSummary": summary,
-                        "materialRequirements": [],
-                    }
-                )
+                entry = {
+                    "level": level,
+                    "effects": effects,
+                    "renderedSummary": summary,
+                    "materialRequirements": [],
+                }
+                # The original summary remains available even when execution is blocked.
+                # Only a gap in the meaning itself makes the description partial.
+                key = f"{definition_table.removeprefix('Master')}:{master_id}:{level}"
+                semantic = semantic_levels.get(key) if semantic_levels else None
+                if semantic:
+                    if semantic["unresolved"]:
+                        entry["skillReview"] = "mechanism"
+                        fully_interpreted = False
+                    elif semantic["status"] == "blocked":
+                        entry["skillReview"] = "scoring"
+                    if kind == "support":
+                        entry["supportOperations"] = semantic["operations"]
+                levels.append(entry)
             skill_id = _skill_id(kind, master_id)
             if not fully_interpreted and levels:
                 warnings.append(f"{skill_id} has partially interpreted effects")
@@ -1463,9 +1475,13 @@ def build_game_database(
     master_root: Path,
     release_id: str,
     icon_asset_ids: Mapping[str, str] | None = None,
+    *,
+    skill_semantics: Mapping[str, Any] | None = None,
 ) -> GameDatabaseBuild:
     """Build normalized data and card projections from one Master release."""
 
+    if skill_semantics is not None and skill_semantics["sourceReleaseId"] != release_id:
+        raise GameDatabaseError("skill semantics release mismatch")
     tables = {
         name: _load_table(master_root, name) for name in REQUIRED_TABLES
     }
@@ -1505,6 +1521,7 @@ def build_game_database(
             condition["masterId"]
             for condition in cumulative_conditions
         },
+        semantic_levels=skill_semantics["levels"] if skill_semantics is not None else None,
     )
     warnings = [*condition_warnings, *skill_warnings]
     for row in tables["MasterMemberCard"]:

@@ -42,6 +42,7 @@ FINGERPRINT_FILES = (
     'requirements-worker.txt',
     'tools/card-recognition-requirements.txt',
     'analysis/requirements.txt',
+    'analysis/build_skill_semantics_inventory.py',
     'analysis/crypto/requirements.txt',
     'site/package.json',
     'site/package-lock.json',
@@ -156,10 +157,10 @@ def run(*, metadata: Path, apk_root: Path, unity_version_file: Path,
                        stdout=subprocess.DEVNULL)
     if read_json(candidate/'candidate.json').get('inputPlanSha256') != file_hash(plan):
         raise ValueError('JP candidate input plan mismatch')
-    from tools.scoring_content import bind_scoring_rules
+    from tools.scoring_content import bind_source_scoring_rules
     from tools.content_publication import publish_content
     source_binding = read_json(plan)['environments'][0]
-    rules = bind_scoring_rules(ROOT/source_binding['masterRoot'], source_binding['contentReleaseId'])
+    rules = bind_source_scoring_rules(ROOT, source_binding)
     rules_path = folder/'formal-scoring-rules.json'
     write_json(rules_path, rules)
     options = {}

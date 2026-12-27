@@ -48,7 +48,13 @@ export function parseRevoked(value, region) {
       || (value.legacyReleases !== undefined && !list(value.legacyReleases, release))) {
     throw Error('Invalid revocation policy');
   }
-  return {blobs: new Set(value.blobs), paths: new Set(value.paths),
+  const {chartRevisions = {}} = value;
+  if (!chartRevisions || typeof chartRevisions !== 'object' || Array.isArray(chartRevisions)
+      || !Object.entries(chartRevisions).every(([name, revision]) =>
+        /^(en|zh-CN)\/music-charts\/music-chart-[0-9]+\.json$/.test(name)
+        && Number.isSafeInteger(revision) && revision > 0))
+    throw Error('Invalid chart revocations');
+  return {blobs: new Set(value.blobs), paths: new Set(value.paths), chartRevisions,
     releases: new Set([...value.releases, ...(value.legacyReleases ?? [])]),
     legacyReleases: new Set(value.legacyReleases), legacyMediaSha256: value.legacyMediaSha256};
 }

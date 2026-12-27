@@ -12,7 +12,8 @@ from pathlib import Path
 import tempfile
 
 from tools.r2_content import S3Bucket, RELEASE, SHA256, canonical, digest, pointer_key
-from tools.materialize_r2_content import parse_pointer
+from tools.materialize_r2_content import parse_manifest, parse_pointer, required_records
+from tools.r2_charts import CHART, verify_charts
 
 POLICY_KEY = 'content/reviews/policy.json'
 POLICY = {'schemaVersion': 1, 'enabled': True}
@@ -102,27 +103,45 @@ def grant_record(pointer, region):
             'region': region, 'manifestSha256': pointer['sha256']}
 
 
-def matches_grant(item, expected):
+def matching_grant(item, expected):
     if item is None:
-        return False
+        return None
     record = json.loads(item[0])
-    return all(record.get(k) == v for k, v in expected.items())
+    if all(record.get(k) == v for k, v in expected.items()):
+        revision = record.get('chartRevision', 0)
+        if type(revision) is int and 0 <= revision < 2**53:
+            return record
+    return None
 
 
 def grant(bucket, pointer, region):
     expected = grant_record(pointer, region)
+    policy, _ = read_revocations(bucket, region)
+    if expected['releaseId'] in revoked_releases(policy):
+        raise ValueError('cannot grant a revoked release')
+    if policy.get('chartRevisions'):
+        expected['chartRevision'] = max(policy['chartRevisions'].values())
     key = access_key(expected['releaseId'])
     value = canonical(expected)
     bucket.put_new(key, value, content_type='application/json', cache_control='no-store', sha256=digest(value))
-    if not matches_grant(bucket.get(key), expected):
+    if not matching_grant(bucket.get(key), expected):
         raise ValueError('public access identity mismatch')
 
 
-def has_access(bucket, pointer, region):
+def active_grant(bucket, pointer, region):
     expected = grant_record(pointer, region)
     identifier = expected['releaseId']
-    return (matches_grant(bucket.get(access_key(identifier)), expected)
-            and identifier not in revoked_releases(read_revocations(bucket, region)[0]))
+    access = matching_grant(bucket.get(access_key(identifier)), expected)
+    if not access:
+        return None
+    policy, _ = read_revocations(bucket, region)
+    if identifier in revoked_releases(policy):
+        return None
+    return access, policy
+
+
+def has_access(bucket, pointer, region):
+    return active_grant(bucket, pointer, region) is not None
 
 
 def read(bucket, region):
@@ -357,12 +376,26 @@ def register(bucket, region, publication, release, raw, manifest, inventory_reco
     return save(bucket, region, value, etag)
 
 
-def authorize(bucket, pointer, region, *, write=False):
+def authorize(bucket, pointer, region, *, write=False, rollback_manifest=None):
     """Only an existing access grant can promote a reviewed snapshot."""
     if not enabled(bucket):
         return True
     require_allowlist(bucket, region)
-    return has_access(bucket, pointer, region)
+    active = active_grant(bucket, pointer, region)
+    if not active:
+        return False
+    access, policy = active
+    if rollback_manifest is not None:
+        row, _ = read(bucket, region)
+        if policy.get('pendingWithdrawal') or (row and row.get('operation')):
+            raise ValueError('cannot roll back during a publication review operation')
+    revision = access.get('chartRevision', 0)
+    denied = set(policy['paths'])
+    denied.update(path for path, cutoff in policy.get('chartRevisions', {}).items() if revision < cutoff)
+    if not denied:
+        return True
+    manifest = rollback_manifest or snapshot_manifest(bucket, region, pointer)[0]
+    return denied.isdisjoint(required_records(manifest))
 
 
 def pending_matches(bucket, region, pointer, current_sha):
@@ -456,8 +489,17 @@ def read_revocations(bucket, region):
             or not isinstance(value.get('legacyReleases', []), list)
             or not all(RELEASE.fullmatch(r) for r in revoked_releases(value))):
         raise ValueError('invalid revocation policy')
+    revisions = value.get('chartRevisions', {})
+    if not isinstance(revisions, dict) or any(
+            not CHART.fullmatch(path) or type(n) is not int or not 0 < n < 2**53
+            for path, n in revisions.items()):
+        raise ValueError('invalid chart revocation revisions')
+    # Older policies have only active denies. Keep those effective for older
+    # grants when a later approval removes the deny from paths.
     for path in value['paths']:
         check_public_path(path)
+        if CHART.fullmatch(path):
+            value.setdefault('chartRevisions', {}).setdefault(path, 1)
     return value, saved[1]
 
 
@@ -472,14 +514,21 @@ def save_revocations(bucket, value, etag, **changes):
     return updated.get('updatedAt', 0)
 
 
+def snapshot_manifest(bucket, region, pointer):
+    _, identifier = parse_pointer(canonical(pointer), region)
+    item = bucket.get(pointer['manifest'].lstrip('/'))
+    if item is None:
+        raise ValueError('missing review snapshot manifest')
+    manifest = parse_manifest(item[0], pointer, identifier, region)
+    if manifest.get('channel') != 'production':
+        raise ValueError('review snapshot is not production content')
+    return manifest, item[0]
+
+
 def snapshot_inventory(bucket, region, pointer):
-    from tools.materialize_r2_content import parse_manifest, required_records
     from tools.r2_shared_media import SharedMediaResolver, _control
-    identifier = pointer['manifest'].split('/')[3]
-    control = _control(bucket)
-    raw = control(pointer['manifest'].lstrip('/'))
-    manifest = parse_manifest(raw, pointer, identifier, region)
-    resolver = SharedMediaResolver(control, identifier, raw)
+    manifest, raw = snapshot_manifest(bucket, region, pointer)
+    resolver = SharedMediaResolver(_control(bucket), pointer['manifest'].split('/')[3], raw)
     return set(required_records(manifest)), resolver
 
 
@@ -498,8 +547,11 @@ def revoke_withdrawn_files(bucket, region, pointer, clean_direct, clean_media, o
             return
         # Commit the purge delta with the denies so a lost response can be replayed.
         pending = {'id': operation_id, 'blobs': sorted(blobs), 'paths': sorted(details)}
+        revisions = policy.get('chartRevisions', {}).copy()
+        cutoff = max(revisions.values(), default=0) + 1
+        revisions.update((path, cutoff) for path in details if CHART.fullmatch(path))
         save_revocations(bucket, policy, etag, pendingWithdrawal=pending, blobs=sorted(set(policy['blobs']) | blobs),
-                         paths=sorted(set(policy['paths']) | details))
+                         paths=sorted(set(policy['paths']) | details), chartRevisions=revisions)
     elif pending['id'] != operation_id:
         raise ValueError('finish the outstanding withdrawal')
     blobs = set(pending['blobs'])
@@ -515,7 +567,9 @@ def revoke_replaced_release(bucket, region, pointer):
     save_revocations(bucket, policy, etag, releases=sorted(set(policy['releases']) | {identifier}), pendingWithdrawal=None)
     root = f'content/releases/{identifier}/'
     # Repeat the purge even if the deny was saved on a previous attempt.
-    purge_files(['/' + key for key in sorted(bucket.list_identities(root))])
+    declared, _ = snapshot_inventory(bucket, region, pointer)
+    keys = set(bucket.list_identities(root)) | {root + path for path in declared}
+    purge_files(['/' + key for key in sorted(keys)])
 
 
 def restore_references(bucket, region, pointer):
@@ -670,6 +724,11 @@ def process_allowlist(bucket, row, etag, source_run, private_bucket):
             save(bucket, region, row, etag)
             row, etag = read(bucket, region)
             items = row['summary']['items']
+        elif active != pointer:
+            # A saved pointer can outlive a failed grant. Recheck its binding
+            # and shared bodies before granting access or lifting any denies.
+            manifest, _ = snapshot_manifest(bucket, region, pointer)
+            verify_charts(bucket, manifest, pointer['sha256'])
         if active != pointer:
             grant(bucket, pointer, region)
             if action in ('publish', 'allow-cover'):
@@ -765,7 +824,6 @@ def bootstrap(bucket):
     """Explicit migration: admit only current/previous snapshots, then enable review."""
     if enabled(bucket):
         return {'status': 'enabled'}
-    from tools.materialize_r2_content import parse_manifest
     for region in SCOPES:
         policy, tag = read_revocations(bucket, region)
         if tag is None:

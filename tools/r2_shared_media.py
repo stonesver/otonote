@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import time
 
+from tools.r2_charts import local_charts, upload_charts, verify_charts
 from tools.r2_content import (SHA256, RELEASE, SMALL_LIMIT, canonical, digest, check_public_path,
                               file_hash, same_object, _run_bounded)
 
@@ -321,6 +322,8 @@ def upload(bucket, release, pointer_bytes, manifest, files, workers, *, region, 
     old_descriptor = bucket.get(descriptor_key(release_id))
     if old_descriptor is None and bucket.get(base + "manifest.json") is not None:
         raise ValueError("existing direct release cannot change its storage layout")
+    charts = local_charts(release, manifest, files)
+    stats = upload_charts(bucket, release, release_id, files["manifest.json"], charts, workers)
     known = _catalogs(bucket, release_id, manifest_raw)
     # Listing compares present object identities with previous complete readbacks.
     present = bucket.list_identities("content/blobs/") if known else {}
@@ -372,15 +375,17 @@ def upload(bucket, release, pointer_bytes, manifest, files, workers, *, region, 
         return created
 
     direct_outcomes = _run_bounded(sorted((name, sha) for name, sha in files.items()
-                                         if not is_shared(name) and name != "manifest.json"), direct, workers, progress=progress)
+                                         if not is_shared(name) and name not in charts and name != "manifest.json"), direct, workers, progress=progress)
     from tools.content_publication import verify_tree
     verify_tree(release, files, exclude=(".receipt.json",))
     layout = seal_media_index(bucket, release_id, manifest_raw, files, records, region)
     direct_outcomes.append(direct(("manifest.json", files["manifest.json"])))
     return {"region": region, "releaseId": release_id,
             "pointerSha256": digest(pointer_bytes), "files": len(files), "layout": layout,
-            "uploaded": sum(direct_outcomes) + sum(row[2] for row in outcomes),
-            "reused": len(direct_outcomes) - sum(direct_outcomes) + sum(not row[2] for row in outcomes),
+            **stats,
+            "uploaded": sum(direct_outcomes) + sum(row[2] for row in outcomes) + stats.get("chartsUploaded", 0),
+            "reused": (len(direct_outcomes) - sum(direct_outcomes) + sum(not row[2] for row in outcomes)
+                       + stats.get("uniqueCharts", 0) - stats.get("chartsUploaded", 0)),
             "mediaFiles": len(media), "uniqueMedia": len(unique), "mediaWithoutReadback": sum(row[3] for row in outcomes)}
 
 
@@ -401,6 +406,10 @@ def verify_inventory(bucket, manifest_raw, inventory, workers, progress=None):
         return False
     if resolver.descriptor["inventorySha256"] != digest(canonical(files)):
         raise ValueError("shared media inventory binding mismatch")
+    charts = verify_charts(bucket, manifest, digest(manifest_raw))
+    for name, (sha, size) in charts.items():
+        if files.get(name) != sha or inventory[name]['bytes'] != size:
+            raise ValueError("shared chart inventory mismatch")
     media = resolver.all_records()
     expected = {name: sha for name, sha in files.items() if is_shared(name)}
     if set(media) != set(expected):
@@ -417,5 +426,6 @@ def verify_inventory(bucket, manifest_raw, inventory, workers, progress=None):
         name, sha = item
         if not same_object(bucket, base + name, sha, inventory[name]['bytes']):
             raise ValueError("R2 release is incomplete or changed")
-    _run_bounded(((name, sha) for name, sha in files.items() if not is_shared(name)), verify, workers, progress=progress)
+    _run_bounded(((name, sha) for name, sha in files.items() if not is_shared(name) and name not in charts),
+                 verify, workers, progress=progress)
     return True

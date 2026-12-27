@@ -112,6 +112,13 @@ def check_public_path(name: str) -> None:
         raise ValueError("unexpected public content path")
 
 
+def manifest_region(manifest):
+    # Only legacy global releases can predate the explicit region field.
+    if "chartStorage" in manifest:
+        return manifest.get("region")
+    return manifest.get("region", "global")
+
+
 def sealed_release(store: Path, region: str) -> tuple[Path, bytes, dict, dict[str, str]]:
     store = Path(store).resolve()
     local_pointer = store / ("current.json" if region == "global" else "jp/current.json")
@@ -128,7 +135,7 @@ def sealed_release(store: Path, region: str) -> tuple[Path, bytes, dict, dict[st
         raise ValueError("local manifest digest mismatch")
     manifest = json.loads(manifest_bytes)
     if (not isinstance(manifest, dict) or manifest.get("schemaVersion") != 1
-            or manifest.get("region", "global") != region
+            or manifest_region(manifest) != region
             or manifest.get("channel") != "production"
             or manifest.get("contentReleaseId") != pointer.get("contentReleaseId")
             or not isinstance(manifest.get("locales"), dict)
@@ -216,7 +223,7 @@ class S3Bucket:
     def list_identities(self, prefix: str) -> dict:
         # Bounded, strongly consistent listing. ETags are only compared with a
         # catalog issued after SHA-256 readback; listing alone proves no digest.
-        shared = prefix == "content/blobs/"
+        shared = prefix in {"content/blobs/", "content/charts/"}
         if not shared and not re.fullmatch(r"content/(?:releases|static)/[a-f0-9]{24}/", prefix):
             raise ValueError("unexpected verified object namespace")
         result, token, seen = {}, None, set()
@@ -342,11 +349,16 @@ def upload_release(bucket, store: Path, region: str, *, dry_run=False, workers: 
     from tools.r2_shared_media import descriptor_key
     if bucket.get(descriptor_key(release_id)) is not None:
         raise ValueError("shared release requires --shared-media upload")
+    from tools.r2_charts import local_charts, upload_charts, verify_charts
     from tools.r2_verified_release import upload_catalog, verify_release
-    if verify_release(bucket, release, manifest, files):
+    charts = local_charts(release, manifest, files)
+    direct_files = {name: sha for name, sha in files.items() if name not in charts}
+    if verify_release(bucket, release, manifest, direct_files):
+        verify_charts(bucket, manifest, files["manifest.json"])
         return {"region": region, "releaseId": release_id, "pointerSha256": digest(pointer_bytes),
-                "files": len(files), "uploaded": 0, "reused": len(files),
+                "files": len(files), "uploaded": 0, "reused": len(direct_files) + len(set(charts.values())),
                 "verification": "catalog-and-fresh-list"}
+    stats = upload_charts(bucket, release, release_id, files["manifest.json"], charts, workers)
 
     def verified_identity(key, expected_sha, size):
         if hasattr(bucket, 'verified_etag'):
@@ -382,19 +394,19 @@ def upload_release(bucket, store: Path, region: str, *, dry_run=False, workers: 
             raise ValueError("sealed content changed during upload")
         return name, created, etag
 
-    ordinary = sorted((name, sha) for name, sha in files.items() if name != "manifest.json")
+    ordinary = sorted((name, sha) for name, sha in direct_files.items() if name != "manifest.json")
     outcomes = _run_bounded(ordinary, upload_and_verify, workers, progress=progress)
     # The manifest is always the last release object and is read back before success.
     outcomes.append(upload_and_verify(("manifest.json", files["manifest.json"])))
     # Only clients with fresh listing support consume this completion evidence.
     # All objects above have passed full SHA readback, including reused objects.
     if hasattr(bucket, 'list_identities'):
-        upload_catalog(bucket, release, manifest, files,
+        upload_catalog(bucket, release, manifest, direct_files,
                        {name: etag for name, _, etag in outcomes})
-    uploaded = sum(created for _, created, _ in outcomes)
-    reused = len(outcomes) - uploaded
+    uploaded = sum(created for _, created, _ in outcomes) + stats.get("chartsUploaded", 0)
+    reused = len(outcomes) + stats.get("uniqueCharts", 0) - uploaded
     return {"region": region, "releaseId": release_id, "pointerSha256": digest(pointer_bytes),
-            "files": len(files), "uploaded": uploaded, "reused": reused}
+            "files": len(files), "uploaded": uploaded, "reused": reused, **stats}
 
 
 def promote(bucket, store: Path, region: str, expected_current: str, *, source_run: str,
@@ -415,7 +427,11 @@ def promote(bucket, store: Path, region: str, expected_current: str, *, source_r
             raise ValueError("R2 release is incomplete or changed")
     from tools.r2_shared_media import verify_release
     if not verify_release(bucket, release, manifest, files, workers, progress):
+        from tools.r2_charts import local_charts, verify_charts
         from tools.r2_verified_release import verify_release as verify_direct
+        charts = local_charts(release, manifest, files)
+        verify_charts(bucket, manifest, files["manifest.json"])
+        files = {name: sha for name, sha in files.items() if name not in charts}
         if not verify_direct(bucket, release, manifest, files):
             _run_bounded(files.items(), verify_remote, workers, progress=progress)
     return _promote_verified_pointer(bucket, pointer_bytes, region, expected_current,
@@ -505,33 +521,19 @@ def rollback(bucket, region: str, expected_current: str, *, source_run: str) -> 
         raise ValueError("previous R2 content manifest is missing or damaged")
     manifest = json.loads(manifest_object[0])
     if (not isinstance(manifest, dict) or manifest.get("schemaVersion") != 1
-            or manifest.get("region", "global") != region
+            or manifest_region(manifest) != region
             or manifest.get("channel") != "production"
             or manifest.get("root") != f"/content/releases/{match[1]}/"
             or manifest.get("contentReleaseId") != prior.get("contentReleaseId")):
         raise ValueError("previous R2 content manifest does not match pointer")
-    if not isinstance(manifest.get("locales"), dict) or set(manifest["locales"]) != {"en", "zh-CN"}:
-        raise ValueError("previous R2 content locales are invalid")
-    for locale, projection in manifest["locales"].items():
-        if locale not in {"en", "zh-CN"} or not isinstance(projection, dict):
-            raise ValueError("previous R2 content locale is invalid")
-        for section in ("files", "groups"):
-            records = projection.get(section)
-            if not isinstance(records, dict):
-                raise ValueError("previous R2 content records are invalid")
-            for record in records.values():
-                if not isinstance(record, dict):
-                    raise ValueError("previous R2 content record is invalid")
-                name, sha, size = record.get("path"), record.get("sha256"), record.get("bytes")
-                if (not isinstance(name, str) or not name.startswith(locale + "/")
-                        or not isinstance(sha, str) or not SHA256.fullmatch(sha)
-                        or type(size) is not int or size < 0):
-                    raise ValueError("previous R2 content record is invalid")
-                check_public_path(name)
-                if not same_object(bucket, f"content/releases/{match[1]}/{name}", sha, size):
-                    raise ValueError("previous R2 content record is missing or damaged")
+    from tools.materialize_r2_content import required_records
+    from tools.r2_charts import verify_charts
+    charts = verify_charts(bucket, manifest, prior["sha256"])
+    for name, (sha, size) in required_records(manifest).items():
+        if name not in charts and not same_object(bucket, f"content/releases/{match[1]}/{name}", sha, size):
+            raise ValueError("previous R2 content record is missing or damaged")
     from tools.publication_review import authorize
-    if not authorize(bucket, prior, region, write=True):
+    if not authorize(bucket, prior, region, write=True, rollback_manifest=manifest):
         raise ValueError('previous content is not approved for publication')
     record = canonical({"schemaVersion": 1, "region": region, "run": source_run,
                         "action": "rollback", "previousPointer": json.loads(current_bytes),

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {openingStatus, openingTime, renderPublicationReview} from '../../backend/admin/static/publication-review.mjs';
+import {openingStatus, openingTime, renderPublicationReview, reviewStatusText, showPublished} from '../../backend/admin/static/publication-review.mjs';
 
 test('opening status follows the source timezone and the exact opening boundary', () => {
   const item = {opening:{startAt:'2030/01/01 09:00:00', timeZone:'Asia/Tokyo'}};
@@ -56,7 +56,7 @@ test('bulk selection skips future items and early group publication requires bot
     revision:1, publication:'1_1', status:'pending', publishAt:null};
   const prompts = [], requests = [];
   let rejectEarly = true;
-  const section = renderPublicationReview({node:{id:'test', canPublish:true}, enabled:true, el,
+  const section = renderPublicationReview({region:'jp', node:{id:'test', canPublish:true}, enabled:true, el,
     profile:{id:'work', health:{publicationReviews:{status:'ready', regions:{jp:row}}}},
     confirm:async text => { prompts.push(text); return !(rejectEarly && text.includes('仍要提前发布')); },
     api:async (_, options) => requests.push(JSON.parse(options.body)), status:() => {}, refresh:async () => {}});
@@ -92,7 +92,7 @@ for (const [action, label] of [['withdraw', '撤回已公开内容'], ['withdraw
       remaining:'pending', summary:{items:{[song.id]:song, [card.id]:card}, entities:[], changedProjections:[], allowlist:true}};
     const requests = [], prompts = [];
     let accept = false;
-    const section = renderPublicationReview({node:{id:action, canPublish:true}, enabled:true, el,
+    const section = renderPublicationReview({region:'jp', node:{id:action, canPublish:true}, enabled:true, el,
       profile:{id:'work', health:{publicationReviews:{status:'ready', regions:{jp:row}}}},
       confirm:async text => { prompts.push(text); return !text.includes('一并同步') || accept; },
       api:async (_, options) => requests.push(JSON.parse(options.body)), status:() => {}, refresh:async () => {}});
@@ -116,3 +116,37 @@ for (const [action, label] of [['withdraw', '撤回已公开内容'], ['withdraw
       [[action, target, true]]);
   });
 }
+
+test('an otherwise published batch still surfaces its pending common changes', () => {
+  const row = {status:'pending',remaining:'pending',summary:{items:{card:{state:'published'}}}};
+  assert.equal(reviewStatusText(row),'通用资料待审');
+  row.summary.items.event = {state:'pending'};
+  assert.equal(reviewStatusText(row),'待审核 1 项 · 通用资料待审');
+  row.summary.processing = true;
+  assert.equal(reviewStatusText(row),'审核决定处理中');
+});
+
+test('the editor renders only the selected region and retains its own filters', t => {
+  const el = installControls(t);
+  const batch = name => ({status:'pending', publication:'1_1', revision:1, serverScopes:['jp'],publishAt:null,
+    summary:{changedProjectionCount:0,changedProjections:[],entities:[],
+      items:{a:{id:'character-1',kind:'characters',name,state:'pending',groups:[]}}}});
+  const regions = {global:batch('国际服角色'),jp:batch('日服角色')};
+  const render = region => renderPublicationReview({region,el,enabled:false,node:{id:'separate'},
+    profile:{id:'work',health:{publicationReviews:{status:'ready',regions}}}});
+  const jp = render('jp');
+  const search = section => section.querySelectorAll('input').find(input=>input.type==='search');
+  const options = section => section.querySelectorAll('select').find(select=>select.attrs['aria-label']==='审核对象').options;
+  assert.equal(options(jp).length,1);
+  assert.match(options(jp)[0].textContent,/日服角色/);
+  search(jp).value='角色';search(jp).dispatchEvent(new Event('input'));
+  assert.equal(search(render('global')).value,'');
+  assert.equal(search(render('jp')).value,'角色');
+  regions.jp.summary.items.a.visible = true;
+  showPublished('separate','work','jp');
+  const published = render('jp');
+  assert.equal(search(published).value,'');
+  assert.equal(published.querySelectorAll('select').find(s=>s.attrs['aria-label']==='审核状态').value,'published');
+  assert.match(options(published)[0].textContent,/旧版公开中/);
+  assert.equal(render('global').querySelectorAll('select').find(s=>s.attrs['aria-label']==='审核状态').value,'work');
+});

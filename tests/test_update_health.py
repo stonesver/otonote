@@ -1,4 +1,5 @@
 import datetime as dt
+import io
 import json
 import os
 from pathlib import Path
@@ -164,6 +165,104 @@ class HealthTests(unittest.TestCase):
         source.write_text('')
         export_ranking(source, target)
         self.assertEqual(json.loads(target.read_text()), {'status': 'unavailable'})
+
+    def test_public_site_receipt_is_opt_in_and_separate_from_origin_and_alerts(self):
+        def sample(origin=None):
+            return health.sample(MemoryBucket(), self.root/'absent', self.root/'absent', self.root,
+                                 4000, self.now, site_origin=origin)
+
+        with patch.object(health, 'HTTPSConnection') as connect:
+            previous = sample()
+            self.assertNotIn('siteDelivery', health.advance(previous, {}, self.now)[0])
+            for invalid in ('http://site.test', 'https://user@site.test', 'https://site.test/path',
+                            'https://site.test?query', 'https://site.test#fragment', 'https://site.test:bad'):
+                self.assertEqual(sample(invalid)['siteDelivery'], {})
+            connect.assert_not_called()
+
+            other = {'schemaVersion': 1, 'manifest': '/content/releases/' + 'b'*24 + '/manifest.json',
+                     'sha256': 'd'*64}
+            pointer = {'schemaVersion': 1, 'manifest': '/content/releases/' + 'a'*24 + '/manifest.json',
+                       'sha256': 'c'*64, 'libraryPointers': {'jp': other}}
+            vector = json.dumps(pointer['libraryPointers'], separators=(',', ':'))
+            pair = 'e'*24 + '-' + health.digest(('a'*24 + vector).encode())[:24]
+            response = io.BytesIO(json.dumps({'schemaVersion': 1, 'region': 'global', 'codeId': 'e'*24,
+                                              'pair': pair, 'pointer': pointer, 'extra': 'private'}).encode())
+            response.headers = {'X-OurNotes-Delivery': 'static-assets'}
+            response.status = 200
+            connection = connect.return_value
+            connection.getresponse.side_effect = [response, TimeoutError('private')]
+            observed = sample('https://site.test')
+            self.assertEqual([call.args for call in connection.request.call_args_list],
+                             [('GET', '/site-status/global.json'), ('GET', '/site-status/jp.json')])
+            self.assertEqual(observed['conditions'], previous['conditions'])
+            self.assertEqual(observed['delivery'], previous['delivery'])
+            report, _ = health.advance(observed, {}, self.now)
+            self.assertNotIn('private', json.dumps(report))
+            report['siteDelivery']['global']['extra'] = 'private'
+            report['siteDelivery']['jp'] = {'releaseId': 'private'}
+            health.write_atomic(self.root/'update-health.json', report)
+            with patch('backend.admin.update_health.time.time', return_value=self.now):
+                self.assertEqual(read_health(self.root)['siteDelivery'], {
+                    'global': {'releaseId': 'a'*24, 'manifestSha256': 'c'*64, 'renderPair': pair,
+                               'library': {'releaseId': 'b'*24, 'manifestSha256': 'd'*64}}})
+
+    def test_public_site_rejects_redirect_origin_fallback_oversize_and_invalid_receipt(self):
+        pointer = {'schemaVersion': 1, 'manifest': '/content/releases/' + 'a'*24 + '/manifest.json',
+                   'sha256': 'b'*64}
+        receipt = {'schemaVersion': 1, 'region': 'global', 'codeId': 'c'*24,
+                   'pair': 'c'*24 + '-' + 'a'*24, 'pointer': pointer}
+        for change in ({'schemaVersion': 2}, {'region': 'jp'}, {'codeId': 'e'*24},
+                       {'pair': 'c'*24 + '-' + 'd'*24}, {'pointer': {**pointer, 'sha256': 'bad'}},
+                       {'pointer': {**pointer, 'manifest': '/private/manifest.json'}}):
+            with self.assertRaises(ValueError):
+                health.site_receipt({**receipt, **change}, 'global')
+        for status, header, padding in ((302, 'static-assets', 0), (200, None, 0), (200, 'static-assets', 300000)):
+            with patch.object(health, 'HTTPSConnection') as connect:
+                response = io.BytesIO(json.dumps(receipt).encode() + b' ' * padding)
+                response.status = status
+                response.headers = {'X-OurNotes-Delivery': header, 'Location': 'https://elsewhere.test/'}
+                connect.return_value.getresponse.side_effect = [response, OSError()]
+                self.assertEqual(health.site_delivery('https://site.test'), {})
+                self.assertEqual(connect.call_count, 2)
+
+    def test_ranking_and_disk_summary_track_the_sample_without_exposing_raw_rows(self):
+        path = self.root / 'ranking.json'
+        for status, paused, expected, alert in (
+                ('complete', False, 'complete', None), ('waiting', False, 'waiting', None),
+                ('running', False, 'running', 'ranking_stale'), ('failed', False, 'failed', 'ranking_stale'),
+                ('waiting', True, 'paused', 'ranking_paused')):
+            with self.subTest(status=status, paused=paused):
+                stamp = self.now - 880
+                health.write_atomic(path, {'status': status, 'paused': paused, 'account': 'private',
+                                           'observedAt': dt.datetime.fromtimestamp(stamp, dt.timezone.utc).isoformat()})
+                os.utime(path, (self.now, self.now))
+                observed = health.sample(MemoryBucket(), self.root / 'absent', path, self.root, 4000, self.now)
+                report, _ = health.advance(observed, {}, self.now)
+                self.assertNotIn('private', json.dumps(report))
+                health.write_atomic(self.root / 'update-health.json', report)
+                with patch('backend.admin.update_health.time.time', return_value=self.now):
+                    view = read_health(self.root)
+                self.assertEqual(view['ranking'], {'status': expected, 'observedAt': stamp})
+                self.assertEqual(view['diskFreeBytes'], observed['diskFreeBytes'])
+                self.assertEqual(view['diskRequiredBytes'], 4000)
+                self.assertEqual([a['code'] for a in view['alerts'] if a['code'].startswith('ranking_')],
+                                 [alert] if alert else [])
+                with patch('backend.admin.update_health.time.time', return_value=self.now + 21):
+                    self.assertEqual(read_health(self.root)['ranking'], {'status': 'unavailable'})
+
+    def test_missing_or_invalid_optional_summaries_do_not_hide_other_health(self):
+        report, _ = health.advance(self.observed, {}, self.now)
+        for key in ('ranking', 'diskFreeBytes', 'diskRequiredBytes'):
+            report.pop(key, None)
+        for extra in ({}, {'ranking': {'status': 'private', 'observedAt': self.now},
+                            'diskFreeBytes': 'private', 'diskRequiredBytes': 1}):
+            health.write_atomic(self.root / 'update-health.json', {**report, **extra})
+            with patch('backend.admin.update_health.time.time', return_value=self.now):
+                view = read_health(self.root)
+            self.assertEqual(view['status'], 'healthy')
+            self.assertEqual(view['ranking'], {'status': 'unavailable'})
+            self.assertNotIn('diskFreeBytes', view)
+            self.assertNotIn('diskRequiredBytes', view)
 
     def test_sampling_cannot_wait_for_long_running_publication_units(self):
         unit = Path(__file__).resolve().parents[1] / 'deploy/admin/ournotes-update-health.service'

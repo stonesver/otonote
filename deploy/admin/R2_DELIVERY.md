@@ -1,27 +1,31 @@
 # 私有管理页的内容发布流程
 
-`content-r2.yml` 负责 Global/JP 游戏资源生产。管理页在现有“内容发布”中提供活动及独立条目的公开审核：Actions 准备候选 → 工作台确认公开 → R2 发布 → 服务器交付。两服卡片综合远端内容与本机 HTML 回执显示更新结果；展开可核对内容 ID、页面代码 ID、HTML 组合和清单摘要。下载入口保持原有行为。
+工作台默认打开“内容发布”。选择国际服或日服，查看待审、暂缓、定时和通用资料变更。两服分别保留筛选条件和选择。候选尚未正式公开时，审核页只展示条目与变更信息，不提供私有图鉴预览。
+
+`content-r2.yml` 负责生产候选，审核通过后切换 R2 内容指针。[静态交付工作流](../r2-prerender.README.md#双服静态交付到-workers)负责把页面发布到正式 Worker。工作台分别显示生产运行、审核状态和正式站内容核对结果。正式站的“内容一致”表示回执中的版本和清单摘要与采样时的 R2 指针一致，包含的跨服引用也已匹配。未取得有效回执时显示“未核对”。
+
+“服务器内容”可展开查看版本、代码、HTML 组合和清单摘要，或从“管理已公开条目”进入对应区服的审核列表。网站公告从本站绑定的公告节点读取，按原有权限[查看和编辑](../../docs/reference/site-notices.md)。玩家榜采集、磁盘空间和可选的 Worker 运行指标只读显示。玩家榜状态来自既有采集摘要，超过 15 分钟失效。访问、下载与主机负载统计及其 CSV 不再通过管理页提供。
 
 ## 日常操作
 
 - 自动追新由配置的调度来源触发 GitHub Actions，无需保持管理页打开。
-- 手动更新：在管理页打开 Actions 链接，登录 GitHub，选择 **Run workflow → main → region=global 或 jp → mode=promote**。两服分别运行；`shadow` 仅生产、上传和校验，不切换网站内容。
+- 手动更新：展开“手动更新与重试”，打开“生产游戏资源”，登录 GitHub，选择 **Run workflow → main → region=global 或 jp → mode=promote**。两服分别运行；`shadow` 仅生产、上传和校验，不切换网站内容。
 - 在“公开前审核”选择活动整组、活动内条目或独立内容。点“多选”可跨筛选勾选，展开“已选”查看或移除条目。同一决定可立即发布、按同一时间发布或暂缓，活动组和单项重叠时只处理一次。候选版本刷新后重新确认选择。Global 的确认时间适用于港澳台、韩服、EN，JP 独立审核。
 - 选择已公开条目并点“撤回已公开内容”，确认名称后等待 Actions 切换公开快照，再核对页面交付。旧直链和待审候选的验收与存量迁移见[公开前审核](../../docs/runbooks/content-pipeline.md#公开前审核)。工作台按北京时间安排定时，服务每分钟检查最近到期的决定。
 
-- 在 GitHub 查看运行进度、错误和发布结果；发布完成后等待服务器同步和生成页面，回到管理页核对对应内容版本。旧批次被新候选替换时需重新确认，暂缓和定时决定不会自动转移。
+- 在 GitHub 查看运行进度、错误和发布结果；发布完成后通过“查看正式站交付”检查静态工作流，回到管理页核对对应内容版本。旧批次被新候选替换时需重新确认，暂缓和定时决定不会自动转移。
 - 只有网站功能代码变更时使用代码发布流程，无需重新触发游戏资源生产。
 - 旧本机任务折叠在历史记录中，不代表当前 Actions 运行。旧检查、拉取、构建、发布按钮不在 R2 profile 中显示；API 能力汇总也不再暴露这些操作，残留排队任务即使被旧 worker 拾取也会取消。
 
-晋级失败可通过“重试已保存的发布”入口重用运行摘要中的发布编号；操作见[恢复流程](../../docs/runbooks/content-pipeline.md#恢复与回滚)。仅页面交付失败时重试服务器预渲染服务。
+晋级失败可通过“重试已保存的发布”入口重用运行摘要中的发布编号；操作见[恢复流程](../../docs/runbooks/content-pipeline.md#恢复与回滚)。仅正式站交付失败时排查静态交付工作流。
 
-管理页后端仅向配置的仓库、默认使用的 `main` 分支和固定 `retry-content-publication.yml` 提交审核决定。GitHub 令牌留在服务器，不下发浏览器；R2 写权限仍只在 Actions。本机交付回执记录内容与 HTML 的本地身份，健康采样器使用既有 R2 只读权限采样审核、运行回执和远端指针。详见[健康采样和回退](../../docs/runbooks/content-pipeline.md)。本机采样缺失、过期或版本不一致时显示“状态待核对”，不能复用旧成功状态。原有未迁移 profile 继续使用原任务合同。
+管理页后端仅向配置的仓库、默认使用的 `main` 分支和固定 `retry-content-publication.yml` 提交审核决定。GitHub 令牌留在服务器，不下发浏览器；R2 写权限仍只在 Actions。本机交付回执记录内容与 HTML 的本地身份，健康采样器使用既有 R2 只读权限采样审核、运行回执和远端指针。详见[健康采样和回退](../../docs/runbooks/content-pipeline.md)。备用源站 HTML 回执及其版本告警收在“回源前核对旧网页”，仅用于按需同步和回源检查。原有未迁移 profile 继续使用原任务合同。
 
 ## 配置与安装
 
 先核对线上文件 SHA-256，避免覆盖服务器热修。备份将修改的应用文件、`/etc/ournotes-admin/{admin,node}.json`、状态导出 unit 与 `latest-run.json`；不复制或输出 env 文件、令牌或任务数据库。
 
-1. 更新 `/srv/ournotes-admin/app/backend/admin/` 的应用与静态文件，包括 `publications.py`、`update_health.py` 和 `static/publication-review.mjs`；同步健康采样器及其 `tools.publication_review`、`tools.r2_content`、`tools.materialize_r2_content` 依赖。这里没有新 Python/Node 依赖。
+1. 更新管理服务实际挂载的应用目录 `backend/admin/`，包括 `publications.py`、`update_health.py`、`static/delivery.mjs` 和 `static/publication-review.mjs`。同步健康采样器、[run-update-health.sh](run-update-health.sh) 以及 `tools.publication_review`、`tools.r2_content`、`tools.materialize_r2_content`、`tools.r2_shared_media` 等依赖。在健康采样服务的环境文件中按[配置示例](../r2-prerender.env.example)设置可选的 `STATIC_SITE_ORIGIN`，只填写正式 HTTPS 源，不含路径或末尾斜杠。未配置时不请求正式站。启用后采样器按服读取 `/site-status/{region}.json`，要求响应头 `X-OurNotes-Delivery: static-assets`，套接字超时 4 秒、响应上限 256 KiB。单服读取失败不影响另一服、源站核对或审核。
 2. 目标 profile 设置 `productionSource: "github-actions-r2"`、`stateWorkspace: "/resource-state"`、`capabilities: []`，名称改为“Global / JP 内容交付”。保留原 profile ID 以维持历史任务关联。移除该 profile 的旧 `workspace`、`configFile`、`publishUsers`；如果节点没有其他本机生产 profile，也可移除顶层 `repository`。新代码读取状态不再需要任何旧更新器路径。
 3. [只读节点示例](node.r2.example.json) 仅供核对字段。保留实际环境现有端口、数据库位置、令牌环境变量名与其他 profile；不要用示例整份覆盖生产配置。`writeTokenEnv` 仍是节点认证合同的一部分，但 R2 profile 没有任何可提交的本机生产任务。
 4. 新导出器位于 `/srv/ournotes-admin/export_r2_delivery_state.py`，配套 `ournotes-r2-delivery-state.service/.timer` 放到 `/etc/systemd/system/`。停用旧 `ournotes-resource-state.path`，避免覆盖新状态；运行一次新导出器，确认 schemaVersion=2、productionOwner=github-actions-r2 和两服 delivery.regions。
@@ -39,6 +43,6 @@
 
 ## 验证与回退
 
-运行 `python -m unittest tests.test_admin_publication_review tests.test_publication_review tests.test_admin_r2_delivery tests.test_admin_upgrade tests.test_admin_analytics`，以及 `node --check backend/admin/static/publication-review.mjs`。浏览器验收待审／定时／暂缓状态、提交结果、ready/过期状态、版本展开和历史折叠，确认刷新不会收起正在阅读的内容或清空正在填写的时间。
+使用 Python 3.12 运行 `python -m unittest tests.test_admin_publication_review tests.test_publication_review tests.test_admin_r2_delivery tests.test_admin_upgrade tests.test_admin_analytics tests.test_update_health tests.test_notice_delivery`，并运行 `node --test site/tests/admin-*.test.mjs site/tests/publication-review-workbench.test.mjs`。运行 `python -m tools.admin_preview` 可在本地回环端口 18080 查看合成数据，演示始终只读。浏览器验收待审／定时／暂缓状态、提交结果、ready/过期状态、版本展开和历史折叠，确认刷新不会收起正在阅读的内容或清空正在填写的时间。
 
 应用回退应恢复本次部署备份的应用文件与匹配配置，保留新的 R2 交付 timer。已删除旧管线后不要重新启用旧更新器或旧导出器；旧 UI 无法代表当前 Actions 状态。如需更早且不支持纯 stateWorkspace 的 node.py，须先恢复其兼容配置，不能直接搭配本文件的新精简 profile。

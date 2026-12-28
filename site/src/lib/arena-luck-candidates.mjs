@@ -2,7 +2,7 @@ import { arenaSlotReplacements } from './arena-team-replacements.mjs';
 import { createFormationCalculator } from './scoring-rules/formation-power.mjs';
 import { resolveSearchInput } from './scoring-rules/formation-input.mjs';
 import { createGridPairingFactory } from './scoring-rules/maximum-pairing.mjs';
-import { compilePairingModels, draftFromPairing } from './inventory-optimizer.mjs';
+import { compilePairingModels, draftFromPairing, supportedSkillPool } from './inventory-optimizer.mjs';
 import { createTeamDraft } from './team-draft.mjs';
 import { stableSnapshotHash } from './scoring-engine.mjs';
 import { compileGekisouEffects } from '../../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs';
@@ -53,9 +53,10 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
   if (!['owned', 'reference'].includes(cardScope)) throw Error('未知的卡库范围');
   const base = createTeamDraft({ selectedSongId: songs[0].trackId, selectedDifficulty: songs[0].difficulty,
     modifiers: { ...structuredClone(profile?.account ?? {}), growth: structuredClone(profile?.inventory?.growth ?? {}) } });
-  const input = resolveSearchInput(rules, base, { scope: cardScope, inventory: profile?.inventory, constraints: { bandId: context.bandId } });
+  const full = resolveSearchInput(rules, base, { scope: cardScope, inventory: profile?.inventory, constraints: { bandId: context.bandId } });
   const power = createFormationCalculator(rules), t = rules.tables;
-  const comparison = comparisonTeam ? arenaSavedCandidate(rules, input, comparisonTeam) : null;
+  const comparison = comparisonTeam ? arenaSavedCandidate(rules, full, comparisonTeam) : null;
+  const input = supportedSkillPool(rules, full, [2]);
   const pairStrengths = new Map(), types = [...roles.keys()];
   const skillStrengths = candidate => {
     // Growth and missions are fixed for this source. Applicability depends on
@@ -114,7 +115,7 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
   let completed = 0;
   outer: for (const song of seedSongs) {
     const current = { ...input, draft: { ...input.draft, selectedSongId: song.trackId, selectedDifficulty: song.difficulty } };
-    const models = await compilePairingModels(rules, current, { yieldControl });
+    const models = await compilePairingModels(rules, current, { yieldControl, leaderIds: input.leaderIds });
     for (const focus of [false, true]) for (const task of tasks) {
       if (shouldStop()) break outer;
       let best;
@@ -141,7 +142,7 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
   const seen = new Set(candidates.map(c => c.id));
   const pending = new Map(), expanded = new Set();
   return {
-    candidates, seeds, comparisonId: comparison?.id ?? null,
+    candidates, seeds, comparisonId: comparison?.id ?? null, excludedSkills: input.excludedSkills,
     generated: new Set([...generated.map(c => c.id), ...(comparison ? [comparison.id] : [])]).size,
     complete: completed === seedSongs.length * tasks.length * 2,
     get pending() { return pending.size; },
@@ -151,6 +152,7 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
       const proposals = [];
       let replacements = [];
       const propose = (candidate, slots, family) => {
+        if (input.leaderIds && !input.leaderIds.includes(slots[2].memberCardId)) return;
         const id = stableSnapshotHash(slots); if (seen.has(id) || pending.has(id)) return;
         const draft = { ...candidate.draft, slots };
         const row = { id, draft, family, name: family, power: power.calculate(draft).total.total };
@@ -187,13 +189,14 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
 
 /** Saved formations keep their original pairings and leader for both mission types. */
 export function arenaSavedCandidate(rules, input, comparisonTeam) {
-  const power = createFormationCalculator(rules);
   // Only the formation transfers. Every candidate shares this search's
   // inventory growth, account bonuses, stage, song and performance inputs.
   const draft = { ...input.draft, slots: structuredClone(comparisonTeam.draft.slots) };
   const compatibility = checkTeamCompatibility(draft, { rules,
     allowedMemberIds: input.inventory.memberCardIds, allowedSupportIds: input.inventory.supportCardIds });
   if (!compatibility.compatible) throw Error(`自配队无法参与当前比较：${compatibility.issues[0].message}`);
+  // Score alongside the other candidates so an unsupported captain only
+  // excludes the saved comparison, without replacing it or aborting the job.
   return { id: stableSnapshotHash(draft.slots), name: '自配队对照', family: '自配队对照', draft,
-    power: power.calculate(draft).total.total, comparison: { id: comparisonTeam.id, name: comparisonTeam.name } };
+    comparison: { id: comparisonTeam.id, name: comparisonTeam.name } };
 }

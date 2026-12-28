@@ -1,4 +1,4 @@
-import { UnsupportedSkillMechanismError } from './skill-mechanism-error.mjs';
+import { UnsupportedSkillMechanismError, requireSkillLevel } from './skill-mechanism-error.mjs';
 import { createFormationCalculator, requireInteger } from "./formation-power.mjs";
 
 export const requiresOrdinarySkillReplay = skills => skills.some(skill => skill.liveEffects.some(effect => effect.cumulative));
@@ -15,6 +15,13 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
   for (const row of t.SkillConditionSet) {
     if (!conditionSets.has(row._group)) conditionSets.set(row._group, []);
     conditionSets.get(row._group).push(row);
+  }
+  const memberActivationGroups = new Set();
+  for (const [group, sets] of conditionSets) {
+    if (sets.length !== 1 || sets[0]._conditionIds.length !== 1) continue;
+    const trigger = conditions.get(sets[0]._conditionIds[0]);
+    if (trigger?._conditionType === 4010 && trigger._isPositive && !trigger._conditionValues.length
+      && !trigger._conditionTargetIDs.length) memberActivationGroups.add(group);
   }
   const life = Number(t.LiveSettings.find((r) => r._key === "life_base")._value);
   function conditionFor(group, bandId) {
@@ -51,12 +58,14 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
     } else throw new UnsupportedSkillMechanismError(`Unsupported skill condition ${condition?._id}`);
     return condition._isPositive ? positive : !positive;
   }
-  function effects(table, idField, id, level) {
-    if (!id || !level) return [];
+  function effects(family, idField, id, level, sourceCardId, onlySkill) {
+    if (!id || !level || (onlySkill && (onlySkill.sourceCardId !== sourceCardId || onlySkill.skillId !== id || onlySkill.level !== level))) return [];
+    const table = family + "Effect";
     const key = `${table}|${id}|${level}`;
     if (byLevel.has(key)) return byLevel.get(key);
     const rows = t[table].filter((r) => r[idField] === id && r._level === level);
     if (!rows.length) throw new Error(`Missing skill ${id} level ${level}`);
+    requireSkillLevel(rules, family, id, level, sourceCardId);
     byLevel.set(key, rows);
     return rows;
   }
@@ -97,14 +106,14 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
         stepBP: row._effectValue, maximumBP: row._maxEffectValue };
     } else if (row._maxEffectValue) fail('_maxEffectValue');
     if (row._skillEffectType === 2001 && !cumulative) fail('_skillCumulativeConditionID');
-    const startup = kind === 'support' && row._skillTriggerConditionGroup !== 53;
+    const startup = kind === 'support' && !memberActivationGroups.has(row._skillTriggerConditionGroup);
     if (startup && (row._skillEffectType !== 12006 || row._effectExecuteLimitCount !== 1
       || row._skillTriggerConditionGroup !== row._skillConditionGroup
       || conditionFor(row._skillTriggerConditionGroup, 0).kind !== 'constant')) fail('_skillTriggerConditionGroup');
     if (row._effectExecuteLimitCount && !startup) fail('_effectExecuteLimitCount');
     return { ...(release ? { release } : {}), ...(cumulative ? { cumulative } : {}), ...(startup ? { startup: true, executeLimit: 1 } : {}) };
   }
-  return function resolve(draft, mutedCardId = null) {
+  return function resolve(draft, mutedCardId = null, onlySkill = null) {
     return draft.slots.map((slot, slotIndex) => {
       const member = calculator.card(slot.memberCardId, "member");
       const support = calculator.card(slot.supportCardId, "support");
@@ -114,12 +123,12 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
       const supportRank = requireInteger(growth[slot.supportCardId]?.rank ?? 1, "support rank", 1, 5);
       const rank = t.SupportCardRank.find((r) => r._group === support._supportCardRankGroup && r._rank === supportRank);
       if (!rank) throw new Error("Missing support rank");
-      const supportEffects = slot.supportCardId === mutedCardId ? [] : [1, 2].flatMap((i) => effects("SupportSkillEffect", "_supportSkillID",
-        support[`_supportSkillId0${i}`], rank[`_supportSkill0${i}Level`]));
+      const supportEffects = slot.supportCardId === mutedCardId ? [] : [1, 2].flatMap((i) => effects("SupportSkill", "_supportSkillID",
+        support[`_supportSkillId0${i}`], rank[`_supportSkill0${i}Level`], slot.supportCardId, onlySkill));
       let extensionMs = 0;
       const supportTrace = supportEffects.map((r) => {
         const program = mechanism(r, 'support');
-        if ((!program.startup && !program.guardAtMost && r._skillTriggerConditionGroup !== 53) || r._skillTriggerType !== 1
+        if (r._skillTriggerType !== 1
           || ![15000, 12006, 3001, 3003, 2001].includes(r._skillEffectType)) throw new UnsupportedSkillMechanismError(`Unsupported support effect ${r._id}`);
         const active = matches(r._skillConditionGroup, bandId);
         if (dynamic && r._skillEffectType !== 12006 && r._effectLimitCount) throw new UnsupportedSkillMechanismError(`Unsupported support limit ${r._id}`);
@@ -137,7 +146,7 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
             contribution: r._skillEffectType === 15000 ? 'duration_ms' : r._skillEffectType === 3001 ? 'life_recovery' : r._skillEffectType === 3003 ? 'life_guard' : 'judgement_conversion' } : {
             contribution: r._skillEffectType === 15000 ? "duration_ms" : "no_score_change_at_full_life_all_perfect" }) };
       });
-      const memberEffects = effects("LiveSkillEffect", "_liveSkillID", member._liveSkillID, slot.memberCardId === mutedCardId ? 0 : memberLevel);
+      const memberEffects = effects("LiveSkill", "_liveSkillID", member._liveSkillID, slot.memberCardId === mutedCardId ? 0 : memberLevel, slot.memberCardId, onlySkill);
       const liveEffects = memberEffects.map((r) => {
         const program = mechanism(r, 'member');
         if (![2000, 2004].includes(r._skillEffectType) || r._effectLimitCount) throw new UnsupportedSkillMechanismError(`Unsupported live effect ${r._id}`);

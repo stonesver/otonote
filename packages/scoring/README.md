@@ -9,6 +9,8 @@
 
 网站原 `site/src/lib` 路径保留薄转发入口，便于逐步迁移调用方。区服上下文、分享 URL 和页面代码留在网站层。Node 专用入口不能由浏览器导入。
 
+内容编译时写入 `rules.skillSemantics.levels`。队长、普通演出和激奏执行器按生效等级读取同一份判定。只有未适配机制可从搜索候选中排除，数据错误仍需报告。诊断按 `mechanismId` 合并受影响的卡片和等级，适配和回归见[新技能接入流程](../../docs/reference/skill-semantics.md#新技能接入与差异关闭)。
+
 算法版本由 `scoring-rules/model-version.mjs` 声明；规则文件另有 `ruleSetVersion` 和 `sourceReleaseId`。内容清单和排行缓存指纹覆盖实际共享实现。目录迁移没有改变算法版本或数值行为。
 
 离线边界验证：`node --test site/tests/shared-scoring-package.test.mjs`。现有计分、原生回放和 Worker 测试继续通过网站兼容入口验证同一份实现。

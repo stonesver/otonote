@@ -1,4 +1,4 @@
-"""Build an offline, versioned semantic inventory; never writes runtime data.
+"""Shared skill semantics and the versioned offline evidence inventory.
 
 Full Master outputs belong outside the repository. 'complete' means the listed
 fields have a design interpretation, not that a whole skill passed a client run.
@@ -60,7 +60,6 @@ PREDICATES = {
 }
 REASONS = {
     'leader_cumulative_required': '本来源版本尚无累计条件 ID=0 的默认求值依据；保留原码，不从其他版本自动继承倍率 1',
-    'leader_zero_cumulative_runtime_mismatch': 'global build 86 的累计条件 ID=0 返回恒等倍率 1；当前网站执行器却拒绝。需补该分支及搜索上界，不能修改原始 1503 或伪造人数计数器',
     'missing_effects': '只有父定义／卡片引用，没有效果行，不能补成无效果',
     'new_combination_review': '组合未出现在基线快照；登记现有实现／测试证据或补组合回归后再开放自动接入，不等于必然缺实现',
     'ordinary_trigger_adapter': '普通执行器需支持该触发程序；现有路径只接受成员发动或受限开局条件',
@@ -69,10 +68,6 @@ REASONS = {
     'leader_target_adapter': '补队长目标筛选及相应队伍能力计算',
     'ordinary_condition_adapter': '补普通技能资格条件编译',
     'new_lifecycle_combination': '持续触发与时长／解除／预算的新组合需要单独确认',
-    'summary_templates': '接入等级参数、条件／目标、预算及折叠摘要模板',
-    'tag_rules': '接入网站自有标签映射、来源字段和版本；未知机制不推导标签',
-    'score_semantic_adapter': '把语义记录接到计分入口，按请求判定上下文、证据与已知分歧',
-    'team_semantic_adapter': '配队复用计分支持状态，声明候选排除范围并更新缓存／搜索上界',
 }
 CONTRACTS = {
     'leader': '受益成员逐个筛选；目标对象间 OR、对象内非零约束 AND；实际技能分类数组用交集。人数累计另设选择器，每成员只计一次并按上限截断；global build 86 的累计型操作在累计条件 ID=0 时用恒等倍率 1，不创建人数计数器。同一受益成员同分量相加，all 展开三分量。',
@@ -130,6 +125,8 @@ class Inventory:
             kind = {3: 'member', 4: 'effective_judgement', 5: 'mission_section'}.get(r['_skillTargetType'])
             if not kind:
                 issues.add(f'unknown_target_type:{r["_skillTargetType"]}')
+            if r.get('_gekisouMissionType', 0) not in (0, 1, 2, 3):
+                issues.add(f'unknown_target_mission:{r["_gekisouMissionType"]}')
             if r['_liveMusicType']:
                 issues.add('target_live_music_type_semantics')
             if r['_gekisouSkillCategories']:
@@ -211,7 +208,6 @@ class Inventory:
                     'counter': None, 'sourceClient': 'global-1.1.0-86',
                     'evidence': 'leader-cumulative-default-native.json'}
                 info = OPS[op - 500]  # semantic result only; original opcode remains intact
-                adapters.add('leader_zero_cumulative_runtime_mismatch')
             else:
                 issues.add('leader_cumulative_required')
         conditions = [p for program in programs.values() for g in program['anyOf'] for p in g['allOf']]
@@ -303,7 +299,8 @@ class Inventory:
                             'zeroMeans': 'unlimited_for_budgets_only', 'resetProgram': 'budgetReset',
                             'owner': 'performance/source_slot/domain/effect_row', 'consumptionContract': 'budget'},
                 'intervalCounters': [{'conditionId': c['sourceId'], 'unit': c['parameters'][0],
-                    'targets': c['targets'], 'scope': 'effect_instance/section/condition_id'} for c in conditions if c.get('code') == 1030],
+                    'targets': c['targets'], 'scope': 'effect_instance/section/condition_id'}
+                    for c in conditions if c.get('code') == 1030 and len(c['parameters']) == 1],
                 'contractRefs': ['leader' if family == 'LeaderSkill' else 'gekisou' if family.startswith('Gekisou') else 'ordinary', 'counter', 'budget', 'random', 'evidence'],
                 'expressionStatus': 'partial' if issues else 'complete', 'unresolved': sorted(issues),
                 'runtimeAdaptations': sorted(adapters), 'sourceClosureHash': digest(raw_closure), 'raw': row}
@@ -315,12 +312,12 @@ class Inventory:
             for r in self.t[family + 'Effect']:
                 grouped[r[source_key(family)]].append(r)
             ids = set(grouped) | set(self.by.get(family, {}))
-            ids.update(c[field] for c in self.t[card_table] for field in fields if c[field])
+            ids.update(c[field] for c in self.t[card_table] for field in fields if c.get(field))
             for id_ in sorted(ids):
                 refs = []
                 for card in self.t[card_table]:
                     for slot, field in enumerate(fields, 1):
-                        if not card[field] or card[field] != id_:
+                        if not card.get(field) or card[field] != id_:
                             continue
                         levels = list(range(1, 6)) if card_table == 'MemberCard' else sorted({
                             r[f'_gekisouSupportSkill0{slot}Level' if family.startswith('Gekisou') else f'_supportSkill0{slot}Level']
@@ -340,37 +337,105 @@ class Inventory:
                     'levels': sorted({e['level'] for e in effects}),
                     'expressionStatus': 'partial' if unresolved else 'complete', 'unresolved': unresolved,
                     'runtimeAdaptations': sorted({s for e in effects for s in e['runtimeAdaptations']})})
-        return {'sourceVersion': self.version, 'sourceTablesHash': digest(self.t), 'modelVersion': 'skill-semantics-inventory-v4',
+        return {'sourceVersion': self.version, 'sourceTablesHash': digest(self.t), 'modelVersion': 'skill-semantics-inventory-v5',
                 'scope': 'five_skill_families_all_effect_levels_plus_parent_only_and_card_references',
                 'releaseStatus': 'snapshot_records_not_proof_of_release', 'contracts': CONTRACTS, 'skills': records}
 
 
-def combination_shapes(skill):
+def level_shape(skill, level):
     """Parameter-only reuse requires the whole per-level effect combination.
 
     IDs, numerical strengths and selector values vary; operator enums,
     predicate polarity, selector field structure and budget modes do not.
     """
     def selectors(targets):
-        return sorted({json.dumps([s['kind'], sorted(s.get('allOf', {}))]) for s in targets['selectors']})
+        return sorted({json.dumps([s.get('kind'), sorted(s.get('allOf', {}))]) for s in targets['selectors']})
 
     def effect_shape(e):
-        return {'operation': e['operation']['code'], 'phase': e['timing']['phase'],
+        unknown = [reason for reason in e['unresolved'] if reason.startswith(('unmapped_', 'unknown_target_'))]
+        return {**({'unknownFields': unknown} if unknown else {}),
+                'operation': e['operation']['code'], 'phase': e['timing']['phase'],
                 'enumValue': e['operation']['value'] if e['operation']['unit'] in ['judgement_code', 'result_code_one_based'] else None,
                 'targets': selectors(e['targets']),
                 'conditions': {role: [[(c.get('code'), c.get('positive'), len(c.get('parameters', [])), selectors(c.get('targets', {'selectors': []})))
                                       for c in g['allOf']] for g in p['anyOf']] for role, p in e['conditions'].items()},
-                'lifetime': [e['lifetime']['mode'], e['lifetime']['triggerType']],
+                'lifetime': [e['lifetime']['mode'], e['lifetime']['triggerType'], bool(e['lifetime']['durationSeconds'])],
                 'budgets': [bool(e['budgets']['activationLimit']), bool(e['budgets']['perActivationEffectLimit'])],
-                'cumulative': [e['cumulative'].get('code'), selectors(e['cumulative'].get('targets', {'selectors': []}))] if e['cumulative'] else None,
+                'cumulative': [e['cumulative'].get('code'), selectors(e['cumulative'].get('targets', {'selectors': []})),
+                               bool(e['cumulative'].get('countCap')), bool(e['operation']['maximumValue'])] if e['cumulative'] else None,
                 'cumulativeEvaluation': e['cumulativeEvaluation']['mode'] if e['cumulativeEvaluation'] else None}
 
-    return {digest([skill['family'], [effect_shape(e) for e in skill['effects'] if e['level'] == level]]) for level in skill['levels']}
+    parent = skill['parent'] or {}
+    return {'family': skill['family'], 'mission': parent.get('_gekisouMissionType'),
+            'executionTiming': parent.get('_gekisouSupportSkillExecTiming'),
+            'effects': [effect_shape(e) for e in skill['effects'] if e['level'] == level]}
+
+
+def combination_shapes(skill):
+    return {mechanism_id(skill, level) for level in skill['levels']}
+
+
+def mechanism_id(skill, level):
+    return digest(level_shape(skill, level))[:24]
+
+
+# Additional reviewed combinations outside the fixed reference release. Keys are
+# produced by level_shape, never by hashing card IDs or an entire Master row.
+REVIEWED_COMBINATIONS = {
+    '34d5b86378a391ce434cdf42': 'performance: attribute + band',
+    '6b0dc5eff956cb1f22df3017': 'visual: attribute + band',
+    '300f90e292e098740f70b94c': 'technic: attribute + band',
+    '27bbff46e383e1f219416d6a': 'performance: band + attribute',
+    'f5ebeb1f02a68f9e9486b43c': 'visual: band + attribute',
+    'ca709d0783e1a23208275c30': 'technic: band + attribute',
+    '012c47fab8da609a67b8e58b': 'technic and visual: band + attribute',
+    'b9b9b37c9dabb5cadab65417': 'visual: band + member mission',
+    '2f7505b1663835026745bd89': 'technic: band + member mission',
+    '2f8f329fe44707add3e6a63f': 'performance: band + member mission',
+    '73f0d8860b694e77a4fad85d': 'all components: band + member mission',
+    '093bc7e73d5f114291159b4a': 'technic: band + attribute count',
+    '9c702e6cd3f9caa39f9827cc': 'visual: band + attribute count',
+    '00c8613934c92281ad731deb': 'visual: band + mission count',
+    'c739b79c2d32f3fab6c94533': 'performance: mission, verified identity without counter',
+    '172f933ce1ed027fcc30c008': 'judgement bonus with release',
+    'bfef848fda26e1a63afabfc8': 'paired judgement conversion',
+    '528b4f1b4bf786d34107003c': 'band branches: cumulative score',
+    '42647c2371de99d904fa6aa1': 'band branches: startup conversion',
+    '65bd6d4aaef15a31285dfba0': 'band branches: one-shot life guard',
+    'a5da9515132237aa5f1e6a1c': 'timed LUCK gauge + damage reduction',
+    'e5ea441e4641e0efd8377b0e': 'section LUCK gauge + damage reduction',
+    '66dc1fbfd3c7f06131b71d60': 'timed COMBO gain + damage reduction',
+    '122fbdf3dc836914307c08a2': 'section COMBO gain + damage reduction',
+    'f562648e838443a2c5edd8e1': 'timed JUST gain + damage reduction',
+    '277d0da8b38fb57b2b77e453': 'section JUST gain + damage reduction',
+}
+
+
+def reviewed_shapes(baseline):
+    return set(REVIEWED_COMBINATIONS).union(*(combination_shapes(s) for s in baseline['skills']
+                                              if s['expressionStatus'] == 'complete' and not s['runtimeAdaptations']))
+
+
+def level_decision(skill, level, known):
+    effects = [e for e in skill['effects'] if e['level'] == level]
+    key = mechanism_id(skill, level)
+    gaps = {reason for e in effects for reason in e['unresolved']}
+    if 'missing_parent_definition' in skill['unresolved']:
+        gaps.add('missing_parent_definition')
+    reasons = gaps | {reason for e in effects for reason in e['runtimeAdaptations']}
+    if not reasons and key not in known:
+        reasons.add('new_combination_review')
+    decision = dict(mechanismId=key, status='blocked' if reasons else 'conditional',
+                    reasonCodes=sorted(reasons), unresolved=sorted(gaps),
+                    operations=[e['operation']['name'] for e in effects])
+    if any(e['cumulativeEvaluation'] for e in effects):
+        decision['identityWithoutCondition'] = True
+    return decision
 
 
 def annotate(snapshot, baseline, combination_review=None):
     old = {s['key']: s for s in baseline['skills']}
-    known_shapes = set().union(*(combination_shapes(s) for s in baseline['skills'] if s['expressionStatus'] == 'complete'))
+    known_shapes = reviewed_shapes(baseline)
     receipt = combination_review or {}
     hashes = receipt.get('codeAndTestHashes', {})
     fresh = bool(hashes) and receipt.get('sourceVersion') == snapshot['sourceVersion'] and all(
@@ -387,7 +452,10 @@ def annotate(snapshot, baseline, combination_review=None):
         unknown = bool(skill['unresolved'])
         runtime = skill['runtimeAdaptations']
         # Novel combinations remain reviewable even when all atomic fields have names.
-        review = [] if identical or unknown or combination_shapes(skill) <= known_shapes else ['new_combination_review']
+        decisions = {str(level): level_decision(skill, level, known_shapes) for level in skill['levels']}
+        skill['levelDecisions'] = decisions
+        review = ['new_combination_review'] if any('new_combination_review' in d['reasonCodes']
+                                                  for d in decisions.values()) else []
         proof = reviewed.get(skill['key'])
         bound_proof = bool(proof and proof.get('cases', 0) > 0 and
                            proof.get('sourceClosureHashes') == [e['sourceClosureHash'] for e in skill['effects']])
@@ -405,8 +473,6 @@ def annotate(snapshot, baseline, combination_review=None):
                        'scope': 'same_path_parameter_inference' if skill['skillId'] == 12 else 'Lv5_direct_other_levels_same_path' if skill['skillId'] == 13 else 'all_5_levels_both_orders_within_300_update_fixture',
                        'fixture': 'gekisou-combo-threshold-native.json' if skill['skillId'] in [12, 13] else 'gekisou-life-combo-native.json',
                        'versionRelation': 'same_snapshot' if snapshot['sourceVersion'] == 'global-1.0.1-25-code-v6' else 'identical_data_not_new_client_verification'}]
-        if not native and skill['family'] == 'GekisouSkill' and skill['skillId'] in NATIVE_CLOSURES:
-            review.append('changed_combo_closure')
         skill['evidence'] = {'dataDeclared': True, 'implementationMapping': 'source_inspected_not_full_skill_execution',
                              'nativeFieldEvidence': native, 'wholeSkillClientVerification': 'not_claimed',
                              'generalBoundary': 'mixed_scheduler_and_cross_version_client_evidence_scoped_separately'}
@@ -422,21 +488,24 @@ def annotate(snapshot, baseline, combination_review=None):
         if bound_proof:
             skill['evidence']['combinationAudit'] = proof
         score_status = 'blocked' if unknown or runtime or review else 'conditional'
+        # The offline report includes unpublished rows. Only referenced levels
+        # enter the production projection, independent of local proof files.
+        skill['projectionEligible'] = bool(skill['references'] and decisions)
         skill['consumers'] = {
-            'summary': {'status': 'partial' if unknown else 'derivable', 'integrated': False,
-                        'missing': ['summary_templates'] + skill['unresolved']},
-            'tags': {'status': 'partial' if unknown else 'derivable', 'integrated': False,
-                     'missing': ['tag_rules'] + skill['unresolved']},
-            'score': {'status': score_status, 'integrated': False,
-                      'missing': ['score_semantic_adapter'] + skill['unresolved'] + runtime + review,
+            'summary': {'status': 'partial' if unknown else 'derivable',
+                        'missing': skill['unresolved']},
+            'tags': {'status': 'partial' if unknown else 'derivable',
+                     'missing': skill['unresolved']},
+            'score': {'status': score_status,
+                      'missing': skill['unresolved'] + runtime + review,
                       'context': ['formation/growth', 'chart_and_mode', 'effective_judgements_or_raw_timing', 'clock/skill_order/random/rank_when_applicable']},
-            'team': {'status': score_status, 'integrated': False,
-                     'missing': ['team_semantic_adapter'] + skill['unresolved'] + runtime + review,
+            'team': {'status': score_status,
+                     'missing': skill['unresolved'] + runtime + review,
                      'scope': 'per_candidate; excluded_candidates_preclude_full_pool_optimum'},
         }
         for consumer in skill['consumers'].values():
             consumer['missingDetails'] = {code: describe(code) for code in consumer['missing']}
-        skill['onboarding'] = 'mechanism_confirmation' if unknown else 'runtime_adaptation' if runtime else 'combination_review' if review else 'verified_existing_implementation' if confirmed else 'parameter_import_candidate_after_consumer_integration'
+        skill['onboarding'] = 'mechanism_confirmation' if unknown else 'runtime_adaptation' if runtime else 'combination_review' if review else 'verified_existing_implementation' if confirmed else 'parameter_reuse'
         skill['tagsPreview'] = sorted({e['operation']['label'] for e in skill['effects'] if e['operation']['name'] != 'unresolved'} | {
             PREDICATES[c['code']] for e in skill['effects'] for p in e['conditions'].values() for g in p['anyOf'] for c in g['allOf'] if c.get('code') in PREDICATES})
     snapshot['coverage'] = coverage(snapshot['skills'])
@@ -516,7 +585,7 @@ def write_outputs(snapshots, output):
                f"被卡片引用的定义 {cov['referencedDefinitions']}，其中完整 {cov['completeReferencedDefinitions']}；按留影 rank 等级可达效果 {cov['reachableEffects']}。这些记录不构成已上线卡片清单。", '',
                '| 类别 | 定义 | 完整 | 效果行 | 被引用定义 |', '| --- | ---: | ---: | ---: | ---: |']
         md += [f"| {FAMILIES[k][0]} | {v['definitions']} | {v['complete']} | {v['effects']} | {v['referenced']} |" for k, v in cov['families'].items()]
-        md += ['', '### 消费方与接入路线', '', '全部消费方的统一语义接入均未实施；下表是设计可用性，不是线上支持率。', '']
+        md += ['', '### 消费方与接入路线', '', '下表汇总各定义的离线核对结果。网站按实际引用等级读取 levelDecisions，并执行运行时校验。', '']
         md += [f"- {c}：{json.dumps(v, ensure_ascii=False)}" for c, v in cov['consumers'].items()]
         md += ['', '接入路线：' + json.dumps(cov['onboarding'], ensure_ascii=False), '', '### 缺口（同一技能可命中多项）', '']
         md += [f'- `{k}`：{v} 个定义；{describe(k)}' for k, v in sorted(cov['issuesByDefinition'].items())]
@@ -530,7 +599,7 @@ def write_outputs(snapshots, output):
                 md.append(f"| {s['key']} | {p['status']} | {','.join(map(str, p['levels']))} | {p['effectRows']} | {p['cases']} | {'; '.join(p['checks'])} |")
         md += ['', '### 逐技能索引', '', '| 技能 | 完整表达 | 引用卡片 ID | 摘要/标签 | 计分/配队 | 缺口 |', '| --- | --- | --- | --- | --- | --- |']
         for s in snap['skills']:
-            md.append(f"| {s['key']} | {s['expressionStatus']} | {','.join(str(r['cardId']) for r in s['references']) or '无'} | {s['consumers']['summary']['status']} | {s['consumers']['score']['status']} | {'; '.join(s['unresolved'] + s['runtimeAdaptations'] + s['mechanismReview']) or '统一消费方接入、上下文判定'} |")
+            md.append(f"| {s['key']} | {s['expressionStatus']} | {','.join(str(r['cardId']) for r in s['references']) or '无'} | {s['consumers']['summary']['status']} | {s['consumers']['score']['status']} | {'; '.join(s['unresolved'] + s['runtimeAdaptations'] + s['mechanismReview']) or '按等级与请求上下文判定'} |")
         md += ['', '### 代表技能语义展开', '']
         examples = {'LeaderSkill:53', 'LeaderSkill:63', 'LeaderSkill:64', 'LeaderSkill:65', 'LeaderSkill:90088', 'LeaderSkill:90089', 'LeaderSkill:90090', 'LeaderSkill:90124', 'LiveSkill:1', 'SupportSkill:61', 'GekisouSkill:13', 'GekisouSkill:16', 'GekisouSkill:18', 'GekisouSkill:19', 'GekisouSkill:24', 'GekisouSupportSkill:76'}
         for s in snap['skills']:
@@ -541,7 +610,6 @@ def write_outputs(snapshots, output):
             if not s['effects']:
                 md += ['- 父定义存在，效果数据缺失；保留为空缺，不推定为无效果。']
             md += ['']
-    md += ['## 通用消费方适配', ''] + [f'- `{k}`：{REASONS[k]}' for k in ['summary_templates', 'tag_rules', 'score_semantic_adapter', 'team_semantic_adapter']]
     (output / 'inventory.md').write_text('\n'.join(md) + '\n')
 
 

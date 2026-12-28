@@ -30,7 +30,7 @@ def observation(version='1.0.4', resource='1.0.0.300/' + 'a' * 32):
 
 
 class JpUpdateSafetyTests(unittest.TestCase):
-    def test_operational_changes_do_not_invalidate_but_unknown_tools_do(self):
+    def test_only_reviewed_operations_and_browser_tests_are_excluded(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             for name in ('tools/jp_update.py', 'analysis/crypto/decrypt_master.py',
@@ -46,19 +46,38 @@ class JpUpdateSafetyTests(unittest.TestCase):
                     self.assertEqual(fingerprint(), baseline, name)
                     path.write_text('another operational change')
                     self.assertEqual(fingerprint(), baseline, name)
-                (root / 'tools/new_converter.py').write_text('new production helper')
-                self.assertNotEqual(fingerprint(), baseline)
+                for name in ('tools/new_converter.py', 'tools/new_browser_regression.cjs',
+                             'tools/subdir/workbench_browser_regression.cjs'):
+                    path = root / name
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text('new production helper')
+                    self.assertNotEqual(fingerprint(), baseline, name)
+                    path.unlink()
 
-    def test_excluded_operations_are_not_dependencies_of_included_python_sources(self):
+    def test_excluded_tools_are_not_dependencies_of_python_or_js_producers(self):
         import ast
+        import re
         from tools.jp_update import FINGERPRINT_ROOTS
         root = Path(__file__).resolve().parents[1]
-        modules = {name[:-3].replace('/', '.') for name in NON_PRODUCTION_FILES}
+        modules = {name[:-3].replace('/', '.') for name in NON_PRODUCTION_FILES if name.endswith('.py')}
+        imports_to_avoid = modules | {name.rsplit('.', 1)[-1] for name in modules}
+        # Match literal filenames in relative imports, path joins and subprocess commands.
+        names = {Path(name).name for name in NON_PRODUCTION_FILES}
+        reference = re.compile(r'\b(?:' + '|'.join(map(re.escape, sorted(names | modules))) + r')\b')
         for directory in FINGERPRINT_ROOTS:
-            for path in (root / directory).rglob('*.py'):
+            for path in (root / directory).rglob('*'):
+                if path.suffix not in ('.py', '.js', '.mjs', '.cjs'):
+                    continue
                 if path.relative_to(root).as_posix() in NON_PRODUCTION_FILES:
                     continue
+                if path.suffix != '.py':
+                    self.assertNotRegex(path.read_text(), reference, str(path))
+                    continue
                 tree = ast.parse(path.read_text())
+                if path == root / 'tools/jp_update.py':
+                    # Ignore only the declaration of the exclusions themselves.
+                    tree.body = [stmt for stmt in tree.body if not (
+                        isinstance(stmt, ast.Assign) and ast.unparse(stmt.targets[0]) == 'NON_PRODUCTION_FILES')]
                 for node in ast.walk(tree):
                     imports = set()
                     if isinstance(node, ast.Import):
@@ -70,11 +89,9 @@ class JpUpdateSafetyTests(unittest.TestCase):
                             module = '.'.join((*parts, module)).rstrip('.')
                         imports.add(module)
                         imports.update(module + '.' + alias.name for alias in node.names)
-                    elif isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id == 'frozenset'):
-                        # Also cover literal importlib and subprocess invocations.
-                        imports.update(child.value for child in ast.walk(node)
-                                       if isinstance(child, ast.Constant) and isinstance(child.value, str))
-                    self.assertFalse(imports & (modules | NON_PRODUCTION_FILES), str(path))
+                    elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                        self.assertNotRegex(node.value, reference, str(path))
+                    self.assertFalse(imports & imports_to_avoid, str(path))
 
     def test_cli_emits_one_json_receipt_despite_extraction_progress(self):
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -116,6 +133,8 @@ class JpUpdateSafetyTests(unittest.TestCase):
             names = ('tools/jp_update.py', 'tools/current_content_inputs.py',
                      'tools/current_content_media.py', 'tools/current_bgm_inputs.py',
                      'tools/release_candidates.py', 'tools/content_derivatives.mjs',
+                     'tools/publication_review.py', 'tools/r2_shared_media.py', 'tools/r2_charts.py',
+                     'tools/project_formal_charts.mjs', 'tools/performance_browser_gate.cjs',
                      'analysis/crypto/decrypt_master.py',
                      'packages/scoring/scoring-engine.mjs',
                      'packages/scoring/data/formal-scoring-rules.json',

@@ -984,6 +984,10 @@ class ArenaTeamWorkbench extends HTMLElement {
         : '已完成本次候选探索，多批抽样推荐一致。';
       detailNotes.push(`${reasonText} 完成范围为本次候选及已展开的替换方案，不代表全组合最优。`);
     }
+    if (report.excludedSkills?.length) {
+      chips.push('部分技能暂不支持');
+      detailNotes.push('配队已跳过暂不支持的技能。仅队长技能受限的成员仍可担任队员。');
+    }
     if (report.omitted.length) {
       chips.push(`排除 ${report.omitted.length} 队`);
       detailNotes.push(`${report.omitted.length} 队含暂未支持的技能，未参与比较。`);

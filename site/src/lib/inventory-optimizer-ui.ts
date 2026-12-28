@@ -184,7 +184,7 @@ export function setupInventoryOptimizer(workbench: OptimizerWorkbench,{createSco
           q('[data-search-diagnostics]').textContent+=' '+details.join('；');
         }
         if(!r.results.length)progress.textContent+=ui(r.status==='cancelled'?' 尚未完成任何队伍的精算；请重新开始。':r.scoringCoverage?.complete===false?' 当前条件下没有可完整计算的队伍。':' 未找到满足约束的队伍。');
-        if(!['practical','planning'].includes(r.searchMethod??''))q('[data-search-diagnostics]').textContent=ui(`剩余上界 ${format(r.upperBound)}，与当前最佳差 ${format(r.optimalityGap)}；待排查分支 ${r.checkpoint?.frontier?.length??0}。`);
+        if(r.scoringCoverage?.complete!==false&&!['practical','planning'].includes(r.searchMethod??''))q('[data-search-diagnostics]').textContent=ui(`剩余上界 ${format(r.upperBound)}，与当前最佳差 ${format(r.optimalityGap)}；待排查分支 ${r.checkpoint?.frontier?.length??0}。`);
         q('[data-search-limits]').textContent=ui(scopeSummary(resolved)+'。'+(r.warnings??[]).join(' '));
         renderOptimizerResults(workbench,r.results,{mode,objective});
         if(r.scoringCoverage?.complete===false&&!r.results.length)q('[data-results-empty]').hidden=true;

@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 from tools.build_formal_scoring_rules import ROOT, TABLES, project_tables
+from tools.skill_semantics import project_skill_semantics
 
 BASELINE = ROOT / 'packages/scoring/data/formal-scoring-rules.json'
 # No implemented calculator consumes this retired table. Preserve and validate
@@ -64,7 +65,17 @@ def project_trial_rows(name, rows):
     return [{key: row[key] for key in fields} for row in rows]
 
 
-def bind_scoring_rules(master: Path, release: str, baseline=None):
+def bind_source_scoring_rules(root, source):
+    """Bind native exceptions only to a known edition, version and build."""
+    version = None
+    if source.get('manifest'):
+        from tools.build_site_catalog import BuildContext
+        context = BuildContext.from_manifest(root / source['manifest'], region=source['region'])
+        version = f"{context.region}-{context.release['versionName']}-{context.release['versionCode']}"
+    return bind_scoring_rules(root / source['masterRoot'], source['contentReleaseId'], client_version=version)
+
+
+def bind_scoring_rules(master: Path, release: str, baseline=None, *, client_version=None):
     """Reuse the implemented model with current parameters, independently of releases.
 
     Master hashes identify inputs, not changes in native mechanics. Content
@@ -119,6 +130,7 @@ def bind_scoring_rules(master: Path, release: str, baseline=None):
     rules = deepcopy(base)
     rules.update(sourceReleaseId=release, verificationStatus='reference_compatible',
                  tables=tables, masterSha256=hashes,
+                 skillSemantics=project_skill_semantics(tables, release, client_version=client_version),
                  ruleSetVersion='ournotes-scoring-model-v1',
                  referenceProfile={'sourceReleaseId':base['sourceReleaseId'],
                      'nativeSha256':base['nativeSha256'], 'modelId':'ournotes-scoring-model-v1',

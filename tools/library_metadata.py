@@ -24,7 +24,7 @@ def business_fields(value):
         return {k: business_fields(v) for k, v in value.items() if k not in {
             "name", "description", "descriptionTemplate", "renderedSummary", "highestSummary", "effectName",
             "label", "sourceReleaseId", "sourceReleaseIds", "contentReleaseId", "interpretationStatus", "publicationReason", "iconEvidence",
-            "relatedCardIds", "previewUrl", "containerPath", "bandName"}}
+            "skillReview", "supportOperations", "relatedCardIds", "previewUrl", "containerPath", "bandName"}}
     return value
 
 

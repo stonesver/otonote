@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { syntheticReplayChart } from './fixtures/synthetic-replay-chart.mjs';
 import { createTeamDraft } from '../src/lib/team-draft.mjs';
 import { createPerformanceTemplate, validatePerformance, createPerformanceSongCalculator } from '../src/lib/scoring-rules/formal-performance-replay.mjs';
 import { createFormalSongCalculator } from '../src/lib/scoring-rules/formal-song-score.mjs';
 import { createLifeReplay, applyLifeCommand, createComboReplay } from '../src/lib/scoring-rules/formal-performance-state.mjs';
 
 const read = name => JSON.parse(readFileSync(new URL(name, import.meta.url)));
-const rules = read('../src/data/formal-scoring-rules.json');
-const chart = read('../public/data/music-charts/music-chart-10000103.json');
+const rules = read('../../packages/scoring/data/formal-scoring-rules.json');
+const chart = process.env.OTONOTE_REPLAY_CHART
+  ? JSON.parse(readFileSync(process.env.OTONOTE_REPLAY_CHART))
+  : syntheticReplayChart();
 const native = read('./fixtures/formal-performance-state-native.json');
 const draft = () => createTeamDraft({ slots: [1,2,3,4,5].map(id => ({ memberCardId: `member-card-${id}`, supportCardId: `support-card-${id}` })),
   selectedSongId: chart.trackId, selectedDifficulty: chart.difficulty, modifiers: { tgwCardRank: 2 } });
@@ -41,7 +44,8 @@ test('life command arithmetic, late-prefix cache and combo states reproduce inta
   }
 });
 
-test('explicit AP fixed order matches existing full sweep at every supported ideal frame rate', () => {
+test('explicit AP fixed order matches existing full sweep at every supported ideal frame rate', t => {
+  t.diagnostic(process.env.OTONOTE_REPLAY_CHART ? 'Local replay chart' : 'Synthetic 768-note replay chart');
   for (const frameRate of [30,60,120]) {
     const d = draft(), ap = createFormalSongCalculator(rules,chart,{frameRate}).calculate(d);
     const p = createPerformanceTemplate(rules,chart,{frameRate});p.skillOrder = ap.bestOrder;

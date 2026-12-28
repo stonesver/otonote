@@ -1028,6 +1028,7 @@ def build_catalog(
     sealed_textures: Mapping[str, Any] | None = None,
     sealed_audio: Mapping[str, Any] | None = None,
     generated_at: str | None = None,
+    skill_semantics: Mapping[str, Any] | None = None,
 ) -> SiteProjectionBuild:
     if build_context is None:
         raise CatalogError(
@@ -1209,6 +1210,7 @@ def build_catalog(
             master_root,
             release_id,
             icon_asset_ids,
+            skill_semantics=skill_semantics,
         )
         game_database = game_build.database
         global_systems = (

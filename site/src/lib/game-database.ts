@@ -56,10 +56,14 @@ export interface SkillEffect {
   interpretationStatus: InterpretationStatus;
 }
 
+export type SkillReview = "mechanism" | "scoring";
+
 export interface SkillLevel {
   level: number;
   effects: SkillEffect[];
   renderedSummary: string;
+  skillReview?: SkillReview;
+  supportOperations?: string[];
   materialRequirements: MaterialRequirement[];
 }
 
@@ -85,6 +89,7 @@ export interface SkillDefinition {
 }
 
 export interface SkillIndexRecord extends EditionRecord {
+  skillReviews?: SkillReview[];
   contentIdentity?:string;
   id: string;
   masterId: number;

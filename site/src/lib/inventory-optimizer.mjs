@@ -14,6 +14,53 @@ export { gekisouPlacements } from "./scoring-rules/formation-placements.mjs";
 import { createCandidateEvaluator } from "./formation-candidate-evaluator.mjs";
 import { SearchQueue } from "./scoring-rules/search-queue.mjs";
 import { createOrdinaryScoreBound } from '../../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
+import { compileGekisouEffects } from '../../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs';
+import { requireSkillLevel, skillMechanismIssue, skillReferences } from '../../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
+
+export function* blockedSkillIssues(rules, input, missions) {
+  if (!rules.skillSemantics) return;
+  for (const id of [...input.inventory.memberCardIds, ...input.inventory.supportCardIds]) {
+    for (const { family, skillId, level, missionType } of skillReferences(rules, id, input.draft.modifiers.growth?.[id])) {
+      if (missionType != null && !missions.includes(missionType)) continue;
+      if (family === 'LeaderSkill' && input.constraints.leaderId && id !== input.constraints.leaderId) continue;
+      try { requireSkillLevel(rules, family, skillId, level, id); }
+      catch (error) { yield skillMechanismIssue(error); }
+    }
+  }
+}
+
+// Arena and trial seeds inspect single cards before they have a complete
+// matching. Filter only the skills in use and keep fixed teams out of here.
+export function supportedSkillPool(rules, input, missions) {
+  const excludedSkills = [...blockedSkillIssues(rules, input, missions)];
+  if (!excludedSkills.length) return input;
+  const blockedCards = new Set(), blockedLeaders = new Set();
+  for (const { family, sourceCardId } of excludedSkills) {
+    (family === 'LeaderSkill' ? blockedLeaders : blockedCards).add(sourceCardId);
+  }
+  const memberCardIds = input.inventory.memberCardIds.filter(id => !blockedCards.has(id));
+  const supportCardIds = input.inventory.supportCardIds.filter(id => !blockedCards.has(id));
+  const leaderIds = memberCardIds.filter(id => !blockedLeaders.has(id));
+  if (!leaderIds.length || memberCardIds.length < 5 || supportCardIds.length < 5) {
+    throw Error('部分技能暂不支持，剩余卡牌无法按当前条件组队。');
+  }
+  return { ...input, inventory: { ...input.inventory, memberCardIds, supportCardIds }, leaderIds, excludedSkills };
+}
+
+// An unsupported leader can still participate in any other slot. Keep the
+// original inventory and never replace an explicitly required leader.
+export async function supportedLeaderIds(calculator, input, unsupported, { signal, yieldControl } = {}) {
+  const leaders = [];
+  for (const leader of input.constraints.leaderId ? [input.constraints.leaderId] : input.inventory.memberCardIds) {
+    if (signal?.aborted) break;
+    const slots = emptySlots();
+    slots[2].memberCardId = leader;
+    try { calculator.calculateSlot({ ...input.draft, slots }, 2); leaders.push(leader); }
+    catch (error) { unsupported.push({ sourceCardId: leader, ...skillMechanismIssue(error) }); }
+    await yieldControl?.();
+  }
+  return leaders;
+}
 
 export function compareScoredFormations(candidate, baseline) {
   if (!baseline) return null;
@@ -163,22 +210,34 @@ export async function optimizeInventory({ rules, draft, scope = "selected", inve
   const inputHash = stableSnapshotHash({ input, objective, mode, scenario: song?.scenario, topN, chartHash: song?.timeline.chartHash,
     placementSearchVersion: 1, boundVersion: 4, ruleSetVersion: rules.ruleSetVersion, rulesHash: stableSnapshotHash(rules) });
   if (checkpoint && (checkpoint.inputHash !== inputHash || checkpoint.schemaVersion !== 1)) throw new Error("checkpoint input_mismatch");
-  const models = await compilePairingModels(rules, input, { signal, yieldControl, onProgress });
+  const unsupportedLeaders = [], unsupportedPairs = [];
+  const leaderIds = await supportedLeaderIds(calculator, input, unsupportedLeaders, { signal, yieldControl });
+  const models = await compilePairingModels(rules, input, { signal, yieldControl, onProgress, leaderIds });
   if (!models) return { status: "cancelled", results: [], evaluated: 0, warnings: [], optimality: "incomplete", upperBound: null, optimalityGap: null, topNComplete: false };
   const modelById = new Map(models.map((m) => [m.leader, m]));
   let factorBound = 1;
   const pairSkills = new Map();
   if (song) {
     const resolve = createFormalSkillResolver(rules), resolveJust = createFormalSkillResolver(rules, { judgement: 6 }), maxima = [];
+    const music = mode === "gekisou" && rules.tables.LiveMusic.find(row => `music-${row._id}` === song.timeline.trackId);
+    const missions = music && [music._gekisouMission1, music._gekisouMission2, music._gekisouMission3];
     // Every start AND removal is bounded by adding the absolute command value.
     // This intentionally loose float32 bound covers rounding history after end.
     for (const member of input.inventory.memberCardIds) {
       let max = 0;
       for (const support of input.inventory.supportCardIds) {
-        const skill = resolve({ slots: [{ memberCardId: member, supportCardId: support }], modifiers: input.draft.modifiers })[0];
+        const pair = { slots: [{ memberCardId: member, supportCardId: support }], modifiers: input.draft.modifiers };
+        let skill, justEffects;
+        try {
+          skill = resolve(pair)[0];
+          justEffects = missions ? resolveJust(pair)[0].liveEffects : [];
+          if (missions) compileGekisouEffects(rules, pair, false, missions, calculator);
+        } catch (error) {
+          unsupportedPairs.push({ ...pair.slots[0], ...skillMechanismIssue(error) });
+          continue;
+        }
         pairSkills.set(keyOf(member, support), skill);
         const effects = skill.liveEffects;
-        const justEffects = mode === "gekisou" ? resolveJust({ slots: [{ memberCardId: member, supportCardId: support }], modifiers: input.draft.modifiers })[0].liveEffects : [];
         const sum = effects.filter((e, i) => e.active || justEffects[i]?.active).reduce((s, e) => s + Math.abs(Math.fround(Math.floor(Math.fround(e.rate * 100000)) / 100000)), 0);
         max = Math.max(max, sum);
       }
@@ -188,7 +247,9 @@ export async function optimizeInventory({ rules, draft, scope = "selected", inve
     // Ten starts/ends at most per currently supported member (two effects each).
     // Factor > any reachable sum, including a generous float32 rounding margin.
     factorBound = Math.fround((1 + 2 * maxima.sort((a, b) => b - a).slice(0, 5).reduce((a, b) => a + b, 0)) * 1.0001);
+    if (unsupportedPairs.length) for (const model of models) model.edges = model.edges.filter(edge => pairSkills.has(edge.key));
   }
+  const covered = !unsupportedLeaders.length && !unsupportedPairs.length;
   const boundCache = new Map();
   const ordinaryBound = song && mode === 'ordinary' ? createOrdinaryScoreBound({ song, pairSkills,
     legacyFactor: factorBound, input, metric: metric[objective] }) : null;
@@ -273,19 +334,22 @@ export async function optimizeInventory({ rules, draft, scope = "selected", inve
     }
     prune();
     onProgress?.({phase:"search",completed:evaluated,frontier:frontier.length,concurrency:batchSize,
-      best:results[0]?.value??null,upperBound:Math.max(results[0]?.value??0,remainingBound()),
+      best:results[0]?.value??null,upperBound:covered ? Math.max(results[0]?.value??0,remainingBound()) : undefined,
       // A small live preview, never the entire growing search frontier.
       bestCandidate:results[0]??null});
     await yieldControl();
   }
-  const complete = frontier.length === 0;
-  const upperBound = Math.max(results[0]?.value ?? 0, remainingBound());
-  return { status: complete ? (results.length ? "completed" : "no_feasible_formation") : signal?.aborted ? "cancelled" : "budget_exhausted", objective, mode,
+  const finished = frontier.length === 0;
+  const complete = covered && finished;
+  const upperBound = covered ? Math.max(results[0]?.value ?? 0, remainingBound()) : null;
+  return { status: finished ? (results.length || !covered ? "completed" : "no_feasible_formation") : signal?.aborted ? "cancelled" : "budget_exhausted", objective, mode,
     searchScope: scope, inputHash, sourceReleaseId: rules.sourceReleaseId, ruleSetVersion: rules.ruleSetVersion,
     optimality: complete ? (results.length ? (mode === "gekisou" && song ? "best_within_simulation" : "proven_within_model") : "infeasible") : "incomplete", topNComplete: complete, upperBound,
-    optimalityGap: results.length ? upperBound - results[0].value : null,
-    evaluated, baseline, baselineResult, results, warnings: [...input.assumptions, ...(song?.timeline.warnings ?? [])],
-    ...(complete ? {} : { checkpoint: { schemaVersion: 1, inputHash, evaluated,
+    optimalityGap: results.length && covered ? upperBound - results[0].value : null,
+    scoringCoverage: { complete: covered, unsupportedLeaders, unsupportedPairs },
+    evaluated, baseline, baselineResult, results, warnings: [...input.assumptions, ...(song?.timeline.warnings ?? []),
+      ...(!covered ? ['部分卡片配对暂无法计算，结果只覆盖可完整计算的队伍。'] : [])],
+    ...(finished ? {} : { checkpoint: { schemaVersion: 1, inputHash, evaluated,
       results: results.map(({ id, draft, delta }) => ({ id, draft, delta })),
       frontier: frontier.snapshot().map(({ leader, required, forbidden }) => ({ leader, required, forbidden })) } }) };
 }

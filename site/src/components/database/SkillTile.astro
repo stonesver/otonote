@@ -3,6 +3,7 @@ import EditionBadge from "../EditionBadge.astro";
 import {activeReleaseContext} from "../../lib/release-context";
 import ArchiveImage from "../ArchiveImage.astro";
 import { databaseHref, plainDescription } from "../../lib/database-display";
+import { skillReviewLabel } from "../../lib/card-skill-filtering.mjs";
 import {
   getSkillTarget,
   skillKindLabel,
@@ -57,6 +58,7 @@ const search = [
   data-live-type={skillFacets["live-type"]?.join(",")}
   data-gekisou-type={skillFacets["gekisou-type"]?.join(",")}
   data-gekisou-effect={skillFacets["gekisou-effect"]?.join(",")}
+  data-skill-review={skillFacets["skill-review"]?.join(",")}
   data-effects={effects.map(([type]) => type).join(",")}
   data-targets={targetIds
     .map(getSkillTarget)
@@ -81,6 +83,7 @@ const search = [
       <span>{skillKindLabel(skill.kind)}</span><EditionBadge record={skill} />
     </div>
     <h2 id={`${skill.id}-title`}>{skill.name}</h2>
+    {skill.skillReviews?.map(review => <span class="ui-tag ui-tag--warning">{skillReviewLabel(review, activeReleaseContext.locale)}</span>)}
   </div>
   <p class="db-tile-summary">{plainDescription(skill.highestSummary) || "该技能当前没有等级效果记录。"}</p>
   <footer class="db-tile-foot">

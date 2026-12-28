@@ -42,14 +42,14 @@ FINGERPRINT_FILES = (
     'requirements-worker.txt',
     'tools/card-recognition-requirements.txt',
     'analysis/requirements.txt',
+    'analysis/build_skill_semantics_inventory.py',
     'analysis/crypto/requirements.txt',
     'site/package.json',
     'site/package-lock.json',
     'deploy/Dockerfile.global-update',
 )
-# Reviewed operational leaves, not producers or their helpers. Keep this an
-# exact list: new tools remain included by default. The dependency-boundary
-# regression rejects references from included production sources to these files.
+# Reviewed operations and standalone browser tests. New tools stay included
+# by default. Tests reject production dependencies on these exact paths.
 NON_PRODUCTION_FILES = frozenset({
     'tools/operations.py',
     'tools/render_retention.py',
@@ -60,6 +60,13 @@ NON_PRODUCTION_FILES = frozenset({
     'tools/r2_run_record.py',
     'tools/update_health.py',
     'tools/r2_dispatch.py',
+    'tools/arena_browser_regression.cjs',
+    'tools/inventory_batch_browser.cjs',
+    'tools/playlist_browser.cjs',
+    'tools/playlist_workbench_browser.cjs',
+    'tools/verify_story_interactions.cjs',
+    'tools/verify_story_pages.cjs',
+    'tools/workbench_browser_regression.cjs',
 })
 
 
@@ -67,7 +74,7 @@ def fingerprint(*, exclude_paths=()):
     """Hash producer sources, optionally excluding separately bound inputs.
 
     Private Global inputs are bound separately by the gate. Both regions omit
-    the reviewed operational leaves; all other production/toolchain inputs stay.
+    reviewed operations and browser tests. All other production inputs stay.
     """
     excluded = frozenset(exclude_paths)
     if any(not isinstance(name, str) or not name or name.startswith('/')
@@ -150,10 +157,10 @@ def run(*, metadata: Path, apk_root: Path, unity_version_file: Path,
                        stdout=subprocess.DEVNULL)
     if read_json(candidate/'candidate.json').get('inputPlanSha256') != file_hash(plan):
         raise ValueError('JP candidate input plan mismatch')
-    from tools.scoring_content import bind_scoring_rules
+    from tools.scoring_content import bind_source_scoring_rules
     from tools.content_publication import publish_content
     source_binding = read_json(plan)['environments'][0]
-    rules = bind_scoring_rules(ROOT/source_binding['masterRoot'], source_binding['contentReleaseId'])
+    rules = bind_source_scoring_rules(ROOT, source_binding)
     rules_path = folder/'formal-scoring-rules.json'
     write_json(rules_path, rules)
     options = {}

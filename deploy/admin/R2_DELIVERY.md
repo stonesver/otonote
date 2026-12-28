@@ -6,6 +6,8 @@
 
 “服务器内容”可展开查看版本、代码、HTML 组合和清单摘要，或从“管理已公开条目”进入对应区服的审核列表。网站公告从本站绑定的公告节点读取，按原有权限[查看和编辑](../../docs/reference/site-notices.md)。玩家榜采集、磁盘空间和可选的 Worker 运行指标只读显示。玩家榜状态来自既有采集摘要，超过 15 分钟失效。访问、下载与主机负载统计及其 CSV 不再通过管理页提供。
 
+工作台刷新时只读取服务器已有的采样结果。可选的 Worker 运行指标来自 Cloudflare Analytics。另行启用正式站核对后，健康采样器每轮向两服各发一次请求，关闭管理页也会继续。若 `/site-status/` 匹配 Worker 优先路由，这两次请求会计入 Worker 用量。
+
 ## 日常操作
 
 - 自动追新由配置的调度来源触发 GitHub Actions，无需保持管理页打开。
@@ -25,7 +27,7 @@
 
 先核对线上文件 SHA-256，避免覆盖服务器热修。备份将修改的应用文件、`/etc/ournotes-admin/{admin,node}.json`、状态导出 unit 与 `latest-run.json`；不复制或输出 env 文件、令牌或任务数据库。
 
-1. 更新管理服务实际挂载的应用目录 `backend/admin/`，包括 `publications.py`、`update_health.py`、`static/delivery.mjs` 和 `static/publication-review.mjs`。同步健康采样器、[run-update-health.sh](run-update-health.sh) 以及 `tools.publication_review`、`tools.r2_content`、`tools.materialize_r2_content`、`tools.r2_shared_media` 等依赖。在健康采样服务的环境文件中按[配置示例](../r2-prerender.env.example)设置可选的 `STATIC_SITE_ORIGIN`，只填写正式 HTTPS 源，不含路径或末尾斜杠。未配置时不请求正式站。启用后采样器按服读取 `/site-status/{region}.json`，要求响应头 `X-OurNotes-Delivery: static-assets`，套接字超时 4 秒、响应上限 256 KiB。单服读取失败不影响另一服、源站核对或审核。
+1. 更新管理服务实际挂载的应用目录 `backend/admin/`，包括 `publications.py`、`update_health.py`、`static/delivery.mjs` 和 `static/publication-review.mjs`。同步健康采样器、[run-update-health.sh](run-update-health.sh) 以及同版本的 `tools.publication_review`、`tools.r2_content`、`tools.materialize_r2_content`、`tools.r2_shared_media`、`tools.r2_charts` 和 `tools.r2_verified_release`。无需新增 Python 或 Node 依赖。在健康采样服务的环境文件中按[配置示例](../r2-prerender.env.example)设置可选的 `STATIC_SITE_ORIGIN`，只填写正式 HTTPS 源，不含路径或末尾斜杠。未配置时不请求正式站。启用后采样器按服读取 `/site-status/{region}.json`，要求响应头 `X-OurNotes-Delivery: static-assets`，套接字超时 4 秒、响应上限 256 KiB。单服读取失败不影响另一服、源站核对或审核。
 2. 目标 profile 设置 `productionSource: "github-actions-r2"`、`stateWorkspace: "/resource-state"`、`capabilities: []`，名称改为“Global / JP 内容交付”。保留原 profile ID 以维持历史任务关联。移除该 profile 的旧 `workspace`、`configFile`、`publishUsers`；如果节点没有其他本机生产 profile，也可移除顶层 `repository`。新代码读取状态不再需要任何旧更新器路径。
 3. [只读节点示例](node.r2.example.json) 仅供核对字段。保留实际环境现有端口、数据库位置、令牌环境变量名与其他 profile；不要用示例整份覆盖生产配置。`writeTokenEnv` 仍是节点认证合同的一部分，但 R2 profile 没有任何可提交的本机生产任务。
 4. 新导出器位于 `/srv/ournotes-admin/export_r2_delivery_state.py`，配套 `ournotes-r2-delivery-state.service/.timer` 放到 `/etc/systemd/system/`。停用旧 `ournotes-resource-state.path`，避免覆盖新状态；运行一次新导出器，确认 schemaVersion=2、productionOwner=github-actions-r2 和两服 delivery.regions。

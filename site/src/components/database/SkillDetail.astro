@@ -3,6 +3,8 @@ import ArchiveImage from "../ArchiveImage.astro";
 import { cardDetailProjections, getItem, skillKindLabel, type SkillDefinition, type MaterialRequirement } from "../../lib/game-database";
 import { getAsset, getMemberCard, getSupportCard } from "../../lib/catalog";
 import { databaseHref, plainDescription, say } from "../../lib/database-display";
+import { skillReviewLabel } from "../../lib/card-skill-filtering.mjs";
+import { activeReleaseContext } from "../../lib/release-context";
 interface Props { skill: SkillDefinition }
 const { skill } = Astro.props;
 const icon = getAsset(skill.iconAssetId);
@@ -34,6 +36,7 @@ for (const card of [...cardDetailProjections.memberCards, ...cardDetailProjectio
       {skill.levels.map(level => <button type="button" data-skill-level={level.level} aria-pressed={level.level === selected}>Lv.{level.level}{level.level === selected && <small>MAX</small>}</button>)}
     </div>
     {skill.levels.map(level => <div class="db-skill-panel" data-skill-panel={level.level} hidden={level.level !== selected}>
+      {level.skillReview && <span class="ui-tag ui-tag--warning">{skillReviewLabel(level.skillReview, activeReleaseContext.locale)}</span>}
       <p>{plainDescription(level.renderedSummary) || say("暂无效果说明", "No effect description available")}</p>
       <div class="db-detail-tags">{[...new Set(level.effects.map(effect => effect.effectName))].map(name => <span>{name}</span>)}</div>
     </div>)}

@@ -24,6 +24,7 @@ from tools.item_publication import withheld_media
 from tools.library_metadata import enrich_projection
 from tools.master_catalog import parse_resource_identity
 from tools.master_filter import filter_master, withheld_covers
+from tools.r2_charts import CHART_STORAGE
 from tools.r2_content import S3Bucket, canonical, digest
 from tools.r2_shared_media import blob_key, _verified_etag
 from tools.r2_state import PrivateS3Bucket
@@ -243,6 +244,7 @@ def compile_locale(
         live2d_runtime_report={},
         adv_runtime_report={},
         verified_arena=arena,
+        skill_semantics=rules.get('skillSemantics'),
         sealed_textures=textures,
         sealed_audio=audio,
         generated_at=sealed['generatedAt'],
@@ -526,7 +528,9 @@ def light_compile(private_bucket, public_bucket, region, publication, allowlist,
         blocked.update(removed_files - public_paths)
         hashes.update(media[name]['sha256'] for name in removed_files)
         hashes.difference_update(media[name]['sha256'] for name in public_paths if name in media)
-        rules = bind_scoring_rules(master, meta['contentReleaseId'])
+        record = meta['releaseRecord']
+        version = f"{region}-{record['clientVersion']}-{record['clientVersionCode']}" if record.get('clientVersionCode') else None
+        rules = bind_scoring_rules(master, meta['contentReleaseId'], client_version=version)
         recognition = slice_index(bundle / 'card-recognition', approved, work / 'recognition')
         if recognition['cards']:
             path = stage / recognition['featuresPath']
@@ -539,6 +543,7 @@ def light_compile(private_bucket, public_bucket, region, publication, allowlist,
             contentReleaseId=meta['contentReleaseId'],
             region=region,
             channel='production',
+            chartStorage=CHART_STORAGE,
             root=prefix,
             locales={},
             limitations=['formal_gameplay_not_verified'],

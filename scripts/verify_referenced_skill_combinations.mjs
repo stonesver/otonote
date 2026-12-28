@@ -123,17 +123,22 @@ function leaders(skill) {
 }
 
 function zeroLeaderCumulative(skill){
-  const calc=createFormationCalculator(rules);let cases=0;
+  assert.equal(inventory.sourceVersion,'global-1.1.0-86');
+  const levels=Object.fromEntries(skill.levels.map(level=>[skill.key+':'+level,skill.levelDecisions[level]]));
+  const calc=createFormationCalculator({...rules,skillSemantics:{sourceReleaseId:rules.sourceReleaseId,levels}});
+  let cases=0;
   for(const e of skill.effects){
     assert.equal(e.raw._skillEffectType,1503);assert.equal(e.raw._skillCumulativeConditionID,0);
     for(const mission of [1,2]){
       const member={...t.MemberCard[0],_gekisouSkillID:t.GekisouSkill.find(s=>s._gekisouMissionType===mission)._id};
-      assert.throws(()=>calc.effectRates(member,[e.raw],t.MemberCard.slice(0,5).map(member=>({member}))),/Unsupported leader cumulative condition/);cases++;
+      const formation=Array.from({length:5},()=>({member}));
+      const expected=[targetMatch(member,51)?e.raw._effectValue:0,0,0];
+      assert.deepEqual(calc.effectRates(member,[e.raw],formation),expected);
+      assert.deepEqual(calc.effectRates(member,[e.raw],formation,true),expected);
+      cases++;
     }
   }
-  return {status:'runtime_mismatch',cases,reasonCodes:['leader_zero_cumulative_runtime_mismatch'],
-    checks:['all_levels_zero_cumulative_ID','current_executor_rejects_even_before_recipient_filter'],
-    requiredAction:'Implement the build-86 native identity multiplier for ID=0, including search upper bounds; retain opcode 1503 and independent recipient filtering.'};
+  return {cases,checks:['all_levels_zero_cumulative_ID','identity_multiplier_recipient_and_upper_bound']};
 }
 
 function ordinary(skill,level,band) {
@@ -316,6 +321,7 @@ for(const key of keys) {
 }
 assert.equal(JSON.stringify(rules),rawSource,'the probes must not mutate the source rules');
 const evidenceFiles=['scripts/verify_referenced_skill_combinations.mjs',
+  'analysis/build_skill_semantics_inventory.py','packages/scoring/scoring-rules/skill-mechanism-error.mjs',
   ...['formation-power','formal-skills','formal-performance-state','formal-frame-clock','gekisou-skill-runtime','skill-condition-program','gekisou-effect-operators','gekisou-frame-replay','gekisou-rules'].map(n=>`packages/scoring/scoring-rules/${n}.mjs`),
   'site/tests/scoring-content-compatibility.test.mjs','site/tests/gekisou-life-reduction.test.mjs','site/tests/gekisou-skill-composition.test.mjs',
   'site/tests/performance-scenarios.test.mjs','site/tests/fixtures/current-ordinary-native.json'];

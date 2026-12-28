@@ -18,7 +18,7 @@ import "../../../styles/database.css";
 import { activeReleaseContext } from "../../../lib/release-context";
 import { buildSkillArchiveFilters } from "../../../lib/card-skill-filtering.mjs";
 
-const skillFilters = buildSkillArchiveFilters(publicSkills, activeReleaseContext.locale);
+const skillFilters = buildSkillArchiveFilters(publicSkills, activeReleaseContext.locale, skillIndex);
 
 const effects = new Map<number, string>();
 for (const skill of skillIndex) {

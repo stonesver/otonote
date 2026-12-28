@@ -30,6 +30,11 @@ function required(rows, predicate, name) {
   return row;
 }
 
+// Player.SetupCharacter initializes ranks from MasterCharacterBox.GetPlayableCharacters.
+export function rankableCharacters(tables) {
+  return tables.Character.filter((character) => character._isNonPlayable !== true);
+}
+
 export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
   if (rules?.schemaVersion !== 1 || !scoringRulesAvailable(rules, rules.sourceReleaseId)) {
     throw new Error("Unsupported production rule profile");
@@ -38,6 +43,7 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
   const index = (name) => new Map(t[name].map((r) => [r._id, r]));
   const members = index("MemberCard"), supports = index("SupportCard");
   const characters = index("Character"), targets = index("SkillTarget");
+  const rankCharacters = rankableCharacters(t);
   const liveSkills = index("LiveSkill");
   const gekisouSkills = index("GekisouSkill");
   const parameters = new Map(t.Parameter.map((r) => [r._id, Number(r._value)]));
@@ -265,7 +271,7 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
     const leader = resolved[2]; // SingletonCardParameterCalculator 0x6084f2c
     const leaderEffects = leader ? effectsForLeader(leader) : [];
     const bandEffects = bandItemEffects(rules,modifiers);
-    const rankValues = t.Character.map((c) => requireInteger(modifiers.characterRanks?.[c._id] ?? 1,
+    const rankValues = rankCharacters.map((c) => requireInteger(modifiers.characterRanks?.[c._id] ?? 1,
       "character rank", 1, 50));
     const totalRank = rankValues.reduce((a, b) => a + b, 0);
     const totalRankBonus = [...t.CharacterTotalRank].filter((r) => r._totalRank <= totalRank)

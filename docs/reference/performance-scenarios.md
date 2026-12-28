@@ -84,9 +84,22 @@ COMBO 排名发送链已核对：`MultiLiveStatePlayingStateNode.OnTryConnectGek
 | 「雨过天晴，指动琴鸣」，激奏技能 13 | 效果行 65 按当前任务 COMBO ≥25 维持 +5 | 未保护的 MISS 清零后，下一帧检查撤销加成，再次达标后重新安装 | 单门槛原生命令及计数回放见下节 |
 | 「想留下的诗歌，真诚地传达给你」，激奏技能 16 | 效果行 80／85 在 JUST 区段进入时按 LIFE 选额外 +1／+3；≥700 选高分支，之后不切换 | 进入时 699、首个 JUST 时 700 仍 +1；反向仍 +3。进入时 700、之后降到 600，首个 JUST 总计 4；若伤害发生在进入帧、技能阶段前，则选低分支，总计 2 | 数据与实现支持进入帧技能阶段读取 LIFE；“第 1 次 JUST 开始”可解释为首次收益，不必解释为发动事件 |
 
-执行位置分别为 [转换操作](../../packages/scoring/scoring-rules/gekisou-effect-operators.mjs)、[条件程序](../../packages/scoring/scoring-rules/skill-condition-program.mjs)、[生命周期](../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs)与[逐帧阶段](../../packages/scoring/scoring-rules/gekisou-frame-replay.mjs)。触发类型 2 当前仅对含 RUSH 的激活分支执行持续条件失效检查；对技能 13 的零持续时间 COMBO 门槛组合，这与下述原生证据不一致。同一遗漏涉及技能 12、18、19，范围见[全量影响核查](#持续条件遗漏全量影响核查)。
+执行位置分别为 [转换操作](../../packages/scoring/scoring-rules/gekisou-effect-operators.mjs)、[条件程序](../../packages/scoring/scoring-rules/skill-condition-program.mjs)、[生命周期](../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs)与[逐帧阶段](../../packages/scoring/scoring-rules/gekisou-frame-replay.mjs)。持续型技能 12、13、18、19 在触发条件失效时撤销，重新达标后可再次发动，适用组合见[全量影响核查](#持续条件遗漏全量影响核查)。
 
-上述当前 JavaScript 行为的 11 组边界复现使用临时离线探针，未纳入仓库测试；COMBO 生命周期另有下述持久原生验证。既有 `gekisou-skill-composition` 与 `performance-scenarios` 两套自包含测试共 30 项通过，提供通用转换、门槛与生命分支覆盖，不能等同于这三个具体差异的客户端证明。另两套旧测试 `gekisou-just-boundary`、`gekisou-song-score` 因引用的 `site/src/data/formal-scoring-rules.json` 缺失未能启动。持久回归与证据补齐见[待办](../BACKLOG.md)。
+### 激奏段末与留影得分
+
+Global 1.1.0 的条件检查区分效果解除和次数重置。以下时刻由原生指令配合合成区段、时钟和技能状态验证。
+
+| 条件 | 生效时刻 |
+| --- | --- |
+| 区段完成（7013），用作解除条件 | 状态 5 撤销效果，计分命令写入谱面段末后 1 毫秒。段末音符仍享受加成，同帧的段外音符不再加分。计时到期与解除同帧时采用解除时间 |
+| 区段完成（7013），用作执行次数重置 | 状态 7 重置次数，按处理帧时间执行 |
+| 区段进行中（7020） | 状态 5 起条件失效。属于区段的迟到判定仍计入任务，无法再触发要求区段进行中的技能 |
+| RUSH 持续条件（7021） | 状态 5 清除 RUSH 条件，依赖它的留影倍率按处理帧时间撤销。抽奖自身的加分单独计算 |
+
+例如段末在 46,153 毫秒、处理帧在 46,166 毫秒时，7013 解除命令时间为 46,154 毫秒，RUSH 持续条件失效时间为 46,166 毫秒。
+对应客户端方法为 `GekisouRangeCompleteChecker.Check`（`0x57ffd9c`）、`GekisouRangePlayingChecker.Check`（`0x58006b8`）、`GekisouLuckRushPlayingChecker.Check`（`0x57ff8fc`）和 `SkillEffectUpdater.UpdateExecuting`（`0x5830a68`）。
+[留影回归](../../site/tests/gekisou-support-lifetime.test.mjs)核对逐帧、跳帧和同帧音符的命令时间与得分倍率。
 
 ### COMBO 门槛：同版原生生命周期验证
 
@@ -107,6 +120,8 @@ build 25 的静态映射与原生执行确认：技能 13 达标时获得 +5，�
 代表序列为 `24 → 25 → 30 → 0 → 0 → 24 → 25 → 30 → 24 → 25`：第一次达标添加 +5，保持满足不重复添加，0／24 撤销；再次 25 恢复 +5。结束后的下一更新即重新达标时，也能先清理后恢复。安装命令使用最后一次 COMBO 判定时间；撤销命令使用当前更新时刻。该验证不能把条件检查时刻等同于原始 MISS 输入时刻。
 
 [执行器回归](../../site/tests/gekisou-trial-combo.test.mjs)逐次比对同一合成序列的 15 次触发、撤销与重入。单门槛原生证据限定于零时长、无限次且无额外资格和解除的组合。
+
+同毫秒的命令按判定序号生效。原生追加判定时分配序号，安装加成时使用已处理的最后一个序号，重新计数时从该序号起应用。以技能 13 的 +5 为例，23 连击后同帧双押再接单押得到 `24 → 30 → 36`。24 连击时同样操作得到 `25 → 31 → 37`。如果把后者的双押拆为相邻帧，即使谱面时间相同，也会得到 `30 → 36 → 42`。合成样例固定帧分组，直接执行 build 25 的判定追加、加成命令和重算指令，未模拟设备触控调度。
 
 在提供本地私有输入的环境复跑：
 
@@ -193,10 +208,10 @@ PYTHONPATH=analysis python3 analysis/crypto/verify_gekisou_life_combo_native.py 
 自包含测试：
 
 ```sh
-node --test site/tests/performance-scenarios.test.mjs
+node --test site/tests/performance-scenarios.test.mjs site/tests/gekisou-trial-combo.test.mjs site/tests/gekisou-support-lifetime.test.mjs
 ```
 
-该文件只读取仓库规则表，合成短谱面，不依赖私有音乐资源。覆盖：固定种子、难段局部改变、窗口判定、原始／有效判定分离、完整性校验、动态生命条件、恢复顺序、转换次数、迟到输入、COMBO 保护、分布聚合与配队间玩家样本一致。
+这些测试使用仓库规则、合成样例和短谱面，覆盖固定种子、难段局部改变、窗口判定、原始／有效判定分离、完整性校验、动态生命条件、恢复顺序、转换次数、迟到输入、COMBO 保护、分布聚合与配队间玩家样本一致。
 
 普通回放测试 `formal-performance-replay` 默认用合成谱面，设置 `OTONOTE_REPLAY_CHART` 指向本地 10000103 谱面可另验真实内容。激奏兼容验证使用 `gekisou-just-boundary`、`gekisou-song-score` 和 `gekisou-score-settlement`。资源目录只读，不写回正式资源。
 

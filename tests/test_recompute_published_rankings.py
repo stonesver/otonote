@@ -11,7 +11,7 @@ from tests.test_r2_content import fixture
 from tests.test_r2_shared_media import TrackedBucket, reseal
 
 
-MODEL = 'ournotes-native-score-v13'
+MODEL = 'ournotes-native-score-v14'
 CHART_PATH = 'music-charts/music-chart-10000103.json'
 CHART = {'id': 'music-chart-10000103', 'trackId': 'music-100001', 'difficulty': 'expert',
          'duration': 45, 'bpmEvents': [{'tick': 0, 'bpm': 120}], 'skillTimings': [0, 10, 20, 30, 40],

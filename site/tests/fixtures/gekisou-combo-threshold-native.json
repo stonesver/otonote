@@ -9,7 +9,10 @@
     "sustainedUpdate": "0x561e660",
     "zeroDurationUpdate": "0x5620c4c",
     "effectUpdate": "0x561f554",
-    "comboApplier": "0x55ff1e0"
+    "comboApplier": "0x55ff1e0",
+    "appendJudgementBlock": "0x55d5f88",
+    "addComboBonus": "0x55d82f4",
+    "recalculateCounts": "0x55d66b8"
   },
   "scope": "native condition/trigger/sustained updater/effect updater/applier; synthetic prior-frame counts, not full Unity scheduling or score replay",
   "substitutions": [
@@ -187,5 +190,100 @@
     "release",
     "get",
     "release"
+  ],
+  "historyScope": "native PERFECT judgement append, activation, bonus add and recount; synthetic frame grouping, last-note getter, handle dictionary and parameter notification",
+  "historyCases": [
+    {
+      "prefix": 23,
+      "previous": [
+        1200,
+        1200
+      ],
+      "current": [
+        1201
+      ],
+      "priorCombo": 25,
+      "command": {
+        "timeMs": 1200,
+        "sequence": 24,
+        "value": 5.0
+      },
+      "history": [
+        24,
+        30,
+        36
+      ],
+      "combo": 36,
+      "maxCombo": 36
+    },
+    {
+      "prefix": 24,
+      "previous": [
+        1200,
+        1200
+      ],
+      "current": [
+        1201
+      ],
+      "priorCombo": 26,
+      "command": {
+        "timeMs": 1200,
+        "sequence": 25,
+        "value": 5.0
+      },
+      "history": [
+        25,
+        31,
+        37
+      ],
+      "combo": 37,
+      "maxCombo": 37
+    },
+    {
+      "prefix": 24,
+      "previous": [
+        1200
+      ],
+      "current": [
+        1200,
+        1201
+      ],
+      "priorCombo": 25,
+      "command": {
+        "timeMs": 1200,
+        "sequence": 24,
+        "value": 5.0
+      },
+      "history": [
+        30,
+        36,
+        42
+      ],
+      "combo": 42,
+      "maxCombo": 42
+    },
+    {
+      "prefix": 24,
+      "previous": [
+        1200
+      ],
+      "current": [
+        1201,
+        1201
+      ],
+      "priorCombo": 25,
+      "command": {
+        "timeMs": 1200,
+        "sequence": 24,
+        "value": 5.0
+      },
+      "history": [
+        30,
+        36,
+        42
+      ],
+      "combo": 42,
+      "maxCombo": 42
+    }
   ]
 }

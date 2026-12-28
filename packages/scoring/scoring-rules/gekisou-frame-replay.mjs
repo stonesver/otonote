@@ -144,7 +144,7 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
   const stateTrace = [];
   const commands = [], comboUpdates = [], luckEvents = [], transitions = [];
   // CreateGekisouLiveSettings: maximum Master AfterMs, then 500 ms complete
-  // delay. BeforeUpdate enters state 8 one frame after state 7 releases skills.
+  // delay. State 5 ends play, state 7 resets limits and reads the score.
   const budgets = new Map(effects.map(e => [e.key, { uses: 0 }]));
   const states = prepared.sections.map(range => ({ ...range, rank: scenario.ranks[range.index - 1], skillDraws: 0, combo: 0, maxCombo: 0, just: 0, rawJust: 0,
     justBase: 0, perfectCount: 0, noteScore: 0, baseNoteScore: 0, entered: false, closed: false,
@@ -405,8 +405,9 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
       ctx.notes = notes; ctx.entering = entering; ctx.closing = closing; ctx.frame = frame; ctx.timeMs = timeMs;
       // Process every note and pending draw. Skip skill checks between draws
       // only when no interval or change in LIFE can wake an effect.
-      if (s.effects.length && (!skipIdleEffects || entering || closing || s.previousLots.length || frame >= ctx.nextEffectFrame)) {
-        ctx.skipIdleEffects = fixedInput && skipIdleEffects;
+      const ending = frame === s.endFrame;
+      if (s.effects.length && (!skipIdleEffects || entering || ending || closing || s.previousLots.length || frame >= ctx.nextEffectFrame)) {
+        ctx.skipIdleEffects = fixedInput && skipIdleEffects && !ending;
         const rush = s.luck.state.rushCombo > 0;
         ctx.rushChanged = rush !== ctx.rush;
         ctx.rush = rush;

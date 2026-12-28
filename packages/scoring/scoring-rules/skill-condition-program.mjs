@@ -1,6 +1,6 @@
 /** Compile Master condition sets without losing OR-of-AND structure. The
  * caller supplies frame/event facts; predicates never inspect effect types. */
-export function compileSkillConditions(sets, tables, unsupported) {
+export function compileSkillConditions(sets, tables, unsupported, limitReset = false) {
   const target = (id, type) => {
     const row = tables.SkillTarget.find(r => r._id === id);
     if (!row) throw new Error(`Missing skill target ${id}`);
@@ -43,9 +43,12 @@ export function compileSkillConditions(sets, tables, unsupported) {
       case 7000: if (ctx.lot == null) return false; value = ctx.lot.result === c.value; break;
       case 7005: value = ctx.section.combo >= c.value; break;
       case 7010: value = ctx.entering && ctx.lot == null; break;
-      case 7013: value = ctx.closing && ctx.lot == null; break;
-      case 7020: value = !ctx.closing; break;
-      case 7021: value = ctx.section.luck.state.rushCombo > 0; break;
+      // GekisouRangeCompleteChecker uses state 5 for release and state 7
+      // for the shared execution budget reset.
+      case 7013: value = (limitReset ? ctx.closing : ctx.frame === ctx.section.endFrame) && ctx.lot == null; break;
+      // The range and RUSH playing checks both clear when state 5 begins.
+      case 7020: value = ctx.frame < ctx.section.endFrame; break;
+      case 7021: value = ctx.frame < ctx.section.endFrame && ctx.section.luck.state.rushCombo > 0; break;
       case 1030: value = (ctx.counters[c.id] ?? 0) >= c.value; break;
     }
     if (c.targets && [7010, 7020].includes(c.type)) value &&= !c.targets.length || c.targets.includes(ctx.section.missionType);
@@ -90,6 +93,7 @@ export function compileSkillConditions(sets, tables, unsupported) {
     },
     stillMatches: (branch, ctx) => branch.every(c => matches(c, ctx)),
     timestamp(branch, ctx) {
+      if (branch.some(c => c.type === 7013 && c.positive)) return ctx.section.endMs + 1;
       if (branch.some(c => c.type === 7010) || (ctx.entering && branch.some(c => c.type === 7020))) return ctx.section.startMs;
       if (groups.length === 1 && branch.length === 1 && branch[0].type === 7005) return ctx.section.history.at(-1)?.timeMs ?? ctx.timeMs;
       return ctx.timeMs;

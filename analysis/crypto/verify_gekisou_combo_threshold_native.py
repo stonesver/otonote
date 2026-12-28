@@ -3,6 +3,7 @@
 Private client paths are explicit. Fixtures supply interface getters, metadata,
 object-pool/dictionary storage and command sinks. Comparison, trigger result,
 sustained lifetime, effect state transitions and applier decisions run native.
+History cases also execute the judgement append block, bonus add and recount.
 This is not Unity scheduling, a full skill pool, or a whole-song score oracle.
 """
 from __future__ import annotations
@@ -22,7 +23,62 @@ METHODS = {
     'zeroDurationUpdate': 0x5620c4c,
     'effectUpdate': 0x561f554,
     'comboApplier': 0x55ff1e0,
+    'appendJudgementBlock': 0x55d5f88,
+    'addComboBonus': 0x55d82f4,
+    'recalculateCounts': 0x55d66b8,
 }
+
+
+def history_case(h, controller, activate, prefix, previous, current):
+    """One active range, PERFECT inputs and two adjacent input frames."""
+    def array(size, width):
+        items = h.alloc(0x20 + size * width)
+        h.i32(items + 0x18, size)
+        return items
+
+    def collection(size, width):
+        pointer = h.alloc()
+        h.u64(pointer + 0x10, array(size, width))
+        return pointer
+
+    length = prefix + len(previous) + len(current)
+    state = h.alloc()
+    h.i32(state + 0x20, 4)
+    judgements = collection(length, 12)
+    history = collection(length, 4)
+    for offset, pointer in [(0x18, state), (0xa0, judgements), (0xa8, history)]:
+        ranges = array(1, 8)
+        h.u64(ranges + 0x20, pointer)
+        h.u64(controller + offset, ranges)
+    h.u64(controller + 0x60, h.alloc())
+    h.u64(controller + 0x90, array(1, 52))
+    for offset in range(0xb0, 0xe8, 8):
+        h.u64(controller + offset, collection(1, 16))
+
+    def append(times):
+        for ms in times:
+            # UpdateStateJudgementCount after resolving the note and grade.
+            h.reg(19, controller)
+            h.reg(26, judgements)
+            h.reg(27, ms)
+            h.reg(0, 5)
+            h.uc.emu_start(METHODS['appendJudgementBlock'], 0x55d5fe8, count=100)
+            assert h.uc.reg_read(UC_ARM64_REG_PC) == 0x55d5fe8
+        h.call(METHODS['recalculateCounts'], controller)
+
+    append([1000 + 5 * i for i in range(prefix)] + previous)
+    prior_combo = h.i32(state + 0x4c)
+    activate(controller, prior_combo, previous[-1])
+    commands = h.u64(controller + 0xb0)
+    assert h.i32(commands + 0x18) == 1
+    cmd = h.u64(commands + 0x10) + 0x20
+    append(current)
+    assert h.i32(history + 0x18) == length
+    values = h.u64(history + 0x10) + 0x20
+    return dict(prefix=prefix, previous=previous, current=current, priorCombo=prior_combo,
+                command=dict(timeMs=h.i32(cmd), sequence=h.i32(cmd + 12), value=h.f32(cmd + 4)),
+                history=[h.i32(values + 4 * i) for i in range(prefix, length)],
+                combo=h.i32(state + 0x4c), maxCombo=h.i32(state + 0x50))
 
 
 def verify(client, decoded):
@@ -153,6 +209,13 @@ def verify(client, decoded):
 
         h.callbacks[0x7a90060] = save
         h.callbacks[0x7a8ffc0] = lambda vm: vm.ret(handles[vm.reg(1)])
+
+        def update():
+            updates.clear()
+            packed = h.call(METHODS['trigger'], trigger, frame)
+            h.call(METHODS['sustainedUpdate'], wrapper, frame, packed)
+            return packed
+
         rows = []
         # Repeated true is not another activation. False removes; next-frame true
         # may clean up and re-enter in the same update. Include 24, not only zero.
@@ -161,9 +224,7 @@ def verify(client, decoded):
         for combo, expected_phase in zip(combos, expected_phases):
             current.update(combo=combo, now=current['now'] + 10, last=current['now'] + 9)
             before = len(commands)
-            updates.clear()
-            packed = h.call(METHODS['trigger'], trigger, frame)
-            h.call(METHODS['sustainedUpdate'], wrapper, frame, packed)
+            packed = update()
             if updates:
                 h.call(METHODS['comboApplier'], applier, state)
             phase = h.i32(state + 0x2c)
@@ -177,6 +238,31 @@ def verify(client, decoded):
             rows.append(dict(combo=combo, trigger=bool(packed & 1), phase=phase,
                              activeBonus=sum(live_handles.values()), commands=emitted))
         assert pool_actions == ['get', 'release'] * 4
+        lifetime_pool = pool_actions.copy()
+
+        def activate(target, combo, last):
+            bind(target, 0, METHODS['addComboBonus'])
+            h.u64(applier + 0x10, target)
+            current.update(combo=combo, now=1201, last=last)
+            update()
+            assert updates
+            h.call(METHODS['comboApplier'], applier, state)
+            # Reset only the updater for reuse. Each case owns its controller.
+            current.update(combo=0, now=1202)
+            update()
+            current.update(now=1203)
+            update()
+
+        for address in [0xc531b88, 0xc531c28, *range(0xc536148, 0xc536248, 8)]:
+            h.u64(address, token)
+        h.callbacks[0x7a1bac0] = lambda vm: vm.ret()  # controller handle dictionary
+        h.callbacks[0x55d8408] = lambda vm: vm.ret()  # parameter update notification
+        cases = [history_case(h, obj(), activate, *scenario) for scenario in [
+            (23, [1200, 1200], [1201]),
+            (24, [1200, 1200], [1201]),
+            (24, [1200], [1200, 1201]),
+            (24, [1200], [1201, 1201]),
+        ]]
         return dict(clientSha256=CLIENT_SHA, decodedSha256=DECODED_SHA,
                     ruleSetVersion=rules['ruleSetVersion'], effectId=65,
                     methods={key: hex(value) for key, value in METHODS.items()},
@@ -186,7 +272,9 @@ def verify(client, decoded):
                                    'zero duration and +5 effect getters; empty eligibility, no release, unlimited activation budget',
                                    'one-element updater pool and effect-to-handle dictionary storage',
                                    'changed-effect result collector and add/remove command sink'],
-                    rows=rows, pool=pool_actions)
+                    rows=rows, pool=lifetime_pool,
+                    historyScope='native PERFECT judgement append, activation, bonus add and recount; synthetic frame grouping, last-note getter, handle dictionary and parameter notification',
+                    historyCases=cases)
     finally:
         h.close()
 
@@ -199,4 +287,5 @@ if __name__ == '__main__':
     args = parser.parse_args()
     report = verify(args.client, args.decoded)
     args.output.write_text(json.dumps(report, indent=2) + '\n')
-    print(json.dumps({'nativeFrames': len(report['rows']), 'poolTransitions': len(report['pool']), 'status': 'passed'}))
+    print(json.dumps({'nativeFrames': len(report['rows']), 'poolTransitions': len(report['pool']),
+                      'historyCases': len(report['historyCases']), 'status': 'passed'}))

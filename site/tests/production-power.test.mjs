@@ -113,6 +113,22 @@ test("individual ranks affect their character while off-team ranks cross shared 
   assert.ok(nextThreshold.slots.every(slot=>slot.breakdown.characterTotalRank.total===33));
 });
 
+test("total rank counts playable characters without cards and skips non-playable default and saved ranks", () => {
+  const r = structuredClone(rules), t = r.tables, d = draft();
+  d.modifiers.characterRanks = Object.fromEntries(t.Character.map((character) => [character._id, 47]));
+  t.Character.push({ _id: 4100, _bandID: 1, _isNonPlayable: false }, { _id: 26, _bandID: 1, _isNonPlayable: true });
+  // 25 × 47 + 24 = 1199. Counting even one default rank would cross the 1200 threshold.
+  d.modifiers.characterRanks[4100] = 24;
+  const c = createFormationCalculator(r);
+  const baseline = c.calculate(d);
+  assert.equal(baseline.breakdown.characterTotalRank.total, 5 * 3 * 85);
+  d.modifiers.characterRanks[26] = 50;
+  assert.deepEqual(c.calculate(d), baseline);
+  assert.equal(c.calculateSlot(d, 2).breakdown.characterTotalRank.total, 3 * 85);
+  d.modifiers.characterRanks[4100] = 25;
+  assert.equal(c.calculate(d).breakdown.characterTotalRank.total, 5 * 3 * 90);
+});
+
 test("invalid releases, levels, duplicates and unsupported effects fail closed", () => {
   assert.throws(() => calculator.calculate(draft(), { sourceReleaseId: "other" }), /release_mismatch/);
   const bad = draft(); bad.slots[1].memberCardId = bad.slots[0].memberCardId;

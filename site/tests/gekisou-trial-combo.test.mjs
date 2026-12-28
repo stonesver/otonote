@@ -48,12 +48,28 @@ test('both LIFE branches match all 300 native updates, including swapped effect 
     compareFrames(c.effectOrder.map(id=>effects.find(e=>e.definition._id===id)),c.frames);
   }
 });
-function run({rules,effects},grades,times=grades.map((_,i)=>1000+i*5)){
-  const events=times.map((timeMs,i)=>({id:String(i),type:1,scoreIndex:i,timeMs,inputFrame:timeMs,originalJudgement:grades[i]}));
+function run({rules,effects},grades,times=grades.map((_,i)=>1000+i*5),inputFrames=times){
+  const events=times.map((timeMs,i)=>({id:String(i),type:1,scoreIndex:i,timeMs,inputFrame:inputFrames[i],originalJudgement:grades[i]}));
   const frames=Array.from({length:4000},(_,timeMs)=>({timeMs,deltaSeconds:.001}));
   return replayGekisouFrames(rules,{events,skillTimes:[]},[{index:1,missionType:1,startMs:1000,endMs:2000}],effects,
-    {ranks:[1],frameRate:60,frames,timingOffsetMs:0},1,{trace:true,performanceInput:{judgements:events}}).states[0];
+    {ranks:[1],frameRate:60,frames,timingOffsetMs:0},1,{trace:true,performanceInput:{judgements:events}});
 }
+test('COMBO +5 matches native command order and recount for simultaneous and split-frame notes',()=>{
+  const compiled=compile(13,5);
+  for(const c of native('combo-threshold').historyCases){
+    const prefix=Array.from({length:c.prefix},(_,i)=>1000+i*5);
+    const times=[...prefix,...c.previous,...c.current];
+    const frames=[...prefix,...c.previous.map(()=>1200),...c.current.map(()=>1201)];
+    const {states:[s],comboUpdates}=run(compiled,times.map(()=>5),times,frames);
+    const prior=comboUpdates.find(u=>u.frame===1200);
+    const current=comboUpdates.find(u=>u.frame===1201);
+    assert.equal(prior.history[prior.length-1].combo,c.priorCombo);
+    assert.deepEqual(s.countCommands.filter(cmd=>cmd.value>0),[{...c.command,channel:'combo'}]);
+    assert.deepEqual(current.history.slice(c.prefix,current.length).map(h=>h.combo),c.history);
+    assert.equal(s.combo,c.combo);
+    assert.equal(s.maxCombo,c.maxCombo);
+  }
+});
 test('single thresholds backdate only the triggering note and rearm on every level',()=>{
   for(const id of [12,13])for(let level=1;level<=5;level++){
     const compiled=compile(id,level,2);
@@ -61,7 +77,7 @@ test('single thresholds backdate only the triggering note and rearm on every lev
     const threshold=e.conditions._skillTriggerConditionGroup[0].conditions[0]._conditionValues[0];
     const bonus=2*e.definition._effectValue;
     const sequence=Array(threshold).fill(5);
-    const s=run(compiled,[...sequence,5,1,...sequence,5]);
+    const [s]=run(compiled,[...sequence,5,1,...sequence,5]).states;
     const expected=sequence.map((_,i)=>i+1+(i+1===threshold?bonus:0));
     expected.push(threshold+1+2*bonus);
     assert.deepEqual(s.comboHistory.map(h=>h.combo),[...expected,0,...expected]);
@@ -70,7 +86,7 @@ test('single thresholds backdate only the triggering note and rearm on every lev
   }
 });
 test('LIFE and COMBO AND checks do not backdate; a same-frame recovery keeps one handle',()=>{
-  const s=run(compile(18,5),[5,5,1,5,5,1,5,5],[1000,1010,1020,1020,1030,1040,1050,1060]);
+  const [s]=run(compile(18,5),[5,5,1,5,5,1,5,5],[1000,1010,1020,1020,1030,1040,1050,1060]).states;
   assert.deepEqual(s.comboHistory.map(h=>h.combo),[1,5,0,4,8,0,1,5]);
   assert.deepEqual(s.effects.flatMap(e=>e.windows.map(w=>w.startMs)),[1001,1051]);
 });

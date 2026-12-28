@@ -27,7 +27,7 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
       if (![1, 2].includes(definition._skillTriggerType)) unsupported('trigger type', definition._skillTriggerType);
       if (effect.phase !== 2) unsupported('phase', effect.phase);
       const programs = Object.fromEntries(Object.entries(effect.conditions).map(([key, sets]) =>
-        [key, compileSkillConditions(sets, rules.tables, unsupported)]));
+        [key, compileSkillConditions(sets, rules.tables, unsupported, key === '_effectExecuteLimitResetConditionGroup')]));
       const sustainedCombo = programs._skillTriggerConditionGroup.comboThreshold &&
         definition._skillTriggerType === 2 && !definition._activationTimeSecond &&
         !definition._effectExecuteLimitCount && !definition._effectLimitCount &&
@@ -105,7 +105,7 @@ function endEffect(e, ctx, timeMs) {
   ctx.factor(e, 0, timeMs);
   e.executing = false; e.endMs = timeMs;
   e.windows.at(-1).endMs = timeMs;
-  ctx.dirty(e); ctx.trace(e, 'end');
+  ctx.dirty(e); ctx.trace(e, 'end', undefined, timeMs);
 }
 
 function consumeEvent(program, e, ctx) {
@@ -113,7 +113,7 @@ function consumeEvent(program, e, ctx) {
   for (let i = -1; i < ctx.section.previousLots.length; i++) {
     const event = i < 0 ? ctx : { ...ctx, lot: ctx.section.previousLots[i] };
     const branch = program.match(event, ctx.random);
-    if (branch) { program.consume(branch, e.counters); return true; }
+    if (branch) { program.consume(branch, e.counters); return branch; }
   }
   return false;
 }
@@ -145,19 +145,20 @@ export function advanceGekisouEffects(effects, ctx, maximumLife) {
 export function advanceGekisouEffect(e, ctx, snapshot) {
   const r = e.definition, p = e.programs, trigger = p._skillTriggerConditionGroup;
   ctx.band = e.band; ctx.counters = e.counters;
-  if (e.executing && (ctx.closing || ctx.frame >= e.endFrame || e.operator.exhausted?.(e))) {
-    endEffect(e, ctx, ctx.frame >= e.endFrame && !ctx.closing ? e.endMs : ctx.timeMs);
-  }
-  const waiting = !e.executing && (e.operator.ready?.(e, ctx) ?? true);
+  const expiring = e.executing && (ctx.closing || ctx.frame >= e.endFrame || e.operator.exhausted?.(e));
+  const waiting = (!e.executing || expiring) && (e.operator.ready?.(e, ctx) ?? true);
   if (e.hasIntervals && !ctx.closing && ctx.frame < ctx.section.settleFrame) {
     const intervals = [...(waiting ? trigger.intervals : []), ...p._skillConditionGroup.intervals,
-      ...(e.executing ? p._skillReleaseConditionGroup.intervals : []), ...p._effectExecuteLimitResetConditionGroup.intervals];
+      ...(e.executing && !expiring ? p._skillReleaseConditionGroup.intervals : []), ...p._effectExecuteLimitResetConditionGroup.intervals];
     for (const c of new Map(intervals.map(c => [c.id, c])).values()) {
       e.counters[c.id] = (e.counters[c.id] ?? 0) + ctx.notes.filter(n => c.targets.includes(n.judgement)).length;
     }
   }
-  const release = e.executing && consumeEvent(p._skillReleaseConditionGroup, e, ctx);
-  if (release) endEffect(e, ctx, ctx.timeMs);
+  // A range completion override wins even if the duration expires on this frame.
+  const release = e.executing && (!expiring || ctx.frame === ctx.section.endFrame) &&
+    consumeEvent(p._skillReleaseConditionGroup, e, ctx);
+  if (release) endEffect(e, ctx, p._skillReleaseConditionGroup.timestamp(release, ctx));
+  else if (expiring) endEffect(e, ctx, ctx.frame >= e.endFrame && !ctx.closing ? e.endMs : ctx.timeMs);
   if (consumeEvent(p._effectExecuteLimitResetConditionGroup, e, ctx)) {
     e.uses = 0;
   }

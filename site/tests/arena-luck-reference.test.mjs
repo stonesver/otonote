@@ -6,6 +6,7 @@ import { rankGekisouSection } from '../../packages/scoring/scoring-rules/gekisou
 import { createLuckReferenceTeams } from '../src/lib/arena-luck-reference-teams.mjs';
 import { createLuckCandidateSource, luckSkillTradeoffs, selectLuckSeeds } from '../src/lib/arena-luck-candidates.mjs';
 import { createFormationCalculator } from '../../packages/scoring/scoring-rules/formation-power.mjs';
+import { createInventoryManager } from '../src/lib/inventory-manager.mjs';
 import { fixture } from './fixtures/gekisou-skill-fixture.mjs';
 
 const section = (luckPoints, noteScore = 100, perfectCount = 10) => ({ missionType: 2, luckPoints, noteScore, perfectCount, bonuses: [300, 220, 160, 100, 100] });
@@ -134,4 +135,57 @@ test('cached reference ranking agrees after appends, reordering and removals', (
     teams.reverse(); teams[0].songs[0].samples.push(...team('append', [i * 7]).songs[0].samples);
   }
   assert.deepEqual(rank(teams.slice(1)), createLuckReferenceRanker(songs, scenarios)(teams.slice(1)));
+});
+
+test('LUCK seed and replacement power uses current growth, song, links and actual leader target counts', async () => {
+  const { rules } = fixture({ copies: 0 });
+  const t = rules.tables;
+  t.MemberCard.push({ ...t.MemberCard[0], _id: 6, _cardType: 1 });
+  t.SupportCard.push({ ...t.SupportCard[0], _id: 6, _cardType: 1 });
+  // Count type-1 members, capped at five. Switching cards on the same
+  // character changes the count even when the leader remains unchanged.
+  for (const effect of t.LeaderSkillEffect) if (effect._leaderSkillID === 4) {
+    effect._skillEffectType = 1503;
+    effect._skillCumulativeConditionID = 12;
+  }
+  const inventoryManager = createInventoryManager(rules), inventory = inventoryManager.empty();
+  for (const kind of ['member', 'support']) for (let i = 1; i <= 6; i++) {
+    const id = `${kind}-card-${i}`;
+    inventory[`${kind}CardIds`].push(id);
+    inventory.growth[id] = inventoryManager.preset(id, kind, i === 6 ? 'maximum' : 'minimum');
+  }
+  const context = { bandId: 1, musicType: 99, missions: [2, 2, 2], participantCount: 5 };
+  const power = createFormationCalculator(rules);
+  for (const [cardScope, trackId] of [['owned', 'music-100001'], ['reference', 'music-100002']]) {
+    const profile = { inventory, account: { tgwCardRank: 5, characterRanks: { 1: 15 } } };
+    const source = await createLuckCandidateSource(rules, profile, context, [{ trackId, difficulty: 'expert' }], { cardScope, limit: 1 });
+    const rows = await source.neighbours(source.seeds, Infinity);
+    assert.deepEqual(new Set(rows.map(row => row.family)), new Set(['队长调整', '留影重配', '普通成员替换', '普通留影替换']));
+    for (const row of [...source.seeds, ...rows]) assert.equal(row.power, power.calculate(row.draft).total.total);
+  }
+});
+
+test('a larger leader ceiling cannot win an exact constrained power tie against an earlier leader', async () => {
+  const { rules } = fixture({ copies: 0 });
+  const t = rules.tables;
+  // One matching member makes the cumulative and fixed bonuses equal.
+  // The cumulative leader can reach five matches in the relaxed model.
+  for (const member of t.MemberCard) member._leaderSkillID = member._id === 1 ? 3 : 4;
+  for (const effect of t.LeaderSkillEffect) if ([3, 4].includes(effect._leaderSkillID)) {
+    effect._skillTargetIDs = [3];
+    effect._effectValue = 1200;
+    effect._skillEffectType = effect._leaderSkillID === 3 ? 1003 : 1503;
+    effect._skillCumulativeConditionID = effect._leaderSkillID === 3 ? 0 : 12;
+  }
+  t.SupportCard.push({ ...t.SupportCard[0], _id: 6, _gekisouSupportSkillId01: 31,
+    _performancePowerMax: 1, _technicPowerMax: 1, _visualPowerMax: 1 });
+  const context = { bandId: 1, musicType: 99, missions: [2, 2, 2], participantCount: 5 };
+  const songs = [{ trackId: 'music-100001', difficulty: 'expert' }];
+  const { seeds } = await createLuckCandidateSource(rules, null, context, songs, { cardScope: 'reference' });
+  const selected = seeds.find(row => row.name === 'RUSH 得分').draft;
+  assert.equal(selected.slots[2].memberCardId, 'member-card-1');
+  const other = structuredClone(selected), power = createFormationCalculator(rules);
+  [other.slots[0], other.slots[2]] = [other.slots[2], other.slots[0]];
+  assert.equal(power.calculate(selected).total.total, power.calculate(other).total.total);
+  assert.ok(power.calculateSlotUpperBound(other, 1).total.total > power.calculateSlotUpperBound(selected, 1).total.total);
 });

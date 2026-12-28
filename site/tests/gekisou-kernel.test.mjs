@@ -5,8 +5,8 @@ import { createPerformanceTemplate } from '../../packages/scoring/scoring-rules/
 import { createGekisouSongCalculator, gekisouOrderSeed } from '../../packages/scoring/scoring-rules/gekisou-song-score.mjs';
 import { skillOrdersFor } from '../../packages/scoring/scoring-rules/skill-order-sampling.mjs';
 
-function scenario(mission) {
-  const { rules, chart, draft } = fixture({ missions: Array(3).fill(mission), copies: mission === 2 ? 2 : 0, duration: 0 });
+function scenario(mission, duration = 0) {
+  const { rules, chart, draft } = fixture({ missions: Array(3).fill(mission), copies: mission === 2 ? 2 : 0, duration });
   const t = rules.tables;
   for (const [i, member] of t.MemberCard.entries()) member._liveSkillID = i + 1;
   for (const row of t.LiveSkillEffect) row._effectValue = 12007 + row._id * 73;
@@ -53,4 +53,31 @@ for (const mission of [1, 2, 3]) test(`mission ${mission} preserves raw scores a
   const indices = skillOrdersFor('screen').map(o => orders.indexOf(o.join()));
   const optionsForScreen = mission === 2 ? { samplePlan: indices.map(i => samplePlan[i]) } : {};
   assert.deepEqual(screen.calculateRankingSamples(draft, optionsForScreen).rankingSamples, indices.map(i => full[i]));
+});
+
+test('LUCK sample blocks match full seeded replay across the entry and release frames', () => {
+  const order = [0, 1, 2, 3, 4];
+  const samplePlan = [17, 71, 961, 17].map(seed => ({ order, seed }));
+  for (const variant of ['fixed', 'timed', 'converted', 'overlap', 'late']) {
+    const { rules, chart, draft } = scenario(2, variant === 'timed' ? 0.25 : 0);
+    if (variant === 'converted') rules.tables.SupportCard[0]._supportSkillId01 = 31;
+    if (variant === 'overlap') chart.feverRanges[1].start = 7.05;
+    const performance = createPerformanceTemplate(rules, chart, { frameRate: 30 });
+    performance.skillOrder = order;
+    for (const note of performance.judgements) {
+      if (note.timeMs === 1000) note.inputFrame--;
+      if (note.timeMs > 1200 && note.timeMs < 3000) note.judgement = 4;
+    }
+    const finalNote = performance.judgements.findLast(note => note.timeMs <= chart.feverRanges[0].end * 1000);
+    finalNote.inputFrame += variant === 'late' ? 30 : 2;
+    const calculator = createGekisouSongCalculator(rules, chart, { performance, performanceOrder: 'sampled' });
+    const actual = calculator.calculateRankingSamples(draft, { samplePlan }).rankingSamples;
+    for (const [i, { seed }] of samplePlan.entries()) {
+      const full = calculator.replaySample(draft, { seed, includeReference: false, includeTrace: true });
+      if (variant === 'converted') assert.ok(full.performance.convertedCount > 0);
+      const sections = full.sections.map(({ index, missionType, noteScore, just, combo, luckPoints, perfectCount }) =>
+        ({ index, missionType, noteScore, just, combo, luckPoints, perfectCount }));
+      assert.deepEqual(actual[i], { noteScore: full.noteScore, sections }, variant + ' seed ' + seed);
+    }
+  }
 });

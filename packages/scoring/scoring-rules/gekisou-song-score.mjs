@@ -88,7 +88,7 @@ function replayLuckSkills(skills, order, times, { clock, maximumLife }, input) {
   // The lottery reads by frame. Scoring uses the same substitutions by
   // note identity, without rebuilding the thousand-note map for each seed.
   const arrivals = { get: frame => changed.get(frame) ?? input.frames.get(frame) };
-  return { commands: ordinary.commands, input: { ...input, frames: arrivals }, converted };
+  return { commands: ordinary.commands, input: { ...input, frames: arrivals, drawSections: null }, converted };
 }
 
 // Once effective judgements and LIFE at each activation are fixed, ordinary

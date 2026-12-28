@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 from tools.build_formal_scoring_rules import ROOT, TABLES, project_tables
+from tools.content_master import MasterSchemaError, adapt_rows
 from tools.skill_semantics import project_skill_semantics
 
 BASELINE = ROOT / 'packages/scoring/data/formal-scoring-rules.json'
@@ -90,6 +91,8 @@ def bind_scoring_rules(master: Path, release: str, baseline=None, *, client_vers
         return {**unavailable, 'reason': 'missing_scoring_inputs'}
     try:
         tables, hashes = project_tables(master, optional_tables=OPTIONAL_REFERENCE_TABLES)
+    except MasterSchemaError:
+        raise
     except (ValueError, KeyError, TypeError):
         return {**unavailable, 'reason': 'invalid_scoring_inputs'}
     if release == base['sourceReleaseId']:
@@ -104,7 +107,7 @@ def bind_scoring_rules(master: Path, release: str, baseline=None, *, client_vers
             rows = json.loads(raw)['_allData']
             if not isinstance(rows, list):
                 return {**unavailable, 'reason':'invalid_event_inputs'}
-            tables[name] = rows
+            tables[name] = adapt_rows('Master' + name, rows)
             hashes[f'Master{name}'] = hashlib.sha256(raw).hexdigest()
     # Mission availability is independent of score and event reward coverage.
     for name in TRIAL_FIELDS:

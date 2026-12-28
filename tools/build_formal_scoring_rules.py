@@ -7,9 +7,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.content_master import adapt_rows
+
 AUDITED_RELEASE_ID = "global-prod-20260924-v1-0-1-25-39b5d81f"
 TABLES = (
     "MemberCard", "SupportCard", "Character", "MemberCardLevel",
@@ -36,7 +42,7 @@ def project_tables(root: Path, *, optional_tables=()):
         rows = json.loads(content)["_allData"]
         if not isinstance(rows, list):
             raise ValueError(f"invalid Master{name}")
-        tables[name] = rows
+        tables[name] = adapt_rows(f"Master{name}", rows)
         digests[f"Master{name}"] = hashlib.sha256(content).hexdigest()
     # Keep source hashes for the complete tables, but ship only the effects
     # referenced by this release's cards. Unreleased definitions aren't inputs.

@@ -15,6 +15,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'analysis/crypto'))
+from tools.content_master import MasterSchemaError, adapt_rows, require_fields
+from tools.current_resources import ResourceLayoutError
 from tools.download_global_public_asset import CATALOG, CATALOG_SHA256, download
 from tools.release_preflight import digest, load_plan, check_environment
 from tools.resource_pipeline.catalog_adapter import CatalogAdapter
@@ -25,20 +27,26 @@ from extract_unity_acb import discover_unity_acb, process_unity_acb
 
 def song_bundles(master_root, locations, sound_field='_musicSoundID'):
     def rows(name):
-        return json.loads((master_root / f'{name}.json').read_text())['_allData']
+        return adapt_rows(name, json.loads((master_root / f'{name}.json').read_text())['_allData'])
     sounds = {x['_id']: x for x in rows('MasterSound')}
     cues = {x['_id']: x for x in rows('MasterSoundCueSheet')}
     result = []
     for track in rows('MasterLiveMusic'):
-        sound = sounds[track[sound_field]]
-        cue = cues[sound['_soundCueSheetID']]['_cueSheetName']
-        if sound['_cueName'] != cue:
-            raise ValueError('Master cue mismatch')
+        require_fields('MasterLiveMusic', track, sound_field)
+        sound = sounds.get(track[sound_field])
+        if sound is None:
+            raise MasterSchemaError('MasterLiveMusic', sound_field, 'references a missing sound')
+        sheet = cues.get(sound.get('_soundCueSheetID'))
+        if sheet is None:
+            raise MasterSchemaError('MasterSound', '_soundCueSheetID', 'references a missing cue sheet')
+        cue = sheet.get('_cueSheetName')
+        if not cue or sound.get('_cueName') != cue:
+            raise MasterSchemaError('MasterSound', '_cueName', 'conflicts with the cue sheet')
         pattern = re.compile(r'^cri_assets_cri_sound_' + re.escape(cue.lower()) + r'_[a-f0-9]{32}\.bundle$')
         matches = [x for x in locations if pattern.fullmatch(x.primary_key)
                    and x.provider_id.endswith('.AssetBundleProvider')]
         if len(matches) != 1:
-            raise ValueError(f'{cue}: expected one exact song bundle')
+            raise ResourceLayoutError('expected one exact song bundle', 'music')
         result.append((track['_id'], cue, matches[0]))
     return result
 

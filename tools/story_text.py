@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from collections.abc import Mapping
 
+from tools.content_master import adapt_rows
+
 LOCALE_FIELDS = {"zh-CN": "_simplifiedChinese", "zh-TW": "_traditionalChinese",
                  "ja": "_japanese", "en": "_english"}
 MASTER_TABLES = ("MasterStoryChapter", "MasterStoryEpisode", "MasterStoryFriendshipEpisode",
@@ -22,7 +24,7 @@ def digest(path: Path) -> str:
 
 
 def read_rows(root: Path, name: str) -> list[dict]:
-    return json.loads((root / f"{name}.json").read_text(encoding="utf-8"))["_allData"]
+    return adapt_rows(name, json.loads((root / f"{name}.json").read_text(encoding="utf-8"))["_allData"])
 
 
 def clean_text(value: str) -> str:

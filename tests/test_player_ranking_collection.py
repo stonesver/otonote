@@ -312,7 +312,9 @@ class RankingCollectionTests(unittest.TestCase):
                                '--state-dir', str(root / 'state'), '--sdk-resources', str(root / 'resources.xml')])
             self.assertEqual(result, 0)
             self.assertEqual(previous.read_bytes(), original)
-            self.assertEqual(json.loads((root / 'state/status.json').read_text())['status'], 'waiting')
+            status = json.loads((root / 'state/status.json').read_text())
+            self.assertEqual((status['status'], status['reason'], status['paused']), ('waiting', 'no_active_event', False))
+            self.assertIsNotNone(datetime.fromisoformat(status['observedAt']).utcoffset())
             profile.assert_not_called(); capture.assert_not_called()
 
     def test_unranked_active_event_waits_without_login_or_replacing_rankings(self):

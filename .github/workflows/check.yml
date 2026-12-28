@@ -80,7 +80,8 @@ jobs:
         run: >-
           node --test site/tests/skill-semantics-runtime.test.mjs site/tests/formal-performance-replay.test.mjs
           site/tests/scoring-candidate-coverage.test.mjs site/tests/inventory-optimizer.test.mjs
-          site/tests/gekisou-trial-combo.test.mjs site/tests/gekisou-support-lifetime.test.mjs site/tests/performance-scenarios.test.mjs
+          site/tests/gekisou-trial-combo.test.mjs site/tests/gekisou-support-lifetime.test.mjs site/tests/gekisou-kernel.test.mjs
+          site/tests/performance-scenarios.test.mjs
           site/tests/production-power.test.mjs site/tests/workbench-account.test.mjs
           site/tests/account-growth-import.test.mjs site/tests/personal-growth-store.test.mjs
       - name: Admin content delivery gates

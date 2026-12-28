@@ -33,6 +33,15 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
         !definition._effectExecuteLimitCount && !definition._effectLimitCount &&
         programs._skillConditionGroup.empty && programs._skillReleaseConditionGroup.empty &&
         programs._effectExecuteLimitResetConditionGroup.empty;
+      // An entry/range trigger with static band eligibility can only
+      // change at the section boundaries. Cumulative updates still run.
+      const staticRange = !definition._activationTimeSecond &&
+        [11001, 12000, 12004, 12006, 2001, 3004].includes(definition._skillEffectType) &&
+        effect.conditions._skillTriggerConditionGroup.every(set => set.conditions.every(c =>
+          c._isPositive && [7010, 7020].includes(c._conditionType))) &&
+        effect.conditions._skillConditionGroup.every(set => set.conditions.every(c => c._conditionType === 5000)) &&
+        [effect.conditions._skillReleaseConditionGroup, effect.conditions._effectExecuteLimitResetConditionGroup]
+          .every(sets => sets.every(set => set.conditions.length && set.conditions.every(c => c._isPositive && c._conditionType === 7013)));
       const cumulativeProgram = compileGekisouCumulative(effect.cumulative, definition, rules.tables, unsupported);
       if (operator.needsCumulative && !cumulativeProgram) throw new Error(`Missing cumulative condition for effect ${definition._id}`);
       if (cumulativeProgram && !operator.needsCumulative) unsupported('cumulative effect combination', definition._skillEffectType);
@@ -51,7 +60,7 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
       // section flags stay fixed between draws, and RUSH changes on a draw.
       const luckEventOnly = skill.missionType === 2 && (wake?._conditionType === 7010 || wake?._conditionType === 7000 ||
         predicates.every(c => [5000, 7013, 7020, 7021].includes(c._conditionType)));
-      return { ...effect, wake, luckEventOnly, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
+      return { ...effect, wake, luckEventOnly, staticRange, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
         kind: skill.kind, slotIndex: skill.slotIndex, sourceCardId: skill.sourceCardId, band, operator, targets, programs, cumulativeProgram, sustainedCombo,
         hasIntervals: Object.values(programs).some(p => p.intervals.length),
         eventDriven: ([11001, 11002, 11003, 11005, 2000, 3004].includes(definition._skillEffectType) ||
@@ -127,6 +136,13 @@ export function advanceGekisouEffects(effects, ctx, maximumLife) {
   }
   for (let i = 0; i < effects.length; i++) {
     const e = effects[i];
+    if ((ctx.fixedCombo || ctx.skipIdleEffects) && !ctx.entering && ctx.frame < ctx.section.endFrame) {
+      if (e.staticRange) {
+        if (e.executing) e.operator.update?.(e, ctx);
+        continue;
+      }
+      if (ctx.fixedCombo && e.sustainedCombo && e.operator.countChannel && Boolean(e.triggerSnapshot) === e.executing) continue;
+    }
     if (ctx.skipIdleEffects && e.wake && !ctx.entering && !ctx.closing && !(e.executing && ctx.frame >= e.endFrame)) {
       if (e.wake._conditionType === 7010) continue;
       if (e.wake._conditionType === 7000 && !ctx.section.previousLots.some(lot => lot.result === e.wake._conditionValues[0])) continue;

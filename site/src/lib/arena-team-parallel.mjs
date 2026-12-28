@@ -1,15 +1,18 @@
 import { createCalculationWorkerPool } from './calculation-worker-pool.mjs';
-import { evaluateArenaCandidates } from './arena-team-search.mjs';
+import { restoreArenaBatch } from './arena-team-transfer.mjs';
+import { createArenaEvaluationCache, evaluateArenaCandidates } from './arena-team-search.mjs';
 
 /** One pool per search. Only teams and precision change between COMBO rounds. */
 export function createArenaCandidateEvaluator({ size, createWorker }) {
+  const cache = createArenaEvaluationCache();
   let pool;
   async function evaluate(input, { onProgress, yieldControl, screenRooms } = {}) {
-    if (size < 2) return evaluateArenaCandidates(input, { onProgress, yieldControl, screenRooms });
+    if (size < 2) return evaluateArenaCandidates(input, { onProgress, yieldControl, screenRooms, cache });
     const { candidates, scorePrecision, ...setup } = input;
-    // The search worker scores one chunk itself. Bound concurrent replay
-    // heaps, especially when COMBO retains incumbents across refinements.
-    const threads = Math.min(size, input.mission === 1 ? 2 : 3);
+    // One thread is the search worker. Keep the lower memory cap when
+    // retaining more than 32 chart/player combinations across refinements.
+    const large = input.songs.length * input.performance.samples > 32;
+    const threads = input.mission === 1 ? Math.min(size, large ? 2 : 8) : Math.min(size, large ? 3 : 6);
     pool ??= createCalculationWorkerPool({ size: threads - 1, createWorker: () => {
       const worker = createWorker();
       worker.postMessage({ type: 'initialize', setup });
@@ -25,8 +28,8 @@ export function createArenaCandidateEvaluator({ size, createWorker }) {
           total: candidates.length * input.songs.length, candidates: candidates.length, workers: chunks.length });
       };
       return i === chunks.length - 1
-        ? evaluateArenaCandidates({ ...input, candidates: teams }, { onProgress: update, yieldControl, screenRooms })
-        : pool.run({ candidates: teams, scorePrecision, screenRooms }, update);
+        ? evaluateArenaCandidates({ ...input, candidates: teams }, { onProgress: update, yieldControl, screenRooms, cache })
+        : pool.run({ candidates: teams, scorePrecision, screenRooms }, update).then(restoreArenaBatch);
     }));
     return { evaluated: results.flatMap(r => r.evaluated), omitted: results.flatMap(r => r.omitted) };
   }

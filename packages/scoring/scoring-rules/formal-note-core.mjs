@@ -21,6 +21,23 @@ export function calculateFormalNoteScore(params) {
   return resolveNote(params, false);
 }
 
+// Fixed, damage-free COMBO orders share this prefix. LIFE remains positive
+// and luck, assist and event multipliers are 1. The first floor is then
+// already the final score, including native Float32 multiplication/division.
+export function fixedComboBase(params) {
+  return resolveNote(params, false, true);
+}
+
+export function fixedComboScore(bases, rate, convertedNoteCount) {
+  let total = 0;
+  for (let i = 0; i < bases.length; i++) {
+    const score = Math.floor(div(mul(bases[i], rate), convertedNoteCount));
+    if (!(score >= -0x80000000 && score <= 0x7fffffff)) throw new RangeError("first floor is outside int32");
+    total += score;
+  }
+  return total;
+}
+
 function resolveNote({
   totalPower,
   scoreAdjustmentFactor,
@@ -35,7 +52,7 @@ function resolveNote({
   lifeOnusFactor,
   assistModeNoteScoreFactor,
   currentLife
-}, detailed) {
+}, detailed, prefix = false) {
   // This runs for every note, including rollback. Validate directly without
   // allocating an object and thirteen Object.entries pairs on each call.
   finiteNumber(totalPower, 'totalPower');
@@ -70,6 +87,7 @@ function resolveNote({
   base = mul(noteFactor, base);
   base = mul(judgementFactor, base);
   base = mul(base, comboBonusFactor);
+  if (prefix) return base;
   base = mul(base, scoreUpFactor);
   base = mul(luckFactor, base);
   base = div(base, convertedNoteCount);

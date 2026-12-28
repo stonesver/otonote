@@ -277,7 +277,7 @@ test('parallel evaluation retains every candidate, song and skill-order sample i
           assert.deepEqual(scores(compact.evaluated), scores(serial.evaluated));
           for (const team of compact.evaluated) for (const song of team.songs) assert.ok(!('samples' in song));
         }
-        assert.equal(progress.at(-1).workers, mission === 1 ? 2 : 3);
+        assert.equal(progress.at(-1).workers, batch.candidates.length);
         assert.equal(progress.at(-1).completed, batch.candidates.length * input.songs.length);
         assert.ok(progress.every((p, i) => !i || p.completed >= progress[i - 1].completed));
       }
@@ -403,6 +403,13 @@ test('both loss directions and first tied witness match exhaustive rank pairs wi
       sections: [0, 1, 2].map(j => section((x + i * s + j) % 3, [20 + x, 25 - x, 11, 11, 0], 100 + (x % 2)))
     })) }))
   }));
+  // The first song repeats every section. The second revisits its tuples
+  // after two intervening orders. Both still have distinct full-song scores.
+  for (const { songs: [steady, changing] } of teams) {
+    for (const sample of steady.samples) sample.sections = steady.samples[0].sections;
+    changing.samples[3].sections = changing.samples[0].sections;
+    changing.samples[4].sections = changing.samples[1].sections;
+  }
   for (const team of rankArenaCandidates(teams, songs)) {
     let worstLoss = 0, alternativeId = team.id, witness = [];
     for (const other of teams) {

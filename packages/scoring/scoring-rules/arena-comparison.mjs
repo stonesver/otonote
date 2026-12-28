@@ -34,28 +34,51 @@ export function sectionRegret(candidate, alternative) {
   return { loss, ranks };
 }
 
+// Orders share immutable section tuples. Remember just the most recent
+// opponent for each left tuple, scoped to one candidate and one song.
+function comparisonRows(samples) {
+  const entries = new Map();
+  function entry(section) {
+    let cached = entries.get(section);
+    if (!cached) {
+      cached = { section, other: null, forward: 0, reverse: 0 };
+      entries.set(section, cached);
+    }
+    return cached;
+  }
+  return samples.map(({ noteScore, sections }) => ({ noteScore, sections: sections.map(entry) }));
+}
+
 // For a stronger A the allowed rank pairs are a <= b. At each b, the
 // smallest and largest A bonuses seen so far give the two directed worst
 // losses. Ties use only the diagonal. No monotonic reward assumption.
+function comparePair(cached, v) {
+  const u = cached.section;
+  const cmp = compareGekisouSection(u, v, u.missionType);
+  const better = cmp <= 0 ? u.bonuses : v.bonuses;
+  const worse = cmp <= 0 ? v.bonuses : u.bonuses;
+  let low = Infinity, high = -Infinity, loss = -Infinity, gain = -Infinity;
+  for (let r = 0; r < better.length; r++) {
+    low = cmp ? Math.min(low, better[r]) : better[r];
+    high = cmp ? Math.max(high, better[r]) : better[r];
+    loss = Math.max(loss, worse[r] - low);
+    gain = Math.max(gain, high - worse[r]);
+  }
+  cached.other = v;
+  cached.forward = cmp <= 0 ? loss : gain;
+  cached.reverse = cmp <= 0 ? gain : loss;
+}
+
 function accumulatePair(left, right, losses, x, y, weight, totalWeight) {
   let forward = 0, reverse = 0;
   for (let i = 0; i < left.length; i++) {
     const a = left[i], b = right[i];
     let ab = 0, ba = 0;
     for (let j = 0; j < a.sections.length; j++) {
-      const u = a.sections[j], v = b.sections[j];
-      const cmp = compareGekisouSection(u, v, u.missionType);
-      const better = cmp <= 0 ? u.bonuses : v.bonuses;
-      const worse = cmp <= 0 ? v.bonuses : u.bonuses;
-      let low = Infinity, high = -Infinity, loss = -Infinity, gain = -Infinity;
-      for (let r = 0; r < better.length; r++) {
-        low = cmp ? Math.min(low, better[r]) : better[r];
-        high = cmp ? Math.max(high, better[r]) : better[r];
-        loss = Math.max(loss, worse[r] - low);
-        gain = Math.max(gain, high - worse[r]);
-      }
-      ab += cmp <= 0 ? loss : gain;
-      ba += cmp <= 0 ? gain : loss;
+      const cached = a.sections[j], other = b.sections[j];
+      if (cached.other !== other) comparePair(cached, other);
+      ab += cached.forward;
+      ba += cached.reverse;
     }
     forward += b.noteScore - a.noteScore + ab;
     reverse += a.noteScore - b.noteScore + ba;
@@ -98,8 +121,11 @@ export function extendArenaRanking(previous, additions, songs) {
   const losses = candidates.map(() => new Float64Array(candidates.length));
   for (const [s, song] of songs.entries()) {
     const rows = candidates.map(c => c.songs[s].samples);
-    for (let x = 0; x < rows.length; x++) for (let y = Math.max(x + 1, previous.length); y < rows.length; y++) {
-      accumulatePair(rows[x], rows[y], losses, x, y, song.weight, totalWeight);
+    for (let x = 0; x + 1 < rows.length; x++) {
+      const left = comparisonRows(rows[x]);
+      for (let y = Math.max(x + 1, previous.length); y < rows.length; y++) {
+        accumulatePair(left, rows[y], losses, x, y, song.weight, totalWeight);
+      }
     }
   }
   const result = candidates.map((candidate, x) => {

@@ -242,6 +242,8 @@ def build(capture, master, metadata, apk_root, output, reuse_catalog=None, reuse
     resources = PhoneResources(capture, master, metadata, apk_root/'split_UnityDataAssetPack.apk', stage/'.cache',
                                remote_client=remote_client, observation=observation,
                                max_download_bytes=max_download_bytes)
+    if not prepare_only:
+        resources.check_projection_tables()
     if reuse_catalog: resources.reuse_local(reuse_catalog, reuse_cache)
     fingerprint = {'catalog': resources.report['catalogSha256'], 'master': file_hash(master/'master-decrypt-report.json'),
         'apks': {p.name:file_hash(p) for p in apk_root.glob('*.apk')}, 'metadata': file_hash(metadata),

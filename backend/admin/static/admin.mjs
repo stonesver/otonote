@@ -161,7 +161,7 @@ function renderServer(profile,node) {
       if (item.library) more.append(el('dt','关联区服'),el('dd',item.library.releaseId));
     }
     details.append(more);
-    card.append(title,list,details);
+    card.append(title,list,renderClientHealth(profile,region),details);
     cards.append(card);
     fallback.append(receiptLabel(name,originStatus));
     if (origin) {
@@ -199,6 +199,33 @@ function renderServer(profile,node) {
     section.append(history);
   }
   return section;
+}
+
+function renderClientHealth(profile,region){
+  const box=el('div'),health=profile.health;
+  const run=health?.runs?.[region];
+  const actions={upgrade:'下一步升级客户端',retry_next_run:'等待下次运行重试',review:'需要 Agent 复核'};
+  const expired=health?.alerts?.some(row=>row.region===region&&row.code==='poll_stale');
+  let message;
+  if(!health||health.status==='unavailable')message='采样不可用';
+  else if(!run)message='缺少运行回执';
+  else if(expired)message='运行回执已过期';
+  else if(run.status==='running')message=run.diagnosisLabel?`本轮运行中 · 上次失败原因为${run.diagnosisLabel}`:'运行中，等待诊断';
+  else if(!run.diagnosisLabel)message='回执未提供诊断';
+  else if(run.action==='auto_adapted')message='本次已自动适配';
+  else message=`${run.diagnosisLabel} · ${actions[run.action]||'下一步尚未确认'}`;
+  box.append(el('p',`客户端适配 · ${message}`));
+  const groups=Object.entries(health?.clientIssues?.[region]||{});
+  if(health?.status!=='unavailable'&&groups.length){
+    const details=el('details');
+    details.dataset.disclosure=`${profile.id}:${region}:client`;
+    details.append(el('summary','按问题分组 · 最多保留 20 条诊断采样'));
+    for(const [key,group] of groups){
+      details.append(el('p',`${group.label} · ${group.count} 次`),el('code',key,'delivery-version'));
+    }
+    box.append(details);
+  }
+  return box;
 }
 
 function renderTask(task){

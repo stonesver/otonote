@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import re
 
+from tools.arena_content import ReviewRenewalRequired, validate_arena_publication
+
 DOCUMENTS = ('projection/catalog.json', 'projection/game-modes.json', 'projection/game-database.json',
              'supplemental/formal-scoring-rules.json', 'supplemental/scoring-compatibility.json')
 
@@ -19,7 +21,17 @@ def read(path, limit=16 * 1024 * 1024):
     return raw
 
 
+def arena_rules(value):
+    """Names are translated. The rest of the reviewed projection is shared."""
+    if isinstance(value, list):
+        return [arena_rules(v) for v in value]
+    if isinstance(value, dict):
+        return {k: arena_rules(v) for k, v in value.items() if k != 'name'}
+    return value
+
+
 def check(store, region, *, require_recognition=False, require_arena=False):
+    require_arena = require_arena or region == 'global'
     store = Path(store).resolve()
     pointer = json.loads(read(store / ('current.json' if region == 'global' else 'jp/current.json'), 4096))
     match = re.fullmatch(r'/content/releases/([a-f0-9]{24})/manifest.json', pointer.get('manifest', ''))
@@ -39,6 +51,7 @@ def check(store, region, *, require_recognition=False, require_arena=False):
             or set(manifest.get('locales', {})) != {'en', 'zh-CN'}):
         raise ValueError('functional manifest identity mismatch')
     locales = {}
+    shared_rules = None
     for locale in ('en', 'zh-CN'):
         documents = {}
         recognition_name = 'supplemental/card-recognition.json'
@@ -46,7 +59,7 @@ def check(store, region, *, require_recognition=False, require_arena=False):
         arena_name = 'projection/arena.json'
         has_arena = arena_name in manifest['locales'][locale]['files']
         if require_arena and not has_arena:
-            raise ValueError('required Arena projection absent')
+            raise ReviewRenewalRequired('required Arena projection absent', 'required_capabilities')
         if require_recognition and not has_recognition:
             raise ValueError('required screenshot recognition index absent')
         for name in (*DOCUMENTS, *((recognition_name,) if has_recognition else ()),
@@ -98,14 +111,25 @@ def check(store, region, *, require_recognition=False, require_arena=False):
         recognition = {'status': 'unavailable', 'reason': 'index_not_published'}
         arena = {'status': 'unavailable'}
         if has_arena:
-            from tools.arena_content import validate_arena_publication
             data = documents[arena_name]
-            validate_arena_publication(data, source_id, region)
+            try:
+                validate_arena_publication(data, source_id, region)
+            except ReviewRenewalRequired:
+                raise
+            except (TypeError, ValueError, KeyError):
+                raise ReviewRenewalRequired('invalid Arena projection', 'structure_changed') from None
+            current = json.dumps(arena_rules(data), sort_keys=True)
+            if shared_rules is not None and current != shared_rules:
+                raise ReviewRenewalRequired('Arena rules differ across locales', 'locale_mismatch')
+            shared_rules = current
             available = (all(data.get('capabilities', {}).get(k) is True for k in ('conditions', 'ranks', 'basePoints'))
                          and all(data.get(k) for k in ('seasons', 'leagues', 'regulations', 'ranks', 'basePoints', 'serverScopes')))
-            if require_arena and (not available or not record or not record.get('masterVersion')
-                                  or data.get('sourceMasterVersion') != record['masterVersion']):
-                raise ValueError('required Arena capabilities or Master binding absent')
+            if require_arena and not available:
+                raise ReviewRenewalRequired('required Arena capabilities absent', 'required_capabilities')
+            bound = bool(record and record.get('masterVersion')
+                         and data.get('sourceMasterIdentity', data.get('sourceMasterVersion')) == record['masterVersion'])
+            if (require_arena or available) and not bound:
+                raise ReviewRenewalRequired('Arena Master binding absent or stale', 'master_identity')
             arena = {'status': 'available' if available else 'unavailable',
                      'seasons': len(data['seasons']), 'leagues': len(data['leagues']),
                      'regulations': len(data['regulations']), 'ranks': len(data['ranks'])}
@@ -127,8 +151,13 @@ def check(store, region, *, require_recognition=False, require_arena=False):
                            'clientVersion': catalog.get('release', {}).get('versionName'),
                            'clientVersionCode': catalog.get('release', {}).get('versionCode'),
                            'generatedAt': catalog.get('generatedAt')}
+    # A content build never logs in or measures runtime behavior.
+    verification = {key: 'not_checked' for key in ('arenaBehavior', 'accountSync', 'rankings', 'gameplay')}
+    verification['arenaData'] = ('available' if all(v['arena']['status'] == 'available' for v in locales.values())
+                                 else 'unavailable')
     return {'schemaVersion': 1, 'region': region, 'releaseId': match[1], 'contentReleaseId': source_id,
             'status': 'passed', 'locales': locales, 'releaseRecord': manifest.get('releaseRecord'),
+            'verification': verification, 'pending': [k for k,v in verification.items() if v != 'available'],
             'limitations': ['formal_gameplay_not_verified']}
 
 
@@ -139,9 +168,16 @@ def main():
     parser.add_argument('--require-recognition', action='store_true')
     parser.add_argument('--require-arena', action='store_true')
     args = parser.parse_args()
-    print(json.dumps(check(args.store, args.region, require_recognition=args.require_recognition,
-                           require_arena=args.require_arena), separators=(',', ':')))
+    try:
+        result = check(args.store, args.region, require_recognition=args.require_recognition,
+                       require_arena=args.require_arena)
+    except Exception as error:
+        from tools.client_compatibility import blocked_result
+        print(json.dumps(blocked_result(args.region, error)))
+        return 1
+    print(json.dumps(result, separators=(',', ':')))
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

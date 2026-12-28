@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from tools.content_master import adapt_rows
+
 
 class BandItemError(ValueError):
     """Raised when BandItem inputs violate publishing invariants."""
@@ -45,7 +47,7 @@ def _load_table(root: Path, name: str) -> list[dict[str, Any]]:
         isinstance(row, dict) for row in rows
     ):
         raise BandItemError(f"{name} must contain an _allData array")
-    return rows
+    return adapt_rows(name, rows)
 
 
 def _unique_index(

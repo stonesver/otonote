@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 import tempfile
 
-from tools.arena_content import GLOBAL_REVIEW_RELEASE, SERVERS, build_arena_content
+from tools.arena_content import (GLOBAL_REVIEW_RELEASE, SERVERS, TABLES, ReviewRenewalRequired,
+                                 build_arena_content, table_change)
 from tools.growth_login import GameClient, BOOTSTRAP, LOGIN_SERVICE, string
 from tools.ranking_regions import fetch_manifest, server_cdn
 from tools.r2_content import S3Bucket,SHA256,canonical,digest
@@ -15,28 +16,29 @@ from tools.recompute_published_rankings import unpack_arena_review_bundle
 LIMIT=16*1024**2
 
 
-class ReviewRenewalRequired(ValueError):
-    def __init__(self, reason):
-        super().__init__('arena review renewal required: ' + reason)
-
-
-def fetch_master_text(cdn, version, entry):
-    """Fetch the shared text table against the verified HMT manifest."""
+def fetch_master_table(cdn, version, name, entry):
+    """Fetch one reviewed file against the agreed regional manifest."""
     from analysis.crypto.decrypt_master import DEFAULT_IV, DEFAULT_KEY, DEFAULT_SALT, decrypt_master_file
     from tools.global_remote_sync import acquire
 
     with tempfile.TemporaryDirectory() as folder:
-        source = Path(folder) / 'MasterText.bin'
+        source = Path(folder) / name
         target = source.with_suffix('.json')
-        acquire(f'{cdn}/master/{version}/MasterText.bin', source, entry['byteSize'], entry['sha256'])
+        acquire(f'{cdn}/master/{version}/{name}', source, entry['byteSize'], entry['sha256'])
         decrypt_master_file(source, target, salt=DEFAULT_SALT, key=DEFAULT_KEY, iv=DEFAULT_IV)
         return target.read_bytes()
 
 
+def fetch_master_text(cdn, version, entry):
+    return fetch_master_table(cdn, version, 'MasterText.bin', entry)
+
+
 def renew_text(path, review, referenced, raw):
     rows = [row for row in json.loads(raw)['_allData'] if row['_id'] in referenced]
-    if len(rows) != len(referenced) or {row['_id']: row for row in rows} != referenced:
-        raise ReviewRenewalRequired('referenced Arena text changed')
+    if (len(rows) != len(referenced) or len({r['_id'] for r in rows}) != len(referenced)
+            or any(canonical(r) != canonical(referenced[r['_id']]) for r in rows)):
+        raise ReviewRenewalRequired('referenced Arena text changed', 'referenced_text_changed',
+                                    changes={'MasterText': 'referenced_text_changed'})
     # Narrow an overinclusive old allowlist. Never admit a new translation ID.
     spec = review['tables']['MasterText']
     spec['publishedIds'] = [key for key in spec['publishedIds'] if key in referenced]
@@ -46,25 +48,32 @@ def renew_text(path, review, referenced, raw):
     (path.parent / 'MasterText.json').write_bytes(raw)
 
 
-def renew_unchanged_review(path):
+def renew_unchanged_review(path, *, changes=None):
     """Rebind a private copy only when reviewed data and referenced texts match.
 
     The client digest stays fixed and the public scope cannot expand. The
     compiler still checks its actual client and hashes its decoded tables.
     """
+    if changes is None:
+        changes = {}
     value = json.loads(path.read_bytes())
     identity = GLOBAL_REVIEW_RELEASE.fullmatch(str(value.get('sourceReleaseId', '')))
     scopes = SERVERS['global']
     bindings = value.get('serverMasters', {})
     if (value.get('region') != 'global' or not identity
-            or identity[1] != value.get('masterVersion') or not value.get('tables')
+            or identity[1] != value.get('masterVersion') or not value.get('tables') or not set(value['tables']) <= set(TABLES)
             or set(value.get('serverScopes', [])) != scopes or set(bindings) != scopes
             or bindings['global-hmt'].get('version') != identity[1]):
-        raise ReviewRenewalRequired('complete Global regional bindings are required')
+        raise ReviewRenewalRequired('complete Global regional bindings are required', 'regional_bindings')
     # Verify the pinned bundle's decoded files and full regional hash coverage.
     referenced = {}
-    build_arena_content(path.parent, value['sourceReleaseId'], 'global', review=value,
-                        referenced_texts=referenced)
+    try:
+        build_arena_content(path.parent, value['sourceReleaseId'], 'global', review=value,
+                            referenced_texts=referenced)
+    except ReviewRenewalRequired:
+        raise
+    except (KeyError, TypeError, ValueError, OSError):
+        raise ReviewRenewalRequired('invalid pinned Arena review', 'review_binding') from None
     versions, cdns = {}, {}
     names = tuple(name + '.bin' for name in value['tables'])
     try:
@@ -73,32 +82,43 @@ def renew_unchanged_review(path):
             host = game.discover()
             versions[server] = string(game._public_rpc(host, 'app.masterdata.MasterdataService/Version'), 1)
             if not re.fullmatch('[a-f0-9]{32}', versions[server]):
-                raise ReviewRenewalRequired('invalid observed Master version')
+                raise ReviewRenewalRequired('invalid observed Master version', 'regional_verification')
             cdns[server] = server_cdn(game._public_rpc(BOOTSTRAP, LOGIN_SERVICE + 'GetServerList'), server)
         if all(versions[s] == bindings[s]['version'] for s in scopes):
             return value, 'unchanged'
         reference = None
-        text_changed = False
+        changed = set()
         for server in sorted(scopes):
             previous = fetch_manifest(cdns[server], bindings[server]['version'], tables=names)
             current = (previous if versions[server] == bindings[server]['version'] else
                        fetch_manifest(cdns[server], versions[server], tables=names))
-            changed = {name for name in names if previous[name] != current[name]}
-            if changed - {'MasterText.bin'} or (reference is not None and current != reference):
-                raise ReviewRenewalRequired('reviewed tables changed in ' + server)
-            text_changed = text_changed or 'MasterText.bin' in changed
+            if reference is not None and current != reference:
+                differences = {name[:-4]: 'regional_mismatch' for name in names if current[name] != reference[name]}
+                raise ReviewRenewalRequired('reviewed tables changed across regions', 'regional_mismatch',
+                                            changes=differences)
+            changed.update(name for name in names if previous[name] != current[name])
             reference = current
-        # The three current manifests agree, so one verified download suffices.
-        if text_changed:
-            raw = fetch_master_text(cdns['global-hmt'], versions['global-hmt'], reference['MasterText.bin'])
+        # No file is fetched before agreement. Keep the original full-table
+        # pins for non-text data, including unapproved rows and unknown fields.
+        cdn, version = cdns['global-hmt'], versions['global-hmt']
+        for name in sorted(changed - {'MasterText.bin'}):
+            raw = fetch_master_table(cdn, version, name, reference[name])
+            previous = (path.parent / (name[:-4] + '.json')).read_bytes()
+            changes[name[:-4]] = table_change(previous, raw)
+        pending = {k:v for k,v in changes.items() if v != 'encoding_only'}
+        if pending:
+            raise ReviewRenewalRequired('reviewed tables changed', next(iter(pending.values())), changes=pending)
+        if 'MasterText.bin' in changed:
+            raw = fetch_master_text(cdn, version, reference['MasterText.bin'])
             renew_text(path, value, referenced, raw)
+            changes['MasterText'] = 'unreferenced_text'
     except ReviewRenewalRequired:
         raise
     except Exception:
-        raise ReviewRenewalRequired('regional Master verification failed') from None
+        raise ReviewRenewalRequired('regional Master verification failed', 'regional_verification') from None
     # Retain the reviewed client APK suffix.
     release = value['sourceReleaseId']
-    renewed = dict(value,
+    renewed = dict(value, renewedFrom=release,
         sourceReleaseId=release[:identity.start(1)] + versions['global-hmt'] + release[identity.end(1):],
         masterVersion=versions['global-hmt'],
         serverMasters={s: dict(bindings[s], version=versions[s]) for s in sorted(scopes)},
@@ -106,22 +126,28 @@ def renew_unchanged_review(path):
     return renewed, 'renewed'
 
 
-def prepare(root,expected,bucket,github_env,*,renew_unchanged=False):
+def prepare(root,expected,bucket,github_env,*,region='global',renew_unchanged=False):
     root=Path(root).resolve(strict=True)
-    if not SHA256.fullmatch(expected):raise ValueError('invalid Arena review bundle digest')
+    if not SHA256.fullmatch(expected):raise ReviewRenewalRequired('invalid Arena review bundle digest')
     response=bucket.client.get_object(Bucket=bucket.bucket,Key='state/objects/'+expected)
     body=response['Body']
     try:
-        if response.get('ContentLength',0)>LIMIT:raise ValueError('Arena input exceeds bounds')
+        if response.get('ContentLength',0)>LIMIT:raise ReviewRenewalRequired('Arena input exceeds bounds')
         raw=body.read(LIMIT+1)
     finally:body.close()
     parent=root/'output';parent.mkdir(exist_ok=True)
     # A fresh, private input directory never overwrites restored sources or checkpoints.
     stage=Path(tempfile.mkdtemp(prefix='arena-review-',dir=parent))
-    review,sha=unpack_arena_review_bundle(raw,expected,stage/'input')
+    try:
+        review, sha = unpack_arena_review_bundle(raw, expected, stage/'input')
+    except (KeyError, TypeError, ValueError):
+        raise ReviewRenewalRequired('invalid pinned Arena bundle') from None
+    if json.loads(review.read_bytes()).get('region') != region:
+        raise ReviewRenewalRequired('review belongs to a different region')
     renewal = 'not_requested'
+    changes = {}
     if renew_unchanged:
-        value, renewal = renew_unchanged_review(review)
+        value, renewal = renew_unchanged_review(review, changes=changes)
         if renewal == 'renewed':
             review_raw = canonical(value)
             review.write_bytes(review_raw)
@@ -129,12 +155,14 @@ def prepare(root,expected,bucket,github_env,*,renew_unchanged=False):
     relative=review.relative_to(root).as_posix()
     with Path(github_env).open('a') as stream:
         stream.write('OURNOTES_ARENA_REVIEW_PATH='+relative+'\nOURNOTES_ARENA_REVIEW_SHA256='+sha+'\n')
-    return dict(status='verified_private_arena_input',bundleSha256=expected,renewal=renewal)
+    return dict(status='verified_private_arena_input',bundleSha256=expected,renewal=renewal,
+                changes=changes, pending=['client_identity', 'client_behavior'] if renew_unchanged else [])
 
 
 def main():
     import os
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--region', choices=('global', 'jp'), default='global')
     p.add_argument('--root',type=Path,required=True);p.add_argument('--bundle-sha256',required=True)
     p.add_argument('--github-env',type=Path,required=True)
     p.add_argument('--renew-unchanged',action='store_true',help='verify and rebind unchanged Global Arena data')
@@ -142,11 +170,11 @@ def main():
     try:
         bucket=S3Bucket.from_environment();bucket.bucket=os.environ['R2_PRIVATE_BUCKET']
         print(json.dumps(prepare(args.root,args.bundle_sha256,bucket,args.github_env,
-                                 renew_unchanged=args.renew_unchanged)))
+                                 region=args.region, renew_unchanged=args.renew_unchanged)))
     except Exception as error:
-        result=dict(status='failed',errorType=type(error).__name__)
-        if isinstance(error,ReviewRenewalRequired):result['reason']=str(error)
-        print(json.dumps(result));return 1
+        from tools.client_compatibility import blocked_result
+        print(json.dumps(blocked_result(args.region, error)))
+        return 1
     return 0
 
 

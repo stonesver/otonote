@@ -1,5 +1,6 @@
 """Download, verify and select a compatible official APK for resource decoding."""
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -7,9 +8,13 @@ import re
 from urllib.parse import urlsplit
 import zipfile
 
-from tools.global_remote_sync import acquire, file_hash, read_json, write_json, verify_apk_signature
+from tools.global_remote_sync import DownloadUnavailable, acquire, file_hash, read_json, write_json, verify_apk_signature
 from tools.resource_pipeline.package_intake import inspect_apk
-from tools.resource_pipeline.adapters.global_public import APK_HOSTS, APK_USER_AGENT
+from tools.resource_pipeline.adapters.global_public import (
+    APK_HOSTS, APK_USER_AGENT, KV_CONFIG_URL, WEBSITE_APK_HOSTS, GlobalPublicClient,
+    PackageIdentityMismatch, PackageLayoutChanged, PackageSourceUnavailable, PackageVersionMismatch, ProtocolError,
+    check_package_version, validate_package_observation, website_packages)
+from tools.resource_pipeline.transport import TransportError
 
 CERTIFICATE = 'bf683e367551a3f629b90e16a63b315af74e387bcc5d94f26dcd626e7eea3637'
 APKSIG_SHA256 = '7ae2e5980c77d853e3513074ee7c822bbdcdcde1668889d17faa7fe8bc8aa821'
@@ -95,26 +100,73 @@ def _resolve_current_binding(parsed, version, apk, cache, apksig):
     return binding, row
 
 
+def _candidates(package):
+    yield package
+    # Resume after the selected source, without another RPC or retrying a URL.
+    version = package.get('clientVersion')
+    direct = urlsplit(package['url']).hostname in APK_HOSTS
+    if version and (direct or package.get('source') == KV_CONFIG_URL):
+        seen = {package['url']}
+        for alternate in website_packages(GlobalPublicClient(version), version, scripts_only=not direct):
+            if alternate['url'] not in seen:
+                seen.add(alternate['url'])
+                yield alternate
+
+
+def download_apk(package, directory, *, cache_by_source=False):
+    """Return the actual source and bytes, switching only on transfer failures."""
+    for candidate in _candidates(package):
+        url = urlsplit(candidate['url'])
+        destination = directory
+        if cache_by_source:
+            identity = {k: candidate[k] for k in ('url', 'byteSize', 'etag')}
+            destination /= hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
+        apk = destination / Path(url.path).name
+        try:
+            receipt = acquire(candidate['url'], apk, candidate['byteSize'], expected_etag=candidate['etag'],
+                              allowed_hosts=APK_HOSTS if url.hostname in APK_HOSTS else WEBSITE_APK_HOSTS,
+                              request_headers={'User-Agent': APK_USER_AGENT})
+        except (DownloadUnavailable, TransportError, ConnectionError, TimeoutError, HTTPException):
+            continue
+        except ProtocolError as error:
+            raise PackageIdentityMismatch('official APK download integrity mismatch') from error
+        return candidate, apk, receipt
+    raise PackageSourceUnavailable('official APK download unavailable')
+
+
 def intake(package, cache, apksig):
+    """Verify one exact client and replace the caller's discovery record with its actual source."""
     cache, apksig = Path(cache), Path(apksig)
-    if file_hash(apksig) != APKSIG_SHA256: raise ValueError('APK verifier library digest mismatch')
-    name = Path(urlsplit(package['url']).path).name
-    package_id = hashlib.sha256(json.dumps({k: package[k] for k in ('url', 'byteSize', 'etag')}, sort_keys=True).encode()).hexdigest()[:24]
-    apk = cache / 'downloads' / package_id / name
-    host = urlsplit(package['url']).hostname
-    download_options = ({'allowed_hosts': APK_HOSTS, 'request_headers': {'User-Agent': APK_USER_AGENT}}
-                        if host in APK_HOSTS else
-                        {'request_headers': {'User-Agent': APK_USER_AGENT}}
-                        if host in ('l12-pkg-download.biligames.com', 'l14-pkg-download.biligames.com') else {})
-    acquire(package['url'], apk, package['byteSize'], expected_etag=package['etag'], **download_options)
+    if file_hash(apksig) != APKSIG_SHA256:
+        raise PackageIdentityMismatch('APK verifier library digest mismatch')
+    candidate, apk, _ = download_apk(package, cache / 'downloads', cache_by_source=True)
+    profile = _verify_client(candidate, apk, cache, apksig)
+    if candidate is not package:
+        package.clear()
+        package.update(candidate)
+    return profile
+
+
+def save_verified_package(workspace, package, decoder, observation):
+    """Commit the selected source only after a probe with the verified APK."""
+    if observation.get('clientVersion') != decoder['clientVersion']:
+        raise PackageVersionMismatch('Global upgraded client probe identity mismatch')
+    validate_package_observation(package)
+    verified = dict(package, clientVersion=decoder['clientVersion'], packageIdentityVerified=True, clientProbeVerified=True)
+    write_json(workspace / 'last-package.json', verified)
+    return verified
+
+
+def _verify_client(package, apk, cache, apksig):
     sha = file_hash(apk)
     profile_path = cache / sha / 'decoder.json'
     if profile_path.exists():
         profile = read_json(profile_path)
         if (profile.get('apkSha256') != sha or profile.get('certificateSha256') != CERTIFICATE
-                or profile.get('signatureVerified') is not True or file_hash(Path(profile['metadata'])) != profile['metadataSha256']
-                or (package.get('clientVersion') and profile.get('clientVersion') != package['clientVersion'])):
-            raise ValueError('cached decoder profile integrity mismatch')
+                or profile.get('signatureVerified') is not True or file_hash(Path(profile['metadata'])) != profile['metadataSha256']):
+            raise PackageIdentityMismatch('cached decoder profile integrity mismatch')
+        if package.get('clientVersion'):
+            check_package_version(profile.get('clientVersion'), package['clientVersion'])
         from analysis.crypto.decrypt_global_formal_scores import MetadataV39
         from tools.bundle_decoder import resolve_bundle_decoder
         parsed = MetadataV39(Path(profile['metadata']))
@@ -128,20 +180,21 @@ def intake(package, cache, apksig):
             _, _, binding = resolve_bundle_decoder(parsed, profile['clientVersion'])
         if profile.get('bundleDecoderBindingSha256', binding) != binding:
             raise ValueError('cached bundle decoder binding mismatch')
-        return {**profile, 'bundleDecoderBindingSha256': binding}
+        # Identical APK bytes may now be cached under a different official URL.
+        return {**profile, 'apk': str(apk.resolve()), 'bundleDecoderBindingSha256': binding}
     identity = inspect_apk(apk)
-    if package.get('clientVersion') and identity['versionName'] != package['clientVersion']:
-        raise ValueError('official APK version differs from the recommended client version')
     if identity['packageName'] not in ('com.bilibili.sirius.official','com.bilibili.sirius'):
-        raise ValueError('unexpected APK package identity')
-    if identity['certificateSha256'] != CERTIFICATE: raise ValueError('APK signer changed')
+        raise PackageIdentityMismatch('unexpected APK package identity')
+    if identity['certificateSha256'] != CERTIFICATE:
+        raise PackageIdentityMismatch('APK signer changed')
     verify_apk_signature(apk, apksig, CERTIFICATE)
+    check_package_version(identity['versionName'], package.get('clientVersion'))
     from analysis.crypto.deobfuscate_paged_il2cpp_metadata import decode, read_sections
     from analysis.crypto.decrypt_global_formal_scores import MetadataV39
     from tools.extract_global_stories import command_enum
     with zipfile.ZipFile(apk) as archive:
         names = [n for n in archive.namelist() if n.endswith('/global-metadata.dat')]
-        if len(names) != 1: raise ValueError('APK does not contain a unique IL2CPP metadata file')
+        if len(names) != 1: raise PackageLayoutChanged('APK does not contain a unique IL2CPP metadata file')
         raw = archive.read(names[0])
     if raw[:4] == bytes.fromhex('af1bb1fa'):
         clear = raw

@@ -62,6 +62,22 @@ class SummaryTests(unittest.TestCase):
             self.assertIn('Verified unchanged gate: `needs_production`', result)
             self.assertNotIn('private-secret', result)
 
+    def test_unknown_client_requires_agent_and_ignores_untrusted_fields(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            result = dict(status='blocked', region='jp', reasonCode='unknown_client_contract',
+                          detailCode='private_secret', action='auto_adapted', message='private_secret')
+            (root/'gate-probe.json').write_text(json.dumps(result))
+            report = summarize(root, 'failure')
+            self.assertIn('Agent review required', report)
+            self.assertIn('jp:client:unknown_client_contract', report)
+            self.assertIn('action=`review`', report)
+            self.assertNotIn('auto_adapted', report)
+            self.assertNotIn('private', report)
+            (root/'gate-probe.json').write_text(json.dumps(dict(result, issueKey='private_secret')))
+            self.assertNotIn('private', summarize(root, 'failure'))
+            self.assertNotIn('Agent review', summarize(root, 'success'))
+
     def test_incomplete_outputs_do_not_hide_original_failure(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

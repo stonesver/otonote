@@ -10,6 +10,7 @@ import argparse
 from contextlib import redirect_stdout
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -98,6 +99,9 @@ def fingerprint(*, exclude_paths=()):
         if path.is_symlink() or not path.is_file():
             raise ValueError('JP producer toolchain file missing or linked: ' + name)
         files[name] = file_hash(path)
+    # A changed review must invalidate the sealed candidate as well as the R2 gate.
+    if review := os.environ.get('OURNOTES_ARENA_REVIEW_BUNDLE_SHA256'):
+        files['arenaReviewBundleSha256'] = review
     return hashlib.sha256(json.dumps({'schemaVersion': 2, 'files': files},
                                      sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
@@ -196,8 +200,14 @@ def main(argv=None):
                          unity_version_file=args.unity_version_file, workspace=args.workspace,
                          content_store=args.content_store, minimum_free_bytes=args.minimum_free_bytes, card_recognition=args.card_recognition)
         print(json.dumps(result, ensure_ascii=False))
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        print(json.dumps({'status':'blocked','region':'jp','error':str(error)}, ensure_ascii=False), file=sys.stderr)
+    except Exception as error:
+        if os.environ.get('OURNOTES_R2_COMPILE_RESULT'):
+            from tools.client_compatibility import producer_failure
+            print(json.dumps(producer_failure('jp', error)))
+        elif isinstance(error, (OSError, ValueError, subprocess.CalledProcessError)):
+            print(json.dumps({'status':'blocked','region':'jp','error':str(error)}, ensure_ascii=False), file=sys.stderr)
+        else:
+            raise
         return 1
     return 0
 

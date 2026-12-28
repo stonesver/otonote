@@ -144,6 +144,19 @@ class ScheduleTests(unittest.TestCase):
                 self.assertEqual(status, 0)
                 self.assertIn('MODE=' + ('promote' if auto == 'true' else 'shadow'), env)
 
+    def test_diagnostics_are_available_even_when_a_production_command_fails(self):
+        from tools.r2_run_record import STAGE_RESULTS
+        for stage, results in STAGE_RESULTS.items():
+            step = self.text.split('        id: ' + stage + '\n', 1)[1].split('      - name:', 1)[0]
+            for filename in results:
+                self.assertIn('> "$RUNNER_TEMP/' + filename + '"', step)
+            if stage == 'produce':
+                self.assertIn('--env REGION --env "OURNOTES_R2_COMPILE_RESULT=$compile_result"', step)
+        final = self.text.split('      - name: Record operation result', 1)[1]
+        self.assertIn('if: always()', final)
+        self.assertIn('RUN_STEPS: ${{ toJSON(steps) }}', final)
+        self.assertIn('tools.r2_run_record --status "$JOB_STATUS" --directory "$RUNNER_TEMP"', final)
+
     def test_content_updates_have_no_archive_job(self):
         self.assertNotIn('  archive:\n', self.text)
         self.assertNotIn('CONTENT_ARCHIVE_ENABLED', self.text)

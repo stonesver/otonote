@@ -36,6 +36,50 @@ test('same module refreshes are coalesced and old failures do not overwrite anot
  assert.deepEqual(app.events,before);assert.equal(app.button.disabled,false);
 });
 
+function deliveryCards(health){
+ const el=(tag,text,className)=>({tag,text,className,dataset:{},children:[],append(...items){this.children.push(...items);}});
+ const render=new Function('el','deliveryStatus',`
+  const stamp=()=>'', rows=()=>{}, renderAlerts=()=>el('div');
+  ${source.slice(source.indexOf('const regions ='),source.indexOf('function actionsLink('))}
+  ${source.slice(source.indexOf('function receiptLabel('),source.indexOf('function renderContentDelivery('))}
+  ${source.slice(source.indexOf('function renderServer('),source.indexOf('function renderTask('))}
+  return renderServer;
+ `)(el,deliveryStatus);
+ const panel=render({id:'content',health},{id:'node'});
+ const content=node=>[node.text,...node.children.map(content)].filter(Boolean).join(' ');
+ return panel.children.find(child=>child.className==='delivery-regions').children.map(content);
+}
+
+test('delivery cards separate client actions and sampled issues by region',()=>{
+ const [global,jp]=deliveryCards({status:'attention',runs:{
+  global:{runId:31,status:'failure',diagnosisLabel:'安装包来源不可用',action:'retry_next_run'},
+  jp:{runId:32,status:'failure',diagnosisLabel:'激奏舞台数据待复核',action:'review'}},
+  clientIssues:{global:{'global:client:package_source_unavailable':{label:'安装包来源不可用',count:2}}}});
+ assert.match(global,/国际服.*安装包来源不可用 · 等待下次运行重试.*诊断采样.*2 次.*global:client:package_source_unavailable/);
+ assert.doesNotMatch(global,/Agent|已自动适配/);
+ assert.match(jp,/日服.*激奏舞台数据待复核 · 需要 Agent 复核/);
+ assert.doesNotMatch(jp,/重试|global:client|已自动适配/);
+});
+
+test('delivery success or an expired sample cannot substitute for an explicit adaptation',()=>{
+ const health={status:'healthy',runs:{global:{runId:42,status:'success'},jp:{runId:43,status:'failure',
+  diagnosisLabel:'客户端需要更新',action:'upgrade'}},delivery:{global:{status:'delivered',releaseId:'current',manifestSha256:'sha'}},
+  siteDelivery:{global:{releaseId:'current',manifestSha256:'sha'}}};
+ const [global,jp]=deliveryCards(health);
+ assert.match(global,/正式站 · 内容一致.*回执未提供诊断/);
+ assert.match(jp,/下一步升级客户端/);
+ assert.doesNotMatch(global+jp,/已自动适配/);
+ Object.assign(health.runs.global,{diagnosisLabel:'客户端需要更新',action:'auto_adapted'});
+ assert.match(deliveryCards(health)[0],/本次已自动适配/);
+ health.alerts=[{code:'poll_stale',region:'global'}];
+ assert.match(deliveryCards(health)[0],/运行回执已过期/);
+ assert.doesNotMatch(deliveryCards(health)[0],/已自动适配/);
+ assert.doesNotMatch(deliveryCards({...health,status:'unavailable'}).join(' '),/自动适配|升级客户端/);
+ health.runs.jp.status='running';
+ assert.match(deliveryCards(health)[1],/本轮运行中 · 上次失败原因为客户端需要更新/);
+ assert.doesNotMatch(deliveryCards(health)[1],/下一步升级客户端/);
+});
+
 test('public site and fallback are compared independently to the released manifest',()=>{
   const global = {releaseId:'global',manifestSha256:'first'};
   const jp = {releaseId:'jp',manifestSha256:'second'};

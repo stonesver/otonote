@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from tools.content_master import adapt_rows
 from tools.resource_pipeline.localization import (
     DEFAULT_FALLBACK_ORDER,
     extract_localized_text,
@@ -75,7 +76,7 @@ def _load_table(root: Path, name: str) -> list[dict[str, Any]]:
         isinstance(row, dict) for row in rows
     ):
         raise MasterCatalogError(f"{name} must contain an _allData array")
-    return rows
+    return adapt_rows(name, rows)
 
 
 def _unique_index(

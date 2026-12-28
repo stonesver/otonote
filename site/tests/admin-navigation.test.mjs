@@ -35,3 +35,44 @@ test('same module refreshes are coalesced and old failures do not overwrite anot
  fail(new Error('old notices failure'));await notices;await flush();
  assert.deepEqual(app.events,before);assert.equal(app.button.disabled,false);
 });
+
+function deliveryCards(health){
+ const el=(tag,text,className)=>({tag,text,className,dataset:{},children:[],append(...items){this.children.push(...items);}});
+ const render=new Function('el',`
+  const config={}, renderPublicationReview=()=>el('section'), api=null, status=null, refreshNodes=null, confirmPublication=null;
+  ${source.slice(source.indexOf('function renderUpdateHealth('),source.indexOf('\nfunction renderTask('))}
+  return renderContentDelivery;
+ `)(el);
+ const panel=render({id:'content',health},{});
+ const content=node=>[node.text,...node.children.map(content)].filter(Boolean).join(' ');
+ return panel.children.find(child=>child.className==='delivery-regions').children.map(content);
+}
+
+test('delivery cards separate client actions and sampled issues by region',()=>{
+ const [global,jp]=deliveryCards({status:'attention',runs:{
+  global:{runId:31,status:'failure',diagnosisLabel:'安装包来源不可用',action:'retry_next_run'},
+  jp:{runId:32,status:'failure',diagnosisLabel:'激奏舞台数据待复核',action:'review'}},
+  clientIssues:{global:{'global:client:package_source_unavailable':{label:'安装包来源不可用',count:2}}}});
+ assert.match(global,/Global 国际服.*安装包来源不可用 · 等待下次运行重试.*诊断采样.*2 次.*global:client:package_source_unavailable/);
+ assert.doesNotMatch(global,/Agent|已自动适配/);
+ assert.match(jp,/JP 日服.*激奏舞台数据待复核 · 需要 Agent 复核/);
+ assert.doesNotMatch(jp,/重试|global:client|已自动适配/);
+});
+
+test('delivery success or an expired sample cannot substitute for an explicit adaptation',()=>{
+ const health={status:'healthy',runs:{global:{runId:42,status:'success'},jp:{runId:43,status:'failure',
+  diagnosisLabel:'客户端需要更新',action:'upgrade'}},delivery:{global:{status:'delivered'}}};
+ const [global,jp]=deliveryCards(health);
+ assert.match(global,/已交付.*回执未提供诊断/);
+ assert.match(jp,/下一步升级客户端/);
+ assert.doesNotMatch(global+jp,/已自动适配/);
+ Object.assign(health.runs.global,{diagnosisLabel:'客户端需要更新',action:'auto_adapted'});
+ assert.match(deliveryCards(health)[0],/本次已自动适配/);
+ health.alerts=[{code:'poll_stale',region:'global'}];
+ assert.match(deliveryCards(health)[0],/运行回执已过期/);
+ assert.doesNotMatch(deliveryCards(health)[0],/已自动适配/);
+ assert.doesNotMatch(deliveryCards({...health,status:'unavailable'}).join(' '),/自动适配|升级客户端/);
+ health.runs.jp.status='running';
+ assert.match(deliveryCards(health)[1],/本轮运行中 · 上次失败原因为客户端需要更新/);
+ assert.doesNotMatch(deliveryCards(health)[1],/下一步升级客户端/);
+});

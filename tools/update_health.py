@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import time
 
+from tools.client_compatibility import FIELDS, result_fields
 from tools.r2_content import S3Bucket, baseline
 from tools.r2_run_record import key, validate
 from tools.r2_schedule import GRACE_SECONDS, EXTERNAL_GRACE_SECONDS, last_due_slot, parse_slot
@@ -89,6 +90,7 @@ def sample(bucket, delivery_path, ranking_path, disk_path, budget, now, worker_p
                             ('runId', 'attempt', 'sourceSha', 'status', 'outcome', 'failedStage', 'consecutiveFailures', 'observedAt', 'stages')}
             runs[region]['event'] = run.get('event', 'unknown')
             runs[region]['origin'] = 'external' if run.get('scheduledFor') else run.get('event', 'unknown')
+            runs[region].update({name: run[name] for name in FIELDS if name in run})
             if run['status'] != 'running':
                 scheduled = run.get('lastScheduledAt')
                 if scheduled is None:
@@ -180,6 +182,26 @@ def sample(bucket, delivery_path, ranking_path, disk_path, budget, now, worker_p
             'diskFreeBytes': free, 'diskRequiredBytes': budget, 'worker': worker}
 
 
+def recent_samples(previous, region, run):
+    """Count a completed attempt only once, even when latest.json is polled repeatedly."""
+    history = previous.get('clientSamples', {})
+    rows = history.get(region) if isinstance(history, dict) else None
+    rows = rows[-20:] if isinstance(rows, list) else []
+    if run and run['status'] in ('failure', 'success'):
+        rows.append(run)
+    samples = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        run_id, attempt = row.get('runId'), row.get('attempt')
+        fields = result_fields(region, row)
+        if (fields and type(run_id) is int and 0 < run_id < 10**20
+                and type(attempt) is int and 0 < attempt < 10000):
+            fields.pop('action')
+            samples[run_id, attempt] = dict(fields, runId=run_id, attempt=attempt)
+    return list(samples.values())[-20:]
+
+
 def advance(observed, previous, now):
     """Persist duration, deduplicate unchanged alerts, record bounded recoveries."""
     old = {a.get('id'): a for a in previous.get('alerts', []) if isinstance(a, dict)}
@@ -201,6 +223,8 @@ def advance(observed, previous, now):
     history = [h for h in previous.get('history', []) if isinstance(h, dict)
                and h.get('code') in CODES and h.get('transition') in ('opened', 'recovered')][-40:]
     report = {name: observed[name] for name in ('runs', 'versions', 'diskFreeBytes', 'diskRequiredBytes')}
+    report['clientSamples'] = {region: recent_samples(previous, region, report['runs'].get(region))
+                               for region in REGIONS}
     report['worker'] = observed.get('worker', {'status': 'not_configured'})
     report['delivery'] = observed.get('delivery', {})
     report['publicationReviews'] = observed.get('publicationReviews', {'status': 'unavailable'})

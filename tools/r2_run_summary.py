@@ -67,6 +67,18 @@ NEXT_STEPS = {
 }
 
 
+def arena_changes(changes):
+    if not isinstance(changes, dict):
+        return
+    from tools.arena_content import TABLES
+    for key in (*TABLES, 'client', 'probeSha256', 'conditions', 'ranks', 'basePoints', 'rewards'):
+        value = changes.get(key)
+        if value in ('unreferenced_text', 'encoding_only', 'structure_changed', 'references_changed',
+                     'rules_changed', 'reviewed_data_changed', 'referenced_text_changed',
+                     'regional_mismatch', 'client_changed', 'behavior_changed', 'table_digest'):
+            yield f'Arena `{key}` · `{value}`'
+
+
 def summarize(directory: Path, job_status: str, region=None) -> str:
     status = job_status if job_status in {'success', 'failure', 'cancelled', 'skipped'} else 'unknown'
     lines = [f'Workflow result: `{status}`. The Actions run is the last-attempt record.']
@@ -86,6 +98,8 @@ def summarize(directory: Path, job_status: str, region=None) -> str:
             diagnostic = result_fields(region or value.get('region'), value)
         elif name == 'gate-record.json' and status == 'success':
             diagnostic = confirmed_upgrade(directory, region or value.get('region'))
+        if name == 'arena.json' or value.get('reasonCode') == 'arena_review_required':
+            lines.extend(arena_changes(value.get('changes')))
         reason = value.get('reason')
         if isinstance(reason, str) and reason in REASONS:
             lines.append(f'Reason: `{reason}`.')

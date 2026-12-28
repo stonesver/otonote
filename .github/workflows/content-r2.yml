@@ -97,7 +97,7 @@ jobs:
       OURNOTES_MASTER_KEY_HEX: ${{ secrets.OURNOTES_MASTER_KEY_HEX }}
       OURNOTES_MASTER_IV_HEX: ${{ secrets.OURNOTES_MASTER_IV_HEX }}
       OURNOTES_UPDATE_IMAGE: ${{ vars.OURNOTES_UPDATE_IMAGE }}
-      OURNOTES_ARENA_REVIEW_BUNDLE_SHA256: ${{ matrix.region == 'global' && vars.OURNOTES_ARENA_REVIEW_BUNDLE_SHA256 || '' }}
+      OURNOTES_ARENA_REVIEW_BUNDLE_SHA256: ${{ (matrix.region == 'global' && vars.OURNOTES_ARENA_REVIEW_BUNDLE_SHA256) || (matrix.region == 'jp' && vars.OURNOTES_JP_ARENA_REVIEW_BUNDLE_SHA256) || '' }}
       GLOBAL_STATE_PATHS: ${{ vars.R2_GLOBAL_STATE_PATHS }}
       GLOBAL_CONFIG_PATH: ${{ vars.R2_GLOBAL_CONFIG_PATH }}
       GLOBAL_DECODER_PROFILE_PATH: ${{ vars.R2_GLOBAL_DECODER_PROFILE_PATH }}
@@ -438,10 +438,12 @@ jobs:
           PY
       - name: Load optional digest-pinned Arena review
         id: arena
-        if: matrix.region == 'global' && steps.light_gate.outputs.skip != 'true' && steps.production_gate.outputs.skip != 'true' && env.OURNOTES_ARENA_REVIEW_BUNDLE_SHA256 != ''
+        if: steps.light_gate.outputs.skip != 'true' && steps.production_gate.outputs.skip != 'true' && env.OURNOTES_ARENA_REVIEW_BUNDLE_SHA256 != ''
         run: |
-          python -m tools.arena_review_inputs --root "$STABLE_ROOT" \
-            --bundle-sha256 "$OURNOTES_ARENA_REVIEW_BUNDLE_SHA256" --github-env "$GITHUB_ENV" --renew-unchanged > "$RUNNER_TEMP/arena.json"
+          args=()
+          if [[ "$REGION" == global ]]; then args+=(--renew-unchanged); fi
+          python -m tools.arena_review_inputs --root "$STABLE_ROOT" --region "$REGION" \
+            --bundle-sha256 "$OURNOTES_ARENA_REVIEW_BUNDLE_SHA256" --github-env "$GITHUB_ENV" "${args[@]}" > "$RUNNER_TEMP/arena.json"
       - name: Produce and seal local content
         id: produce
         if: steps.light_gate.outputs.skip != 'true' && steps.production_gate.outputs.skip != 'true'

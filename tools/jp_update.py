@@ -99,6 +99,9 @@ def fingerprint(*, exclude_paths=()):
         if path.is_symlink() or not path.is_file():
             raise ValueError('JP producer toolchain file missing or linked: ' + name)
         files[name] = file_hash(path)
+    # A changed review must invalidate the sealed candidate as well as the R2 gate.
+    if review := os.environ.get('OURNOTES_ARENA_REVIEW_BUNDLE_SHA256'):
+        files['arenaReviewBundleSha256'] = review
     return hashlib.sha256(json.dumps({'schemaVersion': 2, 'files': files},
                                      sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 

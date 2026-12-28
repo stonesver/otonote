@@ -47,7 +47,7 @@ class CurrentClientUpgradeTest(unittest.TestCase):
             self.assertEqual(caught.exception.reason_code, 'package_mirror_lagging')
             self.assertEqual(download.call_args.kwargs["allowed_hosts"], APK_HOSTS)
             self.assertEqual(download.call_args.kwargs["request_headers"], {"User-Agent": APK_USER_AGENT})
-            signature.assert_not_called()
+            signature.assert_called_once()
 
     def test_website_apk_download_keeps_android_user_agent(self):
         package = {"url": "https://l14-pkg-download.biligames.com/sirius/apk/BanGDreamOurNotes_1.0.3_1.apk",
@@ -67,7 +67,7 @@ class CurrentClientUpgradeTest(unittest.TestCase):
     def test_mismatched_identity_or_etag_never_tries_another_source(self):
         package = {'url':'https://pkg.biligame.com/games/BanGDreamOurNotes_1.3.1_1.apk',
                    'byteSize':3, 'etag':'"expected"', 'clientVersion':'1.3.1'}
-        for failure in ('etag', 'signer', 'package'):
+        for failure in ('etag', 'signer', 'package', 'signature'):
             with self.subTest(failure=failure), TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 jar = root/'verifier'
@@ -81,10 +81,13 @@ class CurrentClientUpgradeTest(unittest.TestCase):
                 with patch.object(current_client, 'APKSIG_SHA256', current_client.file_hash(jar)), \
                      patch('tools.global_remote_sync.HttpTransport.download', side_effect=download) as get, \
                      patch.object(current_client, 'inspect_apk', return_value=identity), \
+                     patch.object(current_client, 'verify_apk_signature',
+                                  side_effect=current_client.PackageIdentityMismatch('bad signature')) as verify, \
                      patch.object(GlobalPublicClient, 'get') as website:
                     with self.assertRaises(ProtocolError) as caught:
                         current_client.intake(package, root/'clients', jar)
                 self.assertEqual(caught.exception.reason_code, 'package_identity_mismatch')
+                self.assertEqual(verify.call_count, int(failure == 'signature'))
                 get.assert_called_once()
                 website.assert_not_called()
 

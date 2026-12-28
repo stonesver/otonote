@@ -5,6 +5,7 @@
 ## 日常操作
 
 - 自动追新由配置的调度来源触发 GitHub Actions，无需保持管理页打开。
+- 客户端适配逐服显示本轮诊断、处理建议和最近 20 条已采样诊断的分组计数。同一运行尝试重复采样只计一次，轮询间隔内被覆盖的回执不计入。旧回执缺少分类时不推断处理结果。升级成功和网页交付分别核对，详见[兼容性复核](../../docs/runbooks/content-pipeline.md#客户端更新与兼容性复核)。
 - 手动更新：在管理页打开 Actions 链接，登录 GitHub，选择 **Run workflow → main → region=global 或 jp → mode=promote**。两服分别运行；`shadow` 仅生产、上传和校验，不切换网站内容。
 - 在“公开前审核”选择活动整组、活动内条目或独立内容。点“多选”可跨筛选勾选，展开“已选”查看或移除条目。同一决定可立即发布、按同一时间发布或暂缓，活动组和单项重叠时只处理一次。候选版本刷新后重新确认选择。Global 的确认时间适用于港澳台、韩服、EN，JP 独立审核。
 - 选择已公开条目并点“撤回已公开内容”，确认名称后等待 Actions 切换公开快照，再核对页面交付。旧直链和待审候选的验收与存量迁移见[公开前审核](../../docs/runbooks/content-pipeline.md#公开前审核)。工作台按北京时间安排定时，服务每分钟检查最近到期的决定。
@@ -21,7 +22,7 @@
 
 先核对线上文件 SHA-256，避免覆盖服务器热修。备份将修改的应用文件、`/etc/ournotes-admin/{admin,node}.json`、状态导出 unit 与 `latest-run.json`；不复制或输出 env 文件、令牌或任务数据库。
 
-1. 更新 `/srv/ournotes-admin/app/backend/admin/` 的应用与静态文件，包括 `publications.py`、`update_health.py` 和 `static/publication-review.mjs`；同步健康采样器及同版本的 `tools.publication_review`、`tools.r2_content`、`tools.materialize_r2_content`、`tools.r2_shared_media`、`tools.r2_charts` 和 `tools.r2_verified_release` 依赖。这里没有新 Python/Node 依赖。
+1. 更新 `/srv/ournotes-admin/app/backend/admin/` 的应用与静态文件，包括 `publications.py`、`update_health.py` 和 `static/publication-review.mjs`；同步健康采样器及同版本的 `tools.client_compatibility`、`tools.r2_run_record`、`tools.r2_schedule`、`tools.publication_review`、`tools.r2_content`、`tools.materialize_r2_content`、`tools.r2_shared_media`、`tools.r2_charts` 和 `tools.r2_verified_release` 依赖。这里没有新 Python/Node 依赖。
 2. 目标 profile 设置 `productionSource: "github-actions-r2"`、`stateWorkspace: "/resource-state"`、`capabilities: []`，名称改为“Global / JP 内容交付”。保留原 profile ID 以维持历史任务关联。移除该 profile 的旧 `workspace`、`configFile`、`publishUsers`；如果节点没有其他本机生产 profile，也可移除顶层 `repository`。新代码读取状态不再需要任何旧更新器路径。
 3. [只读节点示例](node.r2.example.json) 仅供核对字段。保留实际环境现有端口、数据库位置、令牌环境变量名与其他 profile；不要用示例整份覆盖生产配置。`writeTokenEnv` 仍是节点认证合同的一部分，但 R2 profile 没有任何可提交的本机生产任务。
 4. 新导出器位于 `/srv/ournotes-admin/export_r2_delivery_state.py`，配套 `ournotes-r2-delivery-state.service/.timer` 放到 `/etc/systemd/system/`。停用旧 `ournotes-resource-state.path`，避免覆盖新状态；运行一次新导出器，确认 schemaVersion=2、productionOwner=github-actions-r2 和两服 delivery.regions。

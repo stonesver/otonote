@@ -30,9 +30,15 @@ CLIENT_REASONS = {
 CLIENT_DETAILS = {
     'metadata': '元数据', 'split_layout': '拆分包结构', 'package_name': '包名', 'signer': '签名',
     'version': '版本', 'unity': 'Unity', 'catalog': '资源目录', 'bundle': '资源包', 'atlas': '图集',
-    'localization': '本地化', 'asset_version': '资源版本', 'version_rpc': '版本接口',
+    'localization': '本地化', 'asset_version': '资源版本', 'package_source': '下载来源', 'version_rpc': '版本接口',
     'characters': '角色', 'cards': '卡牌', 'music': '歌曲', 'table_digest': '表摘要',
     'referenced_text': '引用文本', 'release_identity': '发布标识',
+    'master': '主数据', 'images': '图片', 'items': '道具', 'events': '活动',
+    'gacha': '招募', 'stories': '剧情', 'referenced_text_changed': '引用文本变化', 'regional_bindings': '区服绑定不完整',
+    'review_binding': '审核资料绑定', 'regional_verification': '区域版本核对', 'regional_mismatch': '区域版本不一致', 'structure_changed': '表结构变化',
+    'references_changed': '引用关系变化', 'rules_changed': '规则变更', 'reviewed_data_changed': '受审数据变化', 'behavior_missing': '缺少新版行为证据',
+    'behavior_changed': '客户端行为变化', 'client_identity': '客户端身份', 'master_identity': '主数据版本', 'required_capabilities': '必需能力缺失',
+    'locale_mismatch': '多语言规则不一致',
 }
 
 

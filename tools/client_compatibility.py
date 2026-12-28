@@ -21,8 +21,14 @@ REASONS = {
 }
 DETAIL_CODES = frozenset({
     'metadata', 'split_layout', 'package_name', 'signer', 'version', 'unity',
-    'catalog', 'bundle', 'atlas', 'localization', 'asset_version', 'version_rpc',
+    'catalog', 'bundle', 'atlas', 'localization', 'asset_version', 'version_rpc', 'package_source',
     'characters', 'cards', 'music', 'table_digest', 'referenced_text', 'release_identity',
+    'master', 'images', 'items', 'events',
+    'gacha', 'stories', 'referenced_text_changed', 'regional_bindings',
+    'review_binding', 'regional_verification', 'regional_mismatch', 'structure_changed',
+    'references_changed', 'rules_changed', 'reviewed_data_changed', 'behavior_missing',
+    'behavior_changed', 'client_identity', 'master_identity', 'required_capabilities',
+    'locale_mismatch',
 })
 FIELDS = ('reasonCode', 'detailCode', 'issueKey', 'action')
 
@@ -43,9 +49,6 @@ def diagnostic_fields(region, reason_code, detail_code=None):
 
 def diagnose(region, error):
     """Recover explicit classifications even through sanitized 'from None' wrappers."""
-    from tools.resource_pipeline.adapters.global_public import ClientUpdateRequired
-    from tools.resource_pipeline.adapters.jp_public import JpClientUpdateRequired
-
     fallback = {}
     seen = set()
     while error is not None and id(error) not in seen:
@@ -56,14 +59,17 @@ def diagnose(region, error):
             if fields['reasonCode'] != 'unknown_client_contract':
                 return fields
             fallback = fields
-        elif isinstance(error, (ClientUpdateRequired, JpClientUpdateRequired)):
-            fallback = diagnostic_fields(region, 'client_update_required')
         error = error.__cause__ or error.__context__
     return fallback
 
 
 def blocked_result(region, error):
-    return {'status': 'blocked', 'region': region, **diagnose(region, error)}
+    result = {'status': 'blocked', 'region': region, **diagnose(region, error)}
+    if result.get('reasonCode') == 'arena_review_required':
+        from tools.arena_content import ReviewRenewalRequired
+        if isinstance(error, ReviewRenewalRequired):
+            result.update(error.report())
+    return result
 
 
 def result_fields(region, value):

@@ -21,8 +21,8 @@ import urllib.request
 from urllib.parse import unquote, urlsplit
 import uuid
 
-from .global_public import (PackageVersionMismatch, ProtocolError, VERSION, allowed_url, client_version_key, decode_grpc,
-                            protobuf_fields, string_field, utc_now)
+from .global_public import (ClientContractError, PackageVersionMismatch, ProtocolError, VERSION,
+                            allowed_url, client_version_key, decode_grpc, protobuf_fields, string_field, utc_now)
 from ..transport import HttpRequest, HttpTransport, TransportError
 
 API_ROOT = 'https://api.bang-dream-on.jp'
@@ -32,6 +32,10 @@ READ_METHODS = frozenset({
 })
 RESOURCE_VERSION = re.compile(r'([0-9]+(?:\.[0-9]+){1,4})/([0-9a-f]{32})')
 VERSION_PROXY_ENV = 'OURNOTES_JP_VERSION_PROXY'
+
+
+class AssetVersionError(ClientContractError):
+    detail_code = 'asset_version'
 
 
 class JpClientUpdateRequired(ProtocolError):
@@ -99,42 +103,42 @@ def resource_version(header, client_version):
     """
     def client_key(value):
         if not isinstance(value, str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}', value):
-            raise ProtocolError('invalid JP minimum client version')
+            raise AssetVersionError('invalid JP minimum client version')
         parts = tuple(int(part) for part in value.split('.'))
         if any(part > 2147483647 for part in parts):
-            raise ProtocolError('invalid JP minimum client version')
+            raise AssetVersionError('invalid JP minimum client version')
         return parts + (0,) * (4 - len(parts))
 
     if not isinstance(header, str) or len(header) > 65536:
-        raise ProtocolError('invalid JP asset-version header')
+        raise AssetVersionError('invalid JP asset-version header')
     try:
         payload = json.loads(header)
     except (ValueError, TypeError):
-        raise ProtocolError('JP asset-version header must be JSON') from None
+        raise AssetVersionError('JP asset-version header must be JSON') from None
     if not isinstance(payload, dict):
-        raise ProtocolError('invalid JP asset-version payload')
+        raise AssetVersionError('invalid JP asset-version payload')
     live = payload.get('live')
     if live is not None and not isinstance(live, list):
-        raise ProtocolError('invalid JP live version entries')
+        raise AssetVersionError('invalid JP live version entries')
     selected = payload
     if live:
         current = client_key(client_version)
         selected, selected_key = None, None
         for entry in live:
             if not isinstance(entry, dict):
-                raise ProtocolError('invalid JP live version entry')
+                raise AssetVersionError('invalid JP live version entry')
             minimum = client_key(entry.get('minClientVersion'))
             if minimum > current:
                 continue
             if selected_key is None or minimum > selected_key:
                 selected, selected_key = entry, minimum
             elif minimum == selected_key and any(entry.get(key) != selected.get(key) for key in ('version', 'Android')):
-                raise ProtocolError('ambiguous JP live version entries')
+                raise AssetVersionError('ambiguous JP live version entries')
         if selected is None:
-            raise ProtocolError('no JP live version supports the verified client; a new intake is required')
+            raise AssetVersionError('no JP live version supports the verified client; a new intake is required')
     release, digest = selected.get('version'), selected.get('Android')
     if not isinstance(release, str) or not isinstance(digest, str):
-        raise ProtocolError('JP asset version is missing its Android identity')
+        raise AssetVersionError('JP asset version is missing its Android identity')
     result = release + '/' + digest
     version_parts(result)
     return result
@@ -143,7 +147,7 @@ def resource_version(header, client_version):
 def version_parts(value):
     match = RESOURCE_VERSION.fullmatch(value) if isinstance(value, str) else None
     if not match:
-        raise ProtocolError('invalid JP resource version')
+        raise AssetVersionError('invalid JP resource version')
     return match.groups()
 
 

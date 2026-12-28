@@ -37,6 +37,15 @@ class ProtocolError(ValueError):
     pass
 
 
+class ClientContractError(ProtocolError):
+    reason_code = "unknown_client_contract"
+    detail_code = "version_rpc"
+
+
+class PackageSourceChanged(ClientContractError):
+    detail_code = "package_source"
+
+
 class PackageSourceUnavailable(ProtocolError):
     reason_code = "package_source_unavailable"
 
@@ -278,23 +287,23 @@ class GlobalPublicClient:
         servers = []
         for row in protobuf_fields(payload).get(1, []):
             if not isinstance(row, bytes):
-                raise ProtocolError("invalid server record")
+                raise ClientContractError("invalid server record")
             fields = protobuf_fields(row)
             if string_field(fields, 8) == "2":
                 servers.append(fields)
         if len(servers) != 1 or string_field(servers[0], 1) != "TW/HK/MO":
-            raise ProtocolError("expected exactly one TW/HK/MO production server")
+            raise ClientContractError("expected exactly one TW/HK/MO production server")
         cdn = string_field(servers[0], 2).split("|")[0]
         api = string_field(servers[0], 3).split("|")[0]
         allowed_url(cdn, CDN_HOSTS)
         allowed_url(api, API_HOSTS)
         if not re.fullmatch(r"/prod/hk_[0-9a-f]{32}", urlsplit(cdn).path):
-            raise ProtocolError("unexpected Global production CDN root")
+            raise ClientContractError("unexpected Global production CDN root")
         headers, payload = self.rpc(api, "app.masterdata.MasterdataService/Version")
         fields = protobuf_fields(payload)
         master_version, resource_version = string_field(fields, 1), string_field(fields, 2)
         if not HASH.fullmatch(master_version) or not RESOURCE_VERSION.fullmatch(resource_version):
-            raise ProtocolError("unexpected Master/resource version")
+            raise ClientContractError("unexpected Master/resource version")
         catalog_base = f"{cdn}/asset/Android/catalog_{resource_version}"
         catalog_hash = self.get(catalog_base + ".hash", 256).body.decode("ascii").strip()
         if not HASH.fullmatch(catalog_hash):
@@ -314,8 +323,8 @@ def version_identity(value: dict) -> tuple:
 
 def website_config_package(client: GlobalPublicClient, recommended_version: str | None) -> dict:
     """Resolve the APK link currently used by the official Global website."""
+    raw = client.get(KV_CONFIG_URL, 4096).body
     try:
-        raw = client.get(KV_CONFIG_URL, 4096).body
         payload = json.loads(raw)
         if (not isinstance(payload, dict) or payload.get("code") != 0 or
                 not isinstance(payload.get("data"), dict) or
@@ -325,7 +334,7 @@ def website_config_package(client: GlobalPublicClient, recommended_version: str 
         if not isinstance(url, str):
             raise ValueError()
     except (ValueError, KeyError, TypeError):
-        raise ProtocolError("invalid official website APK configuration") from None
+        raise PackageSourceChanged("invalid official website APK configuration") from None
     return _website_package(client, url, recommended_version, source=KV_CONFIG_URL, configurationSha256=sha256(raw))
 
 
@@ -398,14 +407,20 @@ def discover_package(client: GlobalPublicClient, previous: dict | None = None) -
 def website_packages(client, recommended_version, *, scripts_only=False):
     """Try each existing website source once, stopping on identity or version errors."""
     sources = (_script_package,) if scripts_only else (website_config_package, _script_package)
+    unrecognized = 0
     for source in sources:
         try:
             package = source(client, recommended_version)
         except (PackageIdentityMismatch, PackageVersionMismatch, PackageMirrorLagging):
             raise
+        except PackageSourceChanged:
+            unrecognized += 1
+            continue
         except (ProtocolError, TransportError, OSError, HTTPException, UnicodeError):
             continue
         yield package
+    if unrecognized == len(sources):
+        raise PackageSourceChanged("unrecognized official APK sources")
 
 
 def _script_package(client, recommended_version):
@@ -421,13 +436,13 @@ def _script_package(client, recommended_version):
         ):
             scripts.append(url)
     if not 1 <= len(set(scripts)) <= 2:
-        raise ProtocolError("expected the official index and/or common script")
+        raise PackageSourceChanged("expected the official index and/or common script")
     links, evidence = set(), []
     for url in sorted(set(scripts)):
         body = client.get(url, 5_000_000).body
         evidence.append({"url": url, "sha256": sha256(body)})
         links.update(re.findall(rb'https://l12-pkg-download\.biligames\.com/sirius/apk/[A-Za-z0-9_.-]+\.apk', body))
     if len(links) != 1:
-        raise ProtocolError("official site must expose exactly one Android APK")
+        raise PackageSourceChanged("official site must expose exactly one Android APK")
     url = links.pop().decode("ascii")
     return _website_package(client, url, recommended_version, source=page_url, scripts=evidence)

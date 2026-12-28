@@ -274,8 +274,8 @@ class ClientHealthTests(unittest.TestCase):
 
         for run_id, (old, new) in enumerate((('1.0.5', '1.0.6'), ('2.1.9', '2.2.0'), ('2.2.0', '2.2.0')), 1):
             light = {'status': 'needs_full', 'region': 'jp', **diagnostic_fields('jp', 'client_update_required'),
-                     'packageSha256': package(old), 'recommendation': old}
-            receipt = {'status': 'recorded', 'region': 'jp', 'packageSha256': package(new)}
+                     'clientSha256': package(old), 'recommendation': old}
+            receipt = {'status': 'recorded', 'region': 'jp', 'clientSha256': package(new)}
             (self.root/'light-check.json').write_text(json.dumps(light))
             (self.root/'gate-record.json').write_text(json.dumps(receipt))
             row = records.build('jp', run_id, 1, 'a'*40, 'success', {'receipt': {'outcome': 'success'}},

@@ -187,8 +187,8 @@ def _verify_client(package, apk, cache, apksig):
         raise PackageIdentityMismatch('unexpected APK package identity')
     if identity['certificateSha256'] != CERTIFICATE:
         raise PackageIdentityMismatch('APK signer changed')
-    check_package_version(identity['versionName'], package.get('clientVersion'))
     verify_apk_signature(apk, apksig, CERTIFICATE)
+    check_package_version(identity['versionName'], package.get('clientVersion'))
     from analysis.crypto.deobfuscate_paged_il2cpp_metadata import decode, read_sections
     from analysis.crypto.decrypt_global_formal_scores import MetadataV39
     from tools.extract_global_stories import command_enum

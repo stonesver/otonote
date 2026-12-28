@@ -126,7 +126,7 @@ def renew_unchanged_review(path, *, changes=None):
     return renewed, 'renewed'
 
 
-def prepare(root,expected,bucket,github_env,*,renew_unchanged=False):
+def prepare(root,expected,bucket,github_env,*,region='global',renew_unchanged=False):
     root=Path(root).resolve(strict=True)
     if not SHA256.fullmatch(expected):raise ReviewRenewalRequired('invalid Arena review bundle digest')
     response=bucket.client.get_object(Bucket=bucket.bucket,Key='state/objects/'+expected)
@@ -142,6 +142,8 @@ def prepare(root,expected,bucket,github_env,*,renew_unchanged=False):
         review, sha = unpack_arena_review_bundle(raw, expected, stage/'input')
     except (KeyError, TypeError, ValueError):
         raise ReviewRenewalRequired('invalid pinned Arena bundle') from None
+    if json.loads(review.read_bytes()).get('region') != region:
+        raise ReviewRenewalRequired('review belongs to a different region')
     renewal = 'not_requested'
     changes = {}
     if renew_unchanged:
@@ -160,6 +162,7 @@ def prepare(root,expected,bucket,github_env,*,renew_unchanged=False):
 def main():
     import os
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--region', choices=('global', 'jp'), default='global')
     p.add_argument('--root',type=Path,required=True);p.add_argument('--bundle-sha256',required=True)
     p.add_argument('--github-env',type=Path,required=True)
     p.add_argument('--renew-unchanged',action='store_true',help='verify and rebind unchanged Global Arena data')
@@ -167,13 +170,10 @@ def main():
     try:
         bucket=S3Bucket.from_environment();bucket.bucket=os.environ['R2_PRIVATE_BUCKET']
         print(json.dumps(prepare(args.root,args.bundle_sha256,bucket,args.github_env,
-                                 renew_unchanged=args.renew_unchanged)))
+                                 region=args.region, renew_unchanged=args.renew_unchanged)))
     except Exception as error:
         from tools.client_compatibility import blocked_result
-        result = blocked_result('global', error)
-        if isinstance(error, ReviewRenewalRequired):
-            result.update(error.report())
-        print(json.dumps(result))
+        print(json.dumps(blocked_result(args.region, error)))
         return 1
     return 0
 

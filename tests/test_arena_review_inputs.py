@@ -366,6 +366,29 @@ class ArenaClientReviewTests(unittest.TestCase):
         return patch.dict(os.environ, {'OURNOTES_ARENA_REVIEW_PATH': path.name,
                                        'OURNOTES_ARENA_REVIEW_SHA256': digest(raw)})
 
+    def test_jp_review_is_region_bound_and_invalidates_the_producer_cache(self):
+        from tools import jp_update
+        pins = []
+        for version in (9, 17):
+            plan, review, master = self.inputs('jp', version)
+            files = {name + '.json': base64.b64encode((plan.master / (name + '.json')).read_bytes()).decode()
+                     for name in review['tables']}
+            raw = canonical(dict(review=review, files=files))
+            client = SimpleNamespace(get_object=lambda **kw: dict(ContentLength=len(raw), Body=io.BytesIO(raw)))
+            bucket = SimpleNamespace(client=client, bucket='fixture')
+            env = plan.root / 'env'
+            with self.assertRaises(ReviewRenewalRequired):
+                prepare(plan.root, digest(raw), bucket, env, region='global')
+            self.assertFalse(env.exists())
+            prepare(plan.root, digest(raw), bucket, env, region='jp')
+            binding = dict(line.split('=', 1) for line in env.read_text().splitlines())
+            with patch.dict(os.environ, binding, OURNOTES_ARENA_REVIEW_BUNDLE_SHA256=digest(raw)):
+                selected = read_arena_review(plan.entry, plan.root)
+                self.assertEqual(selected['masterVersion'], f'1.0.0.{version}/' + master)
+                self.assertEqual(gate.code_fingerprints(gate.ROOT)[0], jp_update.fingerprint())
+                pins.append(jp_update.fingerprint())
+        self.assertNotEqual(*pins)
+
     def test_pinned_matching_probe_results_reach_production_preflight_and_both_locales(self):
         from tools.release_preflight import inspect_plan
         for region in ('global', 'jp'):

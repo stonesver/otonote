@@ -29,6 +29,26 @@ class FormalScoringRulesTests(unittest.TestCase):
         self.assertEqual(actual["tables"]["Event"], [])
         self.assertEqual(actual["capabilities"]["gekisouScore"], "state_machine_incomplete")
 
+    def test_character_projection_keeps_only_explicit_non_playable_flags(self):
+        characters = [
+            {'_id': 1, '_bandID': 1, '_isNonPlayable': True},
+            {'_id': 2, '_bandID': 1, '_isNonPlayable': False},
+            {'_id': 3, '_bandID': 1},
+            {'_id': 4100, '_bandID': 1, '_isNonPlayable': 'true'},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            master = Path(directory)
+            for table in TABLES:
+                rows = characters if table == 'Character' else []
+                (master / f'Master{table}.json').write_text(json.dumps({'_allData': rows}))
+            rules = build_rules(master, AUDITED_RELEASE_ID)
+        self.assertEqual(rules['tables']['Character'], [
+            {'_id': 1, '_bandID': 1, '_isNonPlayable': True},
+            {'_id': 2, '_bandID': 1},
+            {'_id': 3, '_bandID': 1},
+            {'_id': 4100, '_bandID': 1},
+        ])
+
     def test_rule_projection_includes_upgrade_rows_separately_from_future_effects(self):
         with tempfile.TemporaryDirectory() as directory:
             master = Path(directory)

@@ -52,7 +52,11 @@ export function createPersonalGrowthStore({rules, vipRanks = [], context = curre
         if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)) || !Number.isSafeInteger(level)) throw Error('养成 ID 或等级无效');
         if (field === 'bandItems') {
           validateBandItemLevel(rules,id,level);
-        } else if (!rules.tables.Character.some(r => r._id === Number(id)) || !rules.tables.CharacterRank.some(r => r._rank === level)) throw Error(`角色 ${id} 评级无效`);
+        } else {
+          const character = rules.tables.Character.find(r => r._id === Number(id));
+          if (!character || !rules.tables.CharacterRank.some(r => r._rank === level)) throw Error(`角色 ${id} 评级无效`);
+          if (character._isNonPlayable === true) continue;
+        }
         result[field][id] = level;
       }
     }

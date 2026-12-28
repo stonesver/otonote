@@ -53,11 +53,15 @@ def project_tables(root: Path, *, optional_tables=()):
     ):
         ids = {r.get(field) for r in tables[card_table] for field in card_fields} - {0, None}
         tables[effect_table] = [r for r in tables[effect_table] if r[effect_field] in ids]
-    for name, fields in {
-        "Character": ("_id", "_bandID"),
-        "LiveMusic": ("_id", "_musicType", "_bestMusicTagIDs", "_gekisouMission1", "_gekisouMission2", "_gekisouMission3"),
-    }.items():
-        tables[name] = [{k: r[k] for k in fields} for r in tables[name]]
+    characters = []
+    for row in tables["Character"]:
+        character = {"_id": row["_id"], "_bandID": row["_bandID"]}
+        if row.get("_isNonPlayable") is True:
+            character["_isNonPlayable"] = True
+        characters.append(character)
+    tables["Character"] = characters
+    music_fields = ("_id", "_musicType", "_bestMusicTagIDs", "_gekisouMission1", "_gekisouMission2", "_gekisouMission3")
+    tables["LiveMusic"] = [{k: r[k] for k in music_fields} for r in tables["LiveMusic"]]
     return tables, digests
 
 

@@ -15,6 +15,15 @@ test('max all derives caps, replaces aggregates, preserves memories and never mu
  for(const character of rules.tables.Character)assert.equal(next.characterRanks[character._id],Math.max(...rules.tables.CharacterRank.map(r=>r._rank)));
  assert.ok(bandItemEffects(rules,next).length);assert.deepEqual(maximizeAccount(input,rules,[],'tgw'),input);
 });
+test('maximizing character ranks replaces obsolete entries without changing other account bonuses',()=>{
+ const rules=createSharedTeamRules();
+ rules.tables.Character.push({_id:1001,_isNonPlayable:true});
+ const input={characterRanks:{1:2,1001:50},bandItems:{101:15},tgwCardRank:2};
+ const expected={1:50,2:50,3:50,4:50,5:50,6:50};
+ assert.deepEqual(maximizeAccount(input,rules,[],'characters'),{...input,characterRanks:expected});
+ assert.deepEqual(maximizeAccount(input,rules).characterRanks,expected);
+ assert.equal(input.characterRanks[1001],50);
+});
 test('account maximum uses reachable upgrades rather than future effect rows',()=>{
  const rules=createSharedTeamRules();
  rules.tables.BandItemLevel=rules.tables.BandItem.flatMap(item=>[1,2,3].map(level=>({_bandItemId:item._id,_level:level})));

@@ -47,6 +47,33 @@ export function selectLuckSeeds(candidates, limit) {
   return [...selected.values()];
 }
 
+// Neighbours share account growth and song bonuses. Sum native integer pair
+// contributions and evaluate the leader against the actual five members.
+function createLuckTeamPower(power, draft) {
+  const weights = power.eventPairWeights(draft), members = new Map();
+  const base = { ...draft, slots: Array.from({ length: 5 }, () => ({})) };
+  let roster, leaderPower;
+  return slots => {
+    let total = 0;
+    for (const { memberCardId: member, supportCardId: support } of slots) {
+      if (!members.has(member)) {
+        base.slots[0].memberCardId = member;
+        members.set(member, { base: power.calculateSlot(base, 0), pairs: new Map() });
+      }
+      const row = members.get(member);
+      if (!row.pairs.has(support)) row.pairs.set(support, weights.pair(member, row.base, support));
+      total += row.pairs.get(support);
+    }
+    // Support-only changes cannot affect the leader's conditions or targets.
+    if (!roster || slots.some((slot, i) => slot.memberCardId !== roster[i].id)) {
+      roster = slots.map(({ memberCardId: id }) => ({ id, member: power.card(id, 'member') }));
+      leaderPower = 0;
+      for (const { id } of roster) leaderPower += weights.leaderBonus(id, slots[2].memberCardId, roster);
+    }
+    return total + leaderPower;
+  };
+}
+
 export async function createLuckCandidateSource(rules, profile, context, songs, {
   limit = 32, replacementLimit = 32, cardScope = 'owned', preserveSkillTradeoffs = false, comparisonTeam = null, onProgress, yieldControl = async () => {}, shouldStop = () => false
 } = {}) {
@@ -63,7 +90,7 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
     // the member/support pair, so reusing a pair needs no effect compilation.
     const keys = candidate.draft.slots.map(slot => `${slot.memberCardId}:${slot.supportCardId}`);
     if (keys.some(key => !pairStrengths.has(key))) {
-      const effects = compileGekisouEffects(rules, candidate.draft, false, [2, 2, 2]).filter(effect => effect.active);
+      const effects = compileGekisouEffects(rules, candidate.draft, false, [2, 2, 2], power).filter(effect => effect.active);
       keys.forEach((key, slot) => pairStrengths.set(key, types.map(type => effects
         .filter(effect => effect.slotIndex === slot && effect.definition._skillEffectType === type)
         .reduce((sum, effect) => sum + effect.definition._effectValue, 0))));
@@ -116,38 +143,42 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
   outer: for (const song of seedSongs) {
     const current = { ...input, draft: { ...input.draft, selectedSongId: song.trackId, selectedDifficulty: song.difficulty } };
     const models = await compilePairingModels(rules, current, { yieldControl, leaderIds: input.leaderIds });
+    const teamPower = createLuckTeamPower(power, current.draft);
     for (const focus of [false, true]) {
-      const choices = models.map(model => {
+      const choices = models.map((model, index) => {
         const edges = focus ? model.edges.filter(edge => focused.has(edge.member)) : model.edges;
         const weights = Float64Array.from(edges, edge => edge.weight);
         const maximum = weights.reduce((max, value) => Math.max(max, Math.abs(value)), 0);
-        return { model, edges, weights, maximum, ceiling: Infinity, single: new Map() };
+        return { model, index, edges, weights, maximum, ceiling: Infinity, single: new Map() };
       });
+      let byCeiling;
       for (const task of tasks) {
         if (shouldStop()) break outer;
         const cards = [...task.members, ...task.supports];
         const everyLeader = !cards.length;
-        let best;
-        for (const choice of choices) {
-          const { model, edges, weights, maximum } = choice;
-          // The unconstrained solve bounds every task for this leader. A
-          // two-card solve is also bounded by each of its single-card solves.
-          // Ties retain the earlier leader, exactly as in the strict update below.
-          if (!everyLeader && best && (choice.ceiling <= best.power ||
-            cards.some(id => choice.single.get(id) <= best.power))) continue;
+        // Emit unrestricted seeds in their original order. For a constrained
+        // winner, try the strongest upper bounds first to rule out more solves.
+        if (!everyLeader) byCeiling ??= [...choices].sort((a, b) => b.ceiling - a.ceiling);
+        let best, bestIndex;
+        for (const choice of everyLeader ? choices : byCeiling) {
+          const { model, index, edges, weights, maximum } = choice;
+          // Power is integral. An earlier leader wins an exact tie, while a
+          // later one must gain at least one point. Single-card solves also
+          // bound every stricter task requiring the same card.
+          const minimum = !everyLeader && best ? best.power + Number(index > bestIndex) : -Infinity;
+          if (choice.ceiling < minimum || cards.some(id => choice.single.get(id) < minimum)) continue;
           const required = [...new Set([model.leader, ...task.members])];
           const match = task.supportPool
             ? grid(edges.filter(edge => task.supportPool.has(edge.support)), required, task.supports)()
             : grid(edges, required, task.supports)(weights, maximum);
           if (everyLeader && !task.supportPool) choice.ceiling = match?.weight ?? -Infinity;
           if (cards.length === 1) choice.single.set(cards[0], match?.weight ?? -Infinity);
-          if (!match) continue;
-          if (!everyLeader && best && match.weight <= best.power) continue;
+          if (!match || match.weight < minimum) continue;
           const draft = draftFromPairing(current, model.leader, match.edges, true);
-          const value = model.powerIsUpperBound ? power.calculate(draft).total.total : match.weight;
-          if (!everyLeader && best && value <= best.power) continue;
+          const value = model.powerIsUpperBound ? teamPower(draft.slots) : match.weight;
+          if (value < minimum) continue;
           const candidate = { id: stableSnapshotHash(draft.slots), name: task.family, family: focus ? `LUCK 成员 · ${task.family}` : task.family, draft, power: value };
-          if (!best || value > best.power) best = candidate;
+          if (!everyLeader || !best || value > best.power) { best = candidate; bestIndex = index; }
           if (everyLeader) generated.push(candidate);
         }
         if (best) generated.push(best);
@@ -171,24 +202,21 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
     async neighbours(leaders, remaining = 16) {
       if (!remaining) return [];
       const proposals = [];
-      let replacements = [];
-      const propose = (candidate, slots, family) => {
-        if (input.leaderIds && !input.leaderIds.includes(slots[2].memberCardId)) return;
-        const id = stableSnapshotHash(slots); if (seen.has(id) || pending.has(id)) return;
-        const draft = { ...candidate.draft, slots };
-        const row = { id, draft, family, name: family, power: power.calculate(draft).total.total };
-        (['队长调整', '留影重配'].includes(family) ? proposals : replacements).push(row);
-      };
       for (const candidate of leaders) {
         if (expanded.has(candidate.id)) continue;
-        replacements = [];
+        const replacements = [], teamPower = createLuckTeamPower(power, candidate.draft);
         for (let i = 0; i < 5; i++) {
           // Commit a neighbourhood only after every requested leader has been
           // visited. Interrupted proposals must not enter `seen` or disappear
           // from the next attempt when the session resumes.
           if (shouldStop()) return null;
-          for (const { slots, name, id } of arenaSlotReplacements(candidate.draft.slots, i, input.inventory, power)) {
-            propose(candidate, slots, id ? cardRoles.get(id).join('＋') || `普通${name}` : name);
+          for (const { slots, name, id: cardId } of arenaSlotReplacements(candidate.draft.slots, i, input.inventory, power)) {
+            if (input.leaderIds && !input.leaderIds.includes(slots[2].memberCardId)) continue;
+            const id = stableSnapshotHash(slots);
+            if (seen.has(id) || pending.has(id)) continue;
+            const family = cardId ? cardRoles.get(cardId).join('＋') || `普通${name}` : name;
+            const row = { id, draft: { ...candidate.draft, slots }, family, name: family, power: teamPower(slots) };
+            (cardId ? replacements : proposals).push(row);
           }
           await yieldControl();
         }

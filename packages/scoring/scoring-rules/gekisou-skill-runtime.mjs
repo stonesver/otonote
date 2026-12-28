@@ -60,9 +60,11 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
       // section flags stay fixed between draws, and RUSH changes on a draw.
       const luckEventOnly = skill.missionType === 2 && (wake?._conditionType === 7010 || wake?._conditionType === 7000 ||
         predicates.every(c => [5000, 7013, 7020, 7021].includes(c._conditionType)));
-      return { ...effect, wake, luckEventOnly, staticRange, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
+      const hasIntervals = Object.values(programs).some(p => p.intervals.length);
+      const drawDriven = skill.missionType === 2 && !definition._activationTimeSecond && !hasIntervals &&
+        canAdvanceOnDraw(effect, wake, staticRange);
+      return { ...effect, wake, luckEventOnly, staticRange, drawDriven, hasIntervals, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
         kind: skill.kind, slotIndex: skill.slotIndex, sourceCardId: skill.sourceCardId, band, operator, targets, programs, cumulativeProgram, sustainedCombo,
-        hasIntervals: Object.values(programs).some(p => p.intervals.length),
         eventDriven: ([11001, 11002, 11003, 11005, 2000, 3004].includes(definition._skillEffectType) ||
           skill.missionType === 1 && [12000, 12004, 12006, 2001].includes(definition._skillEffectType) ||
           skill.missionType === 3 && [13000, 13002, 13005, 4004, 2001].includes(definition._skillEffectType)) &&
@@ -73,6 +75,22 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
         probability: chanceConditions.length === 1 ? (chanceConditions[0]._isPositive ? chanceConditions[0]._conditionValues[0] : 100 - chanceConditions[0]._conditionValues[0]) : chanceConditions.length ? null : 100 };
     });
   });
+}
+
+// On the fixed ranking path, no interval counters, mid-section
+// expirations or conditional gauge windows can depend on the next note.
+function canAdvanceOnDraw({ definition, conditions }, wake, staticRange) {
+  switch (definition._skillEffectType) {
+    case 11001: {
+      const triggers = conditions._skillTriggerConditionGroup;
+      return staticRange && triggers.length > 0 && triggers.every(set => set.conditions.length);
+    }
+    case 3004: return staticRange;
+    case 11005: return wake?._conditionType === 7010;
+    case 11002: case 11003: return wake?._conditionType === 7000;
+    case 2000: return wake?._conditionType === 7021;
+    default: return false;
+  }
 }
 
 // For fixed LUCK inputs, entry, a specific draw and a RUSH transition

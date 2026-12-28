@@ -41,7 +41,27 @@ export function prepareGekisouFixedInput(prepared, grades, comboRows) {
     inputTimeMs: prepared.clock.at(event.inputFrame).timeMs, judgementSequence }));
   const input = fixedArrivals(prepared, events);
   input.scoreNotes.fixedCombo = prepareOrdinaryCombo(events, comboRows);
+  if (input.schedule) input.drawSections = prepareLotterySections(prepared, events);
   return input;
+}
+
+// A frame belongs to one section at a time here. Early judgements still
+// count as PERFECT, but do not add gauge before that section has opened.
+function prepareLotterySections({ clock, sections }, events) {
+  const plans = [];
+  for (const [i, s] of sections.entries()) {
+    const first = clock.indexAt(s.startMs);
+    if (i && first <= sections[i - 1].releaseFrame + 1) return null;
+    const notes = [];
+    let perfect = 0;
+    for (const n of events) if (n.sectionIndex === s.index) {
+      if (n.inputFrame >= s.releaseFrame) return null;
+      if (n.judgement >= 5) perfect++;
+      if (n.inputFrame >= first) notes.push(n);
+    }
+    plans.push({ first, notes, perfect });
+  }
+  return plans;
 }
 
 function fixedArrivals({ clock, sections, lastFrame, frameNotes }, events) {
@@ -303,6 +323,49 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
   // FeverEventUpdater advances at most one state per frame. BeforeUpdate
   // enables grade 6 globally at Start and disables it at End, before inputs.
   const lastFrame = Math.max(prepared.lastFrame, ordinary?.lastFrame ?? 0);
+  // With fixed, disjoint sections and no timers, only the boundaries
+  // and the frame following a draw can wake a skill. Keep one random
+  // stream, including all entry draws, and the ordinary skill controller.
+  if (fixedInput?.drawSections && sparse && !trace && !performanceInput && !ordinary && allEffects.every(e => e.drawDriven)) {
+    for (const [i, ctx] of contexts.entries()) {
+      const s = ctx.section, { first, notes, perfect } = fixedInput.drawSections[i];
+      s.perfectCount = perfect;
+      const listeners = s.effects.filter(e => e.wake?._conditionType === 7000 || e.wake?._conditionType === 7021);
+      let cursor = 0, gauge = 0;
+      currentFrame = first;
+      while (currentFrame <= s.releaseFrame) {
+        const timeMs = clock.timeAt(currentFrame), entering = currentFrame === first;
+        const ending = currentFrame === s.endFrame, closing = currentFrame === s.releaseFrame;
+        const boundary = entering || ending || closing;
+        if (boundary || s.previousLots.length && listeners.length) {
+          const rush = s.luck.state.rushCombo > 0;
+          ctx.notes = emptyNotes; ctx.entering = entering; ctx.closing = closing;
+          ctx.frame = currentFrame; ctx.timeMs = timeMs;
+          ctx.skipIdleEffects = !ending; ctx.rushChanged = rush !== ctx.rush; ctx.rush = rush;
+          advanceGekisouEffects(boundary ? s.effects : listeners, ctx, maximumLife);
+        }
+        if (closing) break;
+        // Eligible gauge handles cover [startMs, endMs] in full, even
+        // when the input for the final note arrives after the end frame.
+        if (entering) for (const e of ctx.gaugeEffects) {
+          if (e.executing) gauge = f32(gauge + e.operator.gaugeFactor(e));
+        }
+        s.previousLots = emptyNotes;
+        while (cursor < notes.length && notes[cursor].inputFrame === currentFrame) {
+          const note = notes[cursor++];
+          s.luck.addNote(note.type, note.judgement, gauge);
+          consume(s, note.timeMs, 'note');
+        }
+        if (!entering && !s.previousLots.length && timeMs < s.endMs) consume(s, timeMs, 'empty_frame');
+        if (s.previousLots.length || s.luck.state.pendingLots && timeMs < s.endMs) currentFrame++;
+        else currentFrame = Math.min(notes[cursor]?.inputFrame ?? Infinity,
+          currentFrame < s.endFrame ? s.endFrame : s.releaseFrame);
+      }
+      currentFrame = s.releaseFrame + 1;
+      if (s.rushFactor) command(s, null, clock.timeAt(currentFrame), -s.rushFactor, 'luck', 'before');
+    }
+    return { clock, states, events, commands, comboUpdates, scoreNotes: fixedInput.scoreNotes };
+  }
   const scheduled = sparse && (fixedInput?.schedule ?? eventFrames ??
     prepareGekisouEventFrames(rules, timeline, ranges, scenario, performanceInput));
   const expirations = sparse && ordinaryExpiryFrames(clock, timeline.skillTimes ?? [], ordinarySkills, skillOrder);

@@ -1,15 +1,20 @@
 """Read-only update health sampling; bounded alerts go to private state and logs."""
 import argparse
+from contextlib import closing
 import datetime as dt
+from http.client import HTTPException, HTTPSConnection
 import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import time
+from urllib.parse import urlsplit
 
-from tools.r2_content import S3Bucket, baseline
+from tools.materialize_r2_content import parse_pointer
+from tools.r2_content import S3Bucket, baseline, digest
 from tools.r2_run_record import key, validate
 from tools.r2_schedule import GRACE_SECONDS, EXTERNAL_GRACE_SECONDS, last_due_slot, parse_slot
 
@@ -43,7 +48,57 @@ def read_json(path, now, max_age=None, *, limit=1024 * 1024):
     return value
 
 
-def sample(bucket, delivery_path, ranking_path, disk_path, budget, now, worker_path=None, trigger_dir=None):
+def site_receipt(data, region):
+    code = data['codeId']
+    if data['schemaVersion'] != 1 or data['region'] != region or not re.fullmatch('[a-f0-9]{24}', code):
+        raise ValueError('invalid static site receipt')
+    pointer, release = parse_pointer(json.dumps(data['pointer']), region)
+    row = {'releaseId': release, 'manifestSha256': pointer['sha256'], 'renderPair': data['pair']}
+    snapshot = release
+    if 'libraryPointers' in pointer:
+        other = 'jp' if region == 'global' else 'global'
+        libraries = pointer['libraryPointers']
+        if not isinstance(libraries, dict) or libraries.keys() != {other}:
+            raise ValueError('invalid library pointers')
+        if libraries[other] is not None:
+            library, identity = parse_pointer(json.dumps(libraries[other]), other)
+            row['library'] = {'releaseId': identity, 'manifestSha256': library['sha256']}
+        # publish_prerender.read_inputs includes the counterpart in the HTML identity.
+        vector = json.dumps(libraries, ensure_ascii=False, separators=(',', ':'))
+        snapshot = digest((release + vector).encode())[:24]
+    if row['renderPair'] != code + '-' + snapshot:
+        raise ValueError('mismatched static site receipt')
+    return row
+
+
+def site_delivery(origin):
+    rows = {}
+    try:
+        url = urlsplit(origin)
+        if not url.hostname or url.username is not None or origin != 'https://' + url.netloc:
+            return rows
+        port = url.port
+    except ValueError:
+        return rows
+    for region in REGIONS:
+        try:
+            # A direct GET cannot follow a redirect to another host or to the origin.
+            with closing(HTTPSConnection(url.hostname, port, timeout=4)) as connection:
+                connection.request('GET', f'/site-status/{region}.json',
+                                   headers={'User-Agent': 'OurNotes-Static-Delivery/1.0', 'Cache-Control': 'no-cache'})
+                with connection.getresponse() as response:
+                    if response.status != 200 or response.headers.get('X-OurNotes-Delivery') != 'static-assets':
+                        continue
+                    raw = response.read(256 * 1024 + 1)
+                    if len(raw) <= 256 * 1024:
+                        rows[region] = site_receipt(json.loads(raw), region)
+        except (HTTPException, OSError, ValueError, TypeError, KeyError, RecursionError):
+            continue
+    return rows
+
+
+def sample(bucket, delivery_path, ranking_path, disk_path, budget, now, worker_path=None, trigger_dir=None,
+           site_origin=None):
     conditions, runs, versions, deliveries = [], {}, {}, {}
 
     def condition(code, region='all', grace=600):
@@ -136,14 +191,19 @@ def sample(bucket, delivery_path, ranking_path, disk_path, budget, now, worker_p
         except Exception:
             condition('remote_unavailable', region)
             deliveries[region] = {'status': 'unavailable'}
+    ranking_summary = {'status': 'unavailable'}
     try:
         ranking = read_json(ranking_path, now, 900)
-        age = now - timestamp(ranking['observedAt'])
-        if ranking.get('paused') is True:
+        captured = timestamp(ranking['observedAt'])
+        fresh = -60 <= now - captured <= 900
+        state, paused = ranking.get('status'), ranking.get('paused') is True
+        if fresh and state in ('complete', 'waiting', 'running', 'failed', 'paused'):
+            ranking_summary = {'status': 'paused' if paused else state, 'observedAt': captured}
+        if paused:
             condition('ranking_paused', grace=900)
-        elif not -60 <= age <= 900 or ranking.get('status') not in ('complete', 'waiting'):
+        elif not fresh or state not in ('complete', 'waiting'):
             condition('ranking_stale', grace=600)
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         condition('ranking_stale', grace=600)
     worker = {'status': 'not_configured'}
     if worker_path is not None:
@@ -175,9 +235,12 @@ def sample(bucket, delivery_path, ranking_path, disk_path, budget, now, worker_p
         reviews = {'status': 'ready', 'regions': {region: read(bucket, region)[0] for region in REGIONS}} if enabled(bucket) else {'status': 'disabled'}
     except Exception:
         reviews = {'status': 'unavailable'}
-    return {'conditions': conditions, 'runs': runs, 'versions': versions, 'delivery': deliveries,
-            'publicationReviews': reviews,
-            'diskFreeBytes': free, 'diskRequiredBytes': budget, 'worker': worker}
+    result = {'conditions': conditions, 'runs': runs, 'versions': versions, 'delivery': deliveries,
+              'publicationReviews': reviews, 'ranking': ranking_summary,
+              'diskFreeBytes': free, 'diskRequiredBytes': budget, 'worker': worker}
+    if site_origin:
+        result['siteDelivery'] = site_delivery(site_origin)
+    return result
 
 
 def advance(observed, previous, now):
@@ -202,7 +265,10 @@ def advance(observed, previous, now):
                and h.get('code') in CODES and h.get('transition') in ('opened', 'recovered')][-40:]
     report = {name: observed[name] for name in ('runs', 'versions', 'diskFreeBytes', 'diskRequiredBytes')}
     report['worker'] = observed.get('worker', {'status': 'not_configured'})
+    report['ranking'] = observed.get('ranking', {'status': 'unavailable'})
     report['delivery'] = observed.get('delivery', {})
+    if 'siteDelivery' in observed:
+        report['siteDelivery'] = observed['siteDelivery']
     report['publicationReviews'] = observed.get('publicationReviews', {'status': 'unavailable'})
     report.update(schemaVersion=1, observedAt=now, status='attention' if any(a['state'] == 'firing' for a in alerts)
                   else ('waiting' if alerts else 'healthy'), alerts=alerts, history=(history + transitions)[-40:])
@@ -243,7 +309,8 @@ def main():
         previous = read_json(args.output, now, limit=3 * 1024 * 1024)
     except (OSError, ValueError):
         previous = {}
-    observed = sample(S3Bucket.from_environment(), args.delivery, args.ranking, args.disk, args.budget, now, args.worker, args.trigger_state)
+    observed = sample(S3Bucket.from_environment(), args.delivery, args.ranking, args.disk, args.budget, now,
+                      args.worker, args.trigger_state, os.environ.get('STATIC_SITE_ORIGIN'))
     report, transitions = advance(observed, previous, now)
     write_atomic(args.output, report)
     for transition in transitions:

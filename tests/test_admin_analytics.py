@@ -210,19 +210,16 @@ class AdminAnalyticsTest(unittest.TestCase):
         with self.assertRaises(ValueError):validate_config({**self.collector,'host':'0.0.0.0'})
         with self.assertRaises(ValueError):validate_config({**self.collector,'nodes':[{'id':'node','url':'http://127.0.0.1:9999'}]})
 
-    def test_collector_to_admin_roundtrip_keeps_source_credentials_private(self):
-        with self.client() as collector:
-            collector.post('/events',json=self.event(),headers={'Origin':'https://example.com'})
-            def transport(source,path,*args):
-                response=collector.get(path,headers={'Authorization':'Bearer '+'r'*40})
-                response.raise_for_status()
-                return response.json()
-            with TestClient(create_admin(self.admin_config(True),transport),base_url='http://127.0.0.1:18080') as admin:
-                result=admin.get('/api/summary/test').json()
-                self.assertEqual(result['data']['totals']['page_view'],1)
-                self.assertNotIn('readTokenEnv',json.dumps(result))
-                self.assertNotIn(str(self.root),json.dumps(result))
-                self.assertEqual(admin.get('/api/config').headers['x-frame-options'],'DENY')
+    def test_config_exposes_notice_availability_per_site(self):
+        config = self.admin_config(True)
+        config['sites'].append({**self.site, 'id': 'other', 'nodes': ['node'], 'noticeNode': 'node'})
+        with TestClient(create_admin(config), base_url=config['origin']) as admin:
+            response = admin.get('/api/config')
+            self.assertEqual(response.headers['x-frame-options'], 'DENY')
+            sites = response.json()['sites']
+            self.assertIs(sites[0]['noticesEnabled'], False)
+            self.assertIs(sites[1]['noticesEnabled'], True)
+            self.assertNotIn('noticeNode', sites[1])
 
     def test_growth_diagnostics_are_private_and_snapshot_must_be_fresh(self):
         snapshot=self.root/'growth.json'
@@ -241,7 +238,8 @@ class AdminAnalyticsTest(unittest.TestCase):
             with TestClient(create_admin(self.admin_config(True),transport),base_url='http://127.0.0.1:18080') as admin:
                 response=admin.get('/api/growth/test')
                 self.assertEqual(response.json()['data']['recentFailures'][0]['error'],'sdk_service_500002')
-                self.assertNotIn(str(snapshot),response.text)
+                self.assertNotIn('readTokenEnv',response.text)
+                self.assertNotIn(str(self.root),response.text)
             data['generatedAt']=dt.datetime.fromtimestamp(self.now-301,dt.timezone.utc).isoformat()
             snapshot.write_text(json.dumps(data))
             self.assertEqual(collector.get('/growth/test',headers={'Authorization':'Bearer '+'r'*40}).json()['status'],'unavailable')

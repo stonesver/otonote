@@ -20,6 +20,7 @@ fi
 exec docker run --rm --read-only --network bridge --cap-drop ALL --security-opt no-new-privileges \
   --pids-limit 64 --memory 256m --memory-swap 256m --tmpfs /tmp:rw,nosuid,nodev,size=16m \
   --workdir /health --env PYTHONDONTWRITEBYTECODE=1 --env PYTHONPATH=/health \
+  --env STATIC_SITE_ORIGIN \
   --env R2_ACCOUNT_ID --env R2_ACCESS_KEY_ID --env R2_SECRET_ACCESS_KEY --env R2_PUBLIC_BUCKET \
   --mount "type=bind,source=$R2_HEALTH_ROOT/tools,target=/health/tools,readonly" \
   --mount type=bind,source=/var/lib/ournotes-resource-state,target=/state \

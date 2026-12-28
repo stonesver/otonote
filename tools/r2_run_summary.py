@@ -100,6 +100,8 @@ def summarize(directory: Path, job_status: str, region=None) -> str:
             diagnostic = confirmed_upgrade(directory, region or value.get('region'))
         if name == 'arena.json' or value.get('reasonCode') == 'arena_review_required':
             lines.extend(arena_changes(value.get('changes')))
+            if type(value.get('comparisonSaved')) is bool:
+                lines.append('Private Arena comparison: ' + ('saved.' if value['comparisonSaved'] else 'unavailable.'))
         reason = value.get('reason')
         if isinstance(reason, str) and reason in REASONS:
             lines.append(f'Reason: `{reason}`.')
@@ -123,6 +125,8 @@ def summarize(directory: Path, job_status: str, region=None) -> str:
         lines.append(' '.join(f'{key}=`{value}`' for key, value in diagnostic.items()))
         if diagnostic['action'] == 'auto_adapted':
             lines.append('Full production verified the replacement client.')
+        elif diagnostic['issueKey'] == 'jp:client:unknown_client_contract:metadata':
+            lines.append('Review the JP NetworkConfig binding for the signed client version and metadata digest.')
         else:
             lines.append(NEXT_STEPS[diagnostic['reasonCode']])
     return '\n\n'.join(lines) + '\n'

@@ -69,6 +69,23 @@ class ClientUpdatePipelineTests(unittest.TestCase):
         self.assertEqual(jp['failedStage'], 'upload')
         self.assertNotIn('reasonCode', jp)
 
+    def test_jp_network_binding_review_survives_probe_without_exposing_config(self):
+        from tools.jp_client_profile import NETWORK_BINDINGS_ENV, reviewed_network_indices
+        def probe(*args, **kwargs):
+            reviewed_network_indices('1.2.0', 'a' * 64)
+
+        with patch.dict(os.environ, {NETWORK_BINDINGS_ENV: 'private-fixture'}), \
+                (self.root/'gate-probe.json').open('w') as output, redirect_stdout(output), \
+                redirect_stderr(StringIO()), patch.object(gate, 'probe', probe):
+            self.assertNotEqual(gate.main(['probe', '--root', str(self.root), '--region', 'jp']), 0)
+        report = summarize(self.root, 'failure', 'jp')
+        self.assertIn('NetworkConfig', report)
+        self.assertNotIn('private-fixture', report)
+        self.record('jp', 1, 'production_gate')
+        row = self.sample()['runs']['jp']
+        self.assertEqual(row['action'], 'review')
+        self.assertEqual(row['issueKey'], 'jp:client:unknown_client_contract:metadata')
+
     def test_arena_review_items_survive_production_without_exposing_private_fields(self):
         for region in ('global', 'jp'):
             error = ReviewRenewalRequired('private-fixture', 'rules_changed',

@@ -159,11 +159,14 @@ class RelocatedBindingTests(unittest.TestCase):
         self.assertEqual(profile.load_binding(self.metadata)['clientVersion'],'1.0.6')
 
     def test_changed_or_ambiguous_authentication_material_is_rejected(self):
+        from tools.client_compatibility import diagnose
         from tools.jp_client_profile import derive_binding
-        for options in ({'duplicate':True},{'rotate':True}):
+        for version, options in (('1.0.6', {'duplicate':True}), ('1.2.0', {'rotate':True})):
             self.metadata.write_bytes(metadata_fixture(relocated=True,**options))
-            with self.assertRaisesRegex(ValueError,'no unique new location'):
-                derive_binding(self.anchor,self.metadata,'1.0.6')
+            with self.assertRaisesRegex(ValueError,'no unique new location') as caught:
+                derive_binding(self.anchor,self.metadata,version)
+            self.assertEqual(diagnose('jp', caught.exception)['issueKey'],
+                             'jp:client:unknown_client_contract:metadata')
 
     def test_reviewed_rotation_requires_exact_version_and_metadata(self):
         import hashlib, json, os

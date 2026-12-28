@@ -1,5 +1,6 @@
 """Load an optional pinned private Arena review into a normal content build."""
 import argparse
+import base64
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -48,7 +49,7 @@ def renew_text(path, review, referenced, raw):
     (path.parent / 'MasterText.json').write_bytes(raw)
 
 
-def renew_unchanged_review(path, *, changes=None):
+def renew_unchanged_review(path, *, changes=None, snapshot=None):
     """Rebind a private copy only when reviewed data and referenced texts match.
 
     The client digest stays fixed and the public scope cannot expand. The
@@ -101,16 +102,25 @@ def renew_unchanged_review(path, *, changes=None):
         # No file is fetched before agreement. Keep the original full-table
         # pins for non-text data, including unapproved rows and unknown fields.
         cdn, version = cdns['global-hmt'], versions['global-hmt']
+        files = {}
         for name in sorted(changed - {'MasterText.bin'}):
             raw = fetch_master_table(cdn, version, name, reference[name])
             previous = (path.parent / (name[:-4] + '.json')).read_bytes()
             changes[name[:-4]] = table_change(previous, raw)
+            if snapshot is not None and raw != previous:
+                files[name[:-4] + '.json'] = base64.b64encode(raw).decode('ascii')
         pending = {k:v for k,v in changes.items() if v != 'encoding_only'}
+        text = None
+        if 'MasterText.bin' in changed and (not pending or snapshot is not None):
+            text = fetch_master_text(cdn, version, reference['MasterText.bin'])
+            if snapshot is not None:
+                files['MasterText.json'] = base64.b64encode(text).decode('ascii')
+        if snapshot is not None and files:
+            snapshot.update(versions=versions, manifest=reference, files=files)
         if pending:
             raise ReviewRenewalRequired('reviewed tables changed', next(iter(pending.values())), changes=pending)
-        if 'MasterText.bin' in changed:
-            raw = fetch_master_text(cdn, version, reference['MasterText.bin'])
-            renew_text(path, value, referenced, raw)
+        if text is not None:
+            renew_text(path, value, referenced, text)
             changes['MasterText'] = 'unreferenced_text'
     except ReviewRenewalRequired:
         raise
@@ -126,7 +136,19 @@ def renew_unchanged_review(path, *, changes=None):
     return renewed, 'renewed'
 
 
-def prepare(root,expected,bucket,github_env,*,region='global',renew_unchanged=False):
+def preserve_snapshot(bucket, run_id, attempt, expected, snapshot):
+    """Keep private comparison inputs separate from approvable review bundles."""
+    key = f'diagnostics/global/{int(run_id)}/{int(attempt)}/arena-changes.json'
+    raw = canonical(dict(schemaVersion=1, previousBundleSha256=expected, **snapshot))
+    if len(raw) > LIMIT:
+        raise ValueError('Arena comparison exceeds size limit')
+    bucket.put_new(key, raw, content_type='application/json', cache_control='no-store', sha256=digest(raw))
+    saved = bucket.get(key)
+    if not saved or saved[0] != raw:
+        raise ValueError('Arena comparison readback mismatch')
+
+
+def prepare(root,expected,bucket,github_env,*,region='global',renew_unchanged=False, snapshot=None):
     root=Path(root).resolve(strict=True)
     if not SHA256.fullmatch(expected):raise ReviewRenewalRequired('invalid Arena review bundle digest')
     response=bucket.client.get_object(Bucket=bucket.bucket,Key='state/objects/'+expected)
@@ -147,7 +169,7 @@ def prepare(root,expected,bucket,github_env,*,region='global',renew_unchanged=Fa
     renewal = 'not_requested'
     changes = {}
     if renew_unchanged:
-        value, renewal = renew_unchanged_review(review, changes=changes)
+        value, renewal = renew_unchanged_review(review, changes=changes, snapshot=snapshot)
         if renewal == 'renewed':
             review_raw = canonical(value)
             review.write_bytes(review_raw)
@@ -166,14 +188,24 @@ def main():
     p.add_argument('--root',type=Path,required=True);p.add_argument('--bundle-sha256',required=True)
     p.add_argument('--github-env',type=Path,required=True)
     p.add_argument('--renew-unchanged',action='store_true',help='verify and rebind unchanged Global Arena data')
+    p.add_argument('--save-changes',action='store_true',help='retain blocked table changes in private diagnostics')
     args=p.parse_args()
+    snapshot = {} if args.save_changes else None
     try:
         bucket=S3Bucket.from_environment();bucket.bucket=os.environ['R2_PRIVATE_BUCKET']
         print(json.dumps(prepare(args.root,args.bundle_sha256,bucket,args.github_env,
-                                 region=args.region, renew_unchanged=args.renew_unchanged)))
+                                 region=args.region, renew_unchanged=args.renew_unchanged, snapshot=snapshot)))
     except Exception as error:
         from tools.client_compatibility import blocked_result
-        print(json.dumps(blocked_result(args.region, error)))
+        result = blocked_result(args.region, error)
+        if snapshot and isinstance(error, ReviewRenewalRequired) and error.changes:
+            try:
+                preserve_snapshot(bucket, os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT'],
+                                  args.bundle_sha256, snapshot)
+                result['comparisonSaved'] = True
+            except Exception:
+                result['comparisonSaved'] = False
+        print(json.dumps(result))
         return 1
     return 0
 

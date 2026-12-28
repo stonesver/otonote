@@ -285,6 +285,41 @@ class ArenaReviewRenewalTests(unittest.TestCase):
         self.assertEqual(renewed['tables'], self.review['tables'])
         self.assertEqual(renewed['serverMasters']['global-kr']['version'], self.new['global-kr'])
 
+    def test_manual_shadow_preserves_changed_tables_privately_and_still_blocks(self):
+        from contextlib import redirect_stdout
+        from tests.test_r2_content import MemoryBucket
+        from tools.arena_review_inputs import main
+        from tools.r2_run_summary import summarize
+        raw = canonical(self.bundle)
+        bucket = MemoryBucket()
+        bucket.client = SimpleNamespace(get_object=lambda **kw: dict(ContentLength=len(raw), Body=io.BytesIO(raw)))
+        self.mark_changed('MasterArenaSeason.bin')
+        texts = self.change_text_manifest(self.texts + [dict(_id='private-future')])
+        season = canonical({'_allData': []})
+        env = self.root/'github-env'
+        args = ['arena', '--root', str(self.root), '--github-env', str(env),
+                '--bundle-sha256', digest(raw), '--renew-unchanged', '--save-changes']
+        with patch.dict(os.environ, R2_PRIVATE_BUCKET='private', GITHUB_RUN_ID='42', GITHUB_RUN_ATTEMPT='2'), \
+                patch('sys.argv', args), patch('tools.arena_review_inputs.S3Bucket.from_environment', return_value=bucket), \
+                patch('tools.arena_review_inputs.fetch_master_table', return_value=season), \
+                patch('tools.arena_review_inputs.fetch_master_text', return_value=texts), \
+                (self.root/'arena.json').open('w') as output, redirect_stdout(output):
+            self.assertEqual(main(), 1)
+        self.assertFalse(env.exists())
+        key = 'diagnostics/global/42/2/arena-changes.json'
+        self.assertEqual(list(bucket.objects), [key])
+        comparison = json.loads(bucket.objects[key])
+        self.assertEqual(comparison['versions'], self.new)
+        self.assertEqual(comparison['previousBundleSha256'], digest(raw))
+        self.assertNotIn('review', comparison)
+        self.assertEqual({k: base64.b64decode(v) for k,v in comparison['files'].items()},
+                         {'MasterArenaSeason.json': season, 'MasterText.json': texts})
+        summary = summarize(self.root, 'failure', 'global')
+        self.assertIn('Private Arena comparison: saved.', summary)
+        self.assertIn('references_changed', summary)
+        self.assertNotIn(self.new['global-en'], summary)
+        self.assertNotIn('private-future', summary)
+
     def test_structural_reference_and_rule_changes_report_only_safe_categories(self):
         edits = {'MasterArenaLeagueRegulation': {'_gekisouMission3': 'private-text'},
                  'MasterArenaRank': {'_bandId': 987654},

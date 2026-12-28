@@ -27,6 +27,10 @@ XAPK 内的文件名和顺序可以改变，清单角色须唯一且齐全，未
 工具通过同名环境变量提供。只有版本和 metadata 摘要同时匹配才接受该轮换，其余客户端
 仍须唯一重定位旧材料。签名、解码材料和资源样本校验继续执行。
 
+当旧绑定无法唯一匹配、受审配置格式错误或绑定无效时，运行回执标记
+`jp:client:unknown_client_contract:metadata`，Actions 摘要提示复核 NetworkConfig。
+核对签名版本和 metadata 摘要对应的受审配置，保留仍在使用的旧版绑定，再运行 shadow 验证。
+
 未经核对的认证材料变化、metadata／Unity 结构不支持、HTTP 拒绝、维护或任何校验失败时停止，
 保留旧 seed 和公开内容。取得新包不等于内容生产完成。代理仅作用于允许的 Version
 端点，见[JP 出口手册](../runbooks/jp-egress.md)。

@@ -207,6 +207,24 @@ class GlobalRemoteTest(unittest.TestCase):
                          (url, '1.0.3', 457342191))
         self.assertEqual(package['source'], KV_CONFIG_URL)
 
+    def test_runner_probe_uses_production_website_hosts_and_checks_the_version(self):
+        from tools import global_runner_probe as runner
+        for node, version, expected, accepted in [('l12', '1.2.0', '1.2.0', True),
+                                                  ('l14', '1.3.0', '1.3.0', True),
+                                                  ('other', '1.3.0', '1.3.0', False),
+                                                  ('l12', '1.3.1', '1.3.0', False)]:
+            link = f'https://{node}-pkg-download.biligames.com/sirius/apk/BanGDreamOurNotes_{version}_1.apk'
+            body = json.dumps({'code': 0, 'data': {'data': {'apklink.link': link}}}).encode()
+            with self.subTest(link=link), patch.object(runner, 'HttpTransport') as transport, \
+                    patch.object(runner, 'report') as report:
+                transport.return_value.request.return_value = HttpResponse(200, {}, body)
+                runner.probe_website_apk(expected)
+                self.assertEqual(report.call_args_list[0].kwargs['status'], 'available' if accepted else 'failed')
+                if accepted:
+                    self.assertIn(node + '-pkg-download.biligames.com', transport.call_args.kwargs['allowed_hosts'])
+                else:
+                    self.assertEqual(transport.call_count, 1)
+
     def test_website_config_rejects_wrong_version_and_untrusted_url(self):
         class Website:
             def __init__(self, link):

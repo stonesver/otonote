@@ -17,6 +17,11 @@ NETWORK_INDICES = (43395, 41482)
 NETWORK_BINDINGS_ENV = 'OURNOTES_JP_NETWORK_BINDINGS'
 
 
+class NetworkBindingReviewRequired(ValueError):
+    reason_code = 'unknown_client_contract'
+    detail_code = 'metadata'
+
+
 def reviewed_network_indices(version, metadata_sha):
     """Read operator-reviewed rotations without publishing real client mappings."""
     raw = os.environ.get(NETWORK_BINDINGS_ENV, '')
@@ -43,7 +48,7 @@ def reviewed_network_indices(version, metadata_sha):
             bindings[identity] = indices
         return bindings.get((version, metadata_sha))
     except (ValueError, TypeError):
-        raise ValueError('invalid reviewed JP network bindings') from None
+        raise NetworkBindingReviewRequired('invalid reviewed JP network bindings') from None
 
 
 def read_metadata(path):
@@ -83,11 +88,11 @@ def credentials(data, indices):
     values = literal_values(data)
     if (not isinstance(indices, list) or len(indices) != 2
             or any(type(i) is not int or not 0 <= i < len(values) for i in indices)):
-        raise ValueError('invalid JP NetworkConfig binding')
+        raise NetworkBindingReviewRequired('invalid JP NetworkConfig binding')
     pair = tuple(values[i] for i in indices)
     if (any(value is None for value in pair) or tuple(map(len, pair)) != (6, 32)
             or any(byte < 0x21 or byte > 0x7e for value in pair for byte in value)):
-        raise ValueError('unreviewed JP NetworkConfig literals')
+        raise NetworkBindingReviewRequired('unreviewed JP NetworkConfig literals')
     return pair
 
 
@@ -118,7 +123,7 @@ def derive_binding(anchor_path, metadata_path, version):
     for value in known:
         matches = [i for i, item in enumerate(literals) if item == value]
         if len(matches) != 1:
-            raise ValueError('JP NetworkConfig material has no unique new location')
+            raise NetworkBindingReviewRequired('JP NetworkConfig material has no unique new location')
         indices.append(matches[0])
     return {'clientVersion': version, 'metadataSha256': hashlib.sha256(current).hexdigest(),
             'decoderProfile': row, 'networkIndices': indices}

@@ -338,13 +338,17 @@ def website_config_package(client: GlobalPublicClient, recommended_version: str 
     return _website_package(client, url, recommended_version, source=KV_CONFIG_URL, configurationSha256=sha256(raw))
 
 
-def _website_package(client, url, recommended_version, **evidence):
+def website_apk_version(url: str) -> str:
     _apk_url(url, WEBSITE_APK_HOSTS)
     match = re.fullmatch(r"/sirius/apk/BanGDreamOurNotes_([0-9]+(?:\.[0-9]+){1,4})(?:_[0-9_]+)?\.apk",
                          urlsplit(url).path)
     if not match:
         raise PackageIdentityMismatch("unexpected official website APK path")
-    version = match.group(1)
+    return match.group(1)
+
+
+def _website_package(client, url, recommended_version, **evidence):
+    version = website_apk_version(url)
     check_package_version(version, recommended_version)
     head = client.get(url, 1024, method="HEAD", headers={"User-Agent": APK_USER_AGENT})
     try:

@@ -162,9 +162,10 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
   let changed = false;
   // Operators consume the context synchronously. Reuse its callbacks instead
   // of allocating a context and four closures for every effect on every frame.
-  const contexts = states.map(s => ({ section: s, clock, lifeReplay: life,
+  const contexts = states.map(s => ({ section: s, clock, lifeReplay: life, fixedCombo: fixedInput && settledCombo,
     random: skillLife && s.missionType !== 2 ? () => { s.skillDraws++; return random(); } : random,
     gaugeEffects: s.effects.filter(e => e.operator.gaugeFactor),
+    timedEffects: s.effects.filter(e => e.definition._activationTimeSecond),
     dirty(effect) {
       changed = true;
       s.countsDirty = true;
@@ -415,7 +416,7 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
         advanceGekisouEffects(s.effects, ctx, maximumLife);
         if (skipIdleEffects) {
           ctx.nextEffectFrame = entering || s.countsDirty ? frame + 1 : Infinity;
-          for (const e of s.effects) if (e.executing) ctx.nextEffectFrame = Math.min(ctx.nextEffectFrame, e.endFrame);
+          for (const e of ctx.timedEffects) if (e.executing) ctx.nextEffectFrame = Math.min(ctx.nextEffectFrame, e.endFrame);
         }
       }
       if (closing) {
@@ -434,8 +435,11 @@ export function replayGekisouFrames(rules, timeline, ranges, effects, scenario, 
       if (s.missionType === 2) {
         for (const note of notes) {
           let gauge = 0;
-          for (const e of ctx.gaugeEffects) if (e.windows.some(w =>
-            note.timeMs >= w.startMs && note.timeMs < w.endMs)) gauge = f32(gauge + e.operator.gaugeFactor(e));
+          for (const e of ctx.gaugeEffects) for (const w of e.windows) {
+            if (note.timeMs < w.startMs || note.timeMs >= w.endMs) continue;
+            gauge = f32(gauge + e.operator.gaugeFactor(e));
+            break;
+          }
           s.luck.addNote(note.type, note.judgement, gauge);
           consume(s, note.timeMs, 'note');
         }

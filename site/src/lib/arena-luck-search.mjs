@@ -51,7 +51,7 @@ function stability(discovery, validation, songs, playerCount, tolerance) {
  * only completed full-pool, balanced-player blocks enter a recommendation. */
 export function createArenaLuckSearch(input, {
   onProgress, onSnapshot, yieldControl = async () => {}, now = () => performance.now(),
-  candidateLimit = 32, neighbourLimit = 16,
+  candidateLimit = 32, neighbourLimit = 16, snapshotIntervalMs = 0,
   comparisonMode = 'reference',
   createEvaluator = data => {
     const run = createLuckEvaluator(data);
@@ -183,7 +183,17 @@ export function createArenaLuckSearch(input, {
     }
     return false;
   }
-  const snapshot = () => { if (onSnapshot && ranked(0).length) onSnapshot(report()); };
+  let lastSnapshot = -Infinity;
+  function snapshot() {
+    if (!onSnapshot) return;
+    // While draining one neighbourhood, the next batch is already queued.
+    // Defer ranking and unpacking until a preview is due or the batch queue ends.
+    const time = now();
+    if (phase === 'luck-neighbours' && source.pending && time - lastSnapshot < snapshotIntervalMs) return;
+    if (!ranked(0).length) return;
+    lastSnapshot = time;
+    onSnapshot(report());
+  }
   const leaders = () => {
     const rows = ranked(0), selected = reference ? luckReferenceLeaders(rows) : rows.slice(0, 3);
     return [...new Map([...selected, ...rows.filter(row => protectedIds().includes(row.id))].map(row => [row.id, row])).values()];

@@ -116,24 +116,45 @@ export async function createLuckCandidateSource(rules, profile, context, songs, 
   outer: for (const song of seedSongs) {
     const current = { ...input, draft: { ...input.draft, selectedSongId: song.trackId, selectedDifficulty: song.difficulty } };
     const models = await compilePairingModels(rules, current, { yieldControl, leaderIds: input.leaderIds });
-    for (const focus of [false, true]) for (const task of tasks) {
-      if (shouldStop()) break outer;
-      let best;
-      for (const model of models) {
-        const edges = focus ? model.edges.filter(e => focused.has(e.member)) : model.edges;
-        const match = grid(task.supportPool ? edges.filter(e => task.supportPool.has(e.support)) : edges,
-          [...new Set([model.leader, ...task.members])], task.supports)();
-        if (!match) continue;
-        const draft = draftFromPairing(current, model.leader, match.edges, true);
-        const value = model.powerIsUpperBound ? power.calculate(draft).total.total : match.weight;
-        const candidate = { id: stableSnapshotHash(draft.slots), name: task.family, family: focus ? `LUCK 成员 · ${task.family}` : task.family, draft, power: value };
-        if (!best || value > best.power) best = candidate;
-        if (!task.members.length && !task.supports.length) generated.push(candidate);
+    for (const focus of [false, true]) {
+      const choices = models.map(model => {
+        const edges = focus ? model.edges.filter(edge => focused.has(edge.member)) : model.edges;
+        const weights = Float64Array.from(edges, edge => edge.weight);
+        const maximum = weights.reduce((max, value) => Math.max(max, Math.abs(value)), 0);
+        return { model, edges, weights, maximum, ceiling: Infinity, single: new Map() };
+      });
+      for (const task of tasks) {
+        if (shouldStop()) break outer;
+        const cards = [...task.members, ...task.supports];
+        const everyLeader = !cards.length;
+        let best;
+        for (const choice of choices) {
+          const { model, edges, weights, maximum } = choice;
+          // The unconstrained solve bounds every task for this leader. A
+          // two-card solve is also bounded by each of its single-card solves.
+          // Ties retain the earlier leader, exactly as in the strict update below.
+          if (!everyLeader && best && (choice.ceiling <= best.power ||
+            cards.some(id => choice.single.get(id) <= best.power))) continue;
+          const required = [...new Set([model.leader, ...task.members])];
+          const match = task.supportPool
+            ? grid(edges.filter(edge => task.supportPool.has(edge.support)), required, task.supports)()
+            : grid(edges, required, task.supports)(weights, maximum);
+          if (everyLeader && !task.supportPool) choice.ceiling = match?.weight ?? -Infinity;
+          if (cards.length === 1) choice.single.set(cards[0], match?.weight ?? -Infinity);
+          if (!match) continue;
+          if (!everyLeader && best && match.weight <= best.power) continue;
+          const draft = draftFromPairing(current, model.leader, match.edges, true);
+          const value = model.powerIsUpperBound ? power.calculate(draft).total.total : match.weight;
+          if (!everyLeader && best && value <= best.power) continue;
+          const candidate = { id: stableSnapshotHash(draft.slots), name: task.family, family: focus ? `LUCK 成员 · ${task.family}` : task.family, draft, power: value };
+          if (!best || value > best.power) best = candidate;
+          if (everyLeader) generated.push(candidate);
+        }
+        if (best) generated.push(best);
+        completed++;
+        onProgress?.({ phase: 'generate', completed, total: seedSongs.length * tasks.length * 2, candidates: generated.length });
+        await yieldControl();
       }
-      if (best) generated.push(best);
-      completed++;
-      onProgress?.({ phase: 'generate', completed, total: seedSongs.length * tasks.length * 2, candidates: generated.length });
-      await yieldControl();
     }
   }
   const seeds = selectLuckSeeds(generated, limit);

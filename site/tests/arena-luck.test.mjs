@@ -473,6 +473,45 @@ test('neighbour batches exhaust the same full frontier without losing lower-powe
   assert.deepEqual(await small.neighbours(small.candidates, 2), []);
 });
 
+test('LUCK batches coalesce only interim previews and resume the same jobs after a preview pause', async () => {
+  const data = input();
+  async function run(snapshotIntervalMs) {
+    const previews = [], jobs = [], progress = [];
+    let clock = 0, batches = 0;
+    const session = createArenaLuckSearch(data, { candidateLimit: 1, neighbourLimit: 2, snapshotIntervalMs, now: () => clock,
+      onProgress: p => {
+        progress.push(p);
+        if (p.phase === 'luck-neighbours' && p.completed === p.total && ++batches === 2) clock = 250;
+      },
+      onSnapshot: r => {
+        previews.push({ phase: r.search.phase, pending: r.search.pendingNeighbours, evaluated: r.evaluated });
+        if (r.search.pendingNeighbours && batches === 2) session.stop();
+      },
+      createEvaluator: () => ({ close() {}, async run({ candidate, phase, songIndex, start, end }) {
+        jobs.push([candidate.id, phase, songIndex, start, end]);
+        const packed = new Float64Array((end - start) * 10);
+        for (let i = 0; i < packed.length; i += 10) packed.set([1000, 10, 100, 1, 10, 100, 1, 10, 100, 1], i);
+        return { id: candidate.id, rows: [{ power: 1, packed }] };
+      } }) });
+    try {
+      const partial = await session.run();
+      assert.ok(partial.search.stopped && partial.search.pendingNeighbours > 0);
+      assert.equal(batches, 2);
+      assert.equal(partial.evaluated, previews.at(-1).evaluated);
+      const result = await session.run();
+      return { previews, jobs, progress, result };
+    } finally { session.close(); }
+  }
+  const all = await run(), merged = await run(250);
+  assert.equal(all.previews[0].phase, 'luck-screen');
+  assert.equal(all.previews.at(-1).phase, 'luck-validate');
+  assert.ok(all.previews.some(p => p.phase === 'luck-neighbours' && !p.pending));
+  assert.deepEqual(merged.previews, all.previews.filter((p, i) => !p.pending || i === 2));
+  assert.deepEqual(merged.jobs, all.jobs);
+  assert.deepEqual(merged.progress, all.progress);
+  assert.deepEqual(merged.result, all.result);
+});
+
 test('a noiseless complete search stops automatically and a repeat run performs no work', async () => {
   let evaluations = 0, clock = 0;
   const session = createArenaLuckSearch(input(), { candidateLimit: 3, neighbourLimit: 2, now: () => clock,

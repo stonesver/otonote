@@ -60,7 +60,7 @@ export function prepareGekisouOrders(replay, skills, timeline, prepared, comboRo
   if (scoreNotes.fixedCombo && replay.states.every(s => s.missionType === 3)) {
     scoreNotes.frames = groupScoreNotes(replay, commands.flat(2));
   }
-  return { replay, scoreNotes, commandsFor: order => order.flatMap((slot, i) => commands[i][slot]) };
+  return { replay, scoreNotes, table: commands, commandsFor: order => order.flatMap((slot, i) => commands[i][slot]) };
 }
 
 export function prepareComboOrders(replay, commands, comboRows, delays) {
@@ -88,7 +88,7 @@ export function prepareComboOrders(replay, commands, comboRows, delays) {
     buckets[i] = index;
   }
   const scoreNotes = { fixedCombo: true, frames, musicLengthMs, compact: { index: buckets, buckets: [] } };
-  return { replay, scoreNotes, commandsFor: order => order.flatMap((slot, i) => commands[i][slot]) };
+  return { replay, scoreNotes, table: commands, commandsFor: order => order.flatMap((slot, i) => commands[i][slot]) };
 }
 
 // Only combine arrivals inside a gap with no possible factor or settlement
@@ -167,9 +167,14 @@ export function prepareLuckScoreGroups(input, prepared, delays) {
     bucket: scoreFrame(note.timeMs), arrival: scoreFrame(note.inputTimeMs) }));
   return (commands, converted) => {
     for (const type of types.values()) type.rate = NaN;
-    const boundaries = cuts.slice();
-    for (const c of commands) boundaries.push(scoreFrame(c.timeMs), scoreFrame(clock.at(c.arrivalFrame).timeMs));
-    boundaries.sort((a, b) => a - b);
+    const boundaries = new Float64Array(cuts.length + 2 * commands.length);
+    boundaries.set(cuts);
+    let i = cuts.length;
+    for (const c of commands) {
+      boundaries[i++] = scoreFrame(c.timeMs);
+      boundaries[i++] = scoreFrame(clock.timeAt(c.arrivalFrame));
+    }
+    boundaries.sort();
     const frames = [];
     let next = 0, group;
     for (const entry of notes) {

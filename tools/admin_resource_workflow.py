@@ -35,14 +35,7 @@ def execute(config, journal, action, candidate_id=None):
             raise ValueError('insufficient free disk space')
         journal.step('dependencies', lambda: workflow.doctor(config, build=True))
         client = workflow.GlobalPublicClient(config['clientVersion'])
-        package = journal.step('official-package', lambda: workflow.package_check(config, client))
-        decoder = None
-        if config.get('intakePackages'):
-            from tools.current_client import intake
-            decoder = journal.step('verify-client', lambda: intake(package['package'], workspace/'clients', workflow.ROOT/config['apksigJar']))
-            client = workflow.GlobalPublicClient(decoder['clientVersion'])
-        synced = journal.step('sync-inputs', lambda: workflow.update(client, workspace/('sync-complete' if config.get('completeContent') else 'sync'),
-            config['baseline'], config['inputPlan'], False, complete_content=config.get('completeContent', False), decoder=decoder))
+        package, synced = workflow.sync_client_inputs(config, journal, client)
         plan = Path(synced.get('inputPlan') or synced['candidate'])
         record = {'schemaVersion': 1, 'status': 'inputs_fetched', 'observation': synced['observation'],
                   'inputPlan': str(plan), 'inputPlanSha256': file_hash(plan), **package}

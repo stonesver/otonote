@@ -8,7 +8,9 @@ from unittest.mock import patch
 import zipfile
 
 from tools import current_client
-from tools.resource_pipeline.adapters.global_public import APK_HOSTS, APK_USER_AGENT
+from tools.resource_pipeline.adapters.global_public import (
+    APK_HOSTS, APK_USER_AGENT, GlobalPublicClient, KV_CONFIG_URL, ProtocolError)
+from tools.resource_pipeline.transport import DownloadReceipt, HttpResponse
 from tests.test_bundle_decoder import entry, metadata_fixture
 
 
@@ -40,8 +42,9 @@ class CurrentClientUpgradeTest(unittest.TestCase):
                      "versionName": "1.0.2", "versionCode": 26,
                  }), \
                  patch.object(current_client, "verify_apk_signature") as signature:
-                with self.assertRaisesRegex(ValueError, "recommended client version"):
+                with self.assertRaisesRegex(ValueError, "recommended client version") as caught:
                     current_client.intake(package, root / "cache", jar)
+            self.assertEqual(caught.exception.reason_code, 'package_mirror_lagging')
             self.assertEqual(download.call_args.kwargs["allowed_hosts"], APK_HOSTS)
             self.assertEqual(download.call_args.kwargs["request_headers"], {"User-Agent": APK_USER_AGENT})
             signature.assert_not_called()
@@ -58,7 +61,60 @@ class CurrentClientUpgradeTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'stop after download options'):
                     current_client.intake(package, root / "cache", jar)
             self.assertEqual(download.call_args.kwargs['request_headers'], {'User-Agent': APK_USER_AGENT})
-            self.assertNotIn('allowed_hosts', download.call_args.kwargs)
+            self.assertEqual(download.call_args.kwargs['allowed_hosts'],
+                             ('l12-pkg-download.biligames.com', 'l14-pkg-download.biligames.com'))
+
+    def test_mismatched_identity_or_etag_never_tries_another_source(self):
+        package = {'url':'https://pkg.biligame.com/games/BanGDreamOurNotes_1.3.1_1.apk',
+                   'byteSize':3, 'etag':'"expected"', 'clientVersion':'1.3.1'}
+        for failure in ('etag', 'signer', 'package'):
+            with self.subTest(failure=failure), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                jar = root/'verifier'
+                jar.write_bytes(b'fixture')
+                def download(request, stream):
+                    stream.write(b'apk')
+                    return DownloadReceipt(200, {'etag':'changed' if failure == 'etag' else 'expected'}, 3)
+                identity = {'versionName':'1.3.0', 'versionCode':123,
+                            'packageName':'wrong.app' if failure == 'package' else 'com.bilibili.sirius',
+                            'certificateSha256':'0'*64 if failure == 'signer' else current_client.CERTIFICATE}
+                with patch.object(current_client, 'APKSIG_SHA256', current_client.file_hash(jar)), \
+                     patch('tools.global_remote_sync.HttpTransport.download', side_effect=download) as get, \
+                     patch.object(current_client, 'inspect_apk', return_value=identity), \
+                     patch.object(GlobalPublicClient, 'get') as website:
+                    with self.assertRaises(ProtocolError) as caught:
+                        current_client.intake(package, root/'clients', jar)
+                self.assertEqual(caught.exception.reason_code, 'package_identity_mismatch')
+                get.assert_called_once()
+                website.assert_not_called()
+
+    def test_blocked_sources_do_not_retry_duplicate_script_link(self):
+        direct = 'https://pkg.biligame.com/games/BanGDreamOurNotes_1.3.1_1.apk'
+        mirror = 'https://l12-pkg-download.biligames.com/sirius/apk/BanGDreamOurNotes_1.3.1_2.apk'
+        package = {'url':direct, 'byteSize':3, 'etag':'"expected"', 'clientVersion':'1.3.1'}
+        def website(url, limit, *, method='GET', headers=None):
+            if url == KV_CONFIG_URL:
+                body = json.dumps({'code':0,'data':{'data':{'apklink.link':mirror}}}).encode()
+            elif url == mirror:
+                self.assertEqual(method, 'HEAD')
+                return HttpResponse(200, {'content-length':'4', 'etag':'mirror', 'last-modified':'date'}, b'')
+            elif url.endswith('.js'):
+                body = mirror.encode()
+            else:
+                body = b'<script src="//s1.biligames.com/fe-static/game-global-bangdreamon/gw/js/index.abc.js"></script>'
+            return HttpResponse(200, {}, body)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jar = root/'verifier'
+            jar.write_bytes(b'fixture')
+            with patch.object(current_client, 'APKSIG_SHA256', current_client.file_hash(jar)), \
+                 patch('tools.global_remote_sync.HttpTransport.download', return_value=DownloadReceipt(403, {}, 0)) as get, \
+                 patch.object(GlobalPublicClient, 'get', side_effect=website):
+                with self.assertRaises(ProtocolError) as caught:
+                    current_client.intake(package, root/'clients', jar)
+            self.assertEqual(caught.exception.reason_code, 'package_source_unavailable')
+            self.assertEqual([call.args[0].url for call in get.call_args_list], [direct, mirror])
+            self.assertEqual(package['url'], direct)
 
     def test_prior_material_requires_matching_external_profile_and_apk_signature(self):
         import os

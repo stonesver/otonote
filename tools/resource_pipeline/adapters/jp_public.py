@@ -21,7 +21,8 @@ import urllib.request
 from urllib.parse import unquote, urlsplit
 import uuid
 
-from .global_public import ProtocolError, VERSION, allowed_url, decode_grpc, protobuf_fields, string_field, utc_now
+from .global_public import (PackageVersionMismatch, ProtocolError, VERSION, allowed_url, client_version_key, decode_grpc,
+                            protobuf_fields, string_field, utc_now)
 from ..transport import HttpRequest, HttpTransport, TransportError
 
 API_ROOT = 'https://api.bang-dream-on.jp'
@@ -34,10 +35,13 @@ VERSION_PROXY_ENV = 'OURNOTES_JP_VERSION_PROXY'
 
 
 class JpClientUpdateRequired(ProtocolError):
-    def __init__(self, version):
+    reason_code = 'client_update_required'
+
+    def __init__(self, version, *, forced=True):
         if not isinstance(version, str) or len(version) > 64 or not VERSION.fullmatch(version):
-            raise ProtocolError('JP update requires a valid recommended version')
+            raise PackageVersionMismatch('JP update requires a valid recommended version')
         self.version = version
+        self.forced = forced
         super().__init__('JP client version changed; a verified client intake is required')
 
 
@@ -275,8 +279,8 @@ class JpPublicClient:
         # version and label it current when this request is refused.
         headers, payload = self.rpc('app.masterdata.MasterdataService/Version')
         recommended = headers.get('x-client-recommended-version')
-        if recommended and recommended != self.client_version:
-            raise JpClientUpdateRequired(recommended)
+        if recommended and client_version_key(recommended) > client_version_key(self.client_version):
+            raise JpClientUpdateRequired(recommended, forced=False)
         master = string_field(protobuf_fields(payload), 1)
         resource = resource_version(headers.get('x-asset-version'), self.client_version)
         version_parts(master)

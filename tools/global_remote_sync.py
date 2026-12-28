@@ -18,8 +18,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from tools.resource_pipeline.adapters.global_public import (
-    CDN_HOSTS, WEB_HOSTS, GlobalPublicClient, ProtocolError, allowed_url,
-    discover_package, sha256, utc_now, version_identity,
+    CDN_HOSTS, WEB_HOSTS, GlobalPublicClient, PackageIdentityMismatch, ProtocolError, allowed_url,
+    check_package_version, discover_package, sha256, utc_now, version_identity,
 )
 from tools.resource_pipeline.catalog_adapter import CatalogAdapter
 from tools.resource_pipeline.transport import HttpRequest, HttpTransport
@@ -105,6 +105,10 @@ def validate_manifest(value: object, version: str) -> list[dict]:
     return rows
 
 
+class DownloadUnavailable(ProtocolError):
+    """The response did not supply a complete body."""
+
+
 def acquire(url: str, path: Path, size: int, expected_sha: str | None = None,
             expected_etag: str | None = None, *, allowed_hosts: tuple[str, ...] = CDN_HOSTS + WEB_HOSTS,
             request_headers: dict[str, str] | None = None) -> dict:
@@ -129,7 +133,7 @@ def acquire(url: str, path: Path, size: int, expected_sha: str | None = None,
             # Keep literal catalog names in plans and receipts. Escape only on the wire.
             response = transport.download(HttpRequest("GET", url.replace(" ", "%20"), request_headers or {}), stream)
         if response.status != 200 or response.byte_size != size:
-            raise ProtocolError(f"HTTP {response.status} or unexpected response size: {path.name}")
+            raise DownloadUnavailable(f"HTTP {response.status} or unexpected response size: {path.name}")
         actual = file_hash(part)
         if expected_sha is not None and actual != expected_sha:
             raise ProtocolError(f"SHA-256 mismatch: {path.name}")
@@ -164,7 +168,7 @@ def verify_apk_signature(apk: Path, jar: Path, expected_certificate: str) -> dic
     result = subprocess.run(["java", "-cp", str(jar), str(verifier), str(apk)], capture_output=True, text=True, timeout=120)
     fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
     if result.returncode or fields.get("verified") != "true" or fields.get("certificateSha256") != expected_certificate:
-        raise ProtocolError("Android APK signature verification failed")
+        raise PackageIdentityMismatch("Android APK signature verification failed")
     return {"verified": True, "v2": fields.get("v2") == "true", "v3": fields.get("v3") == "true",
             "certificateSha256": expected_certificate, "verifierJarSha256": file_hash(jar)}
 
@@ -378,9 +382,10 @@ def main() -> int:
         elif args.command == "package":
             result = discover_package(client)
             if args.download_dir:
-                target = args.download_dir / Path(urlsplit(result["url"]).path).name
-                result["download"] = acquire(result["url"], target, result["byteSize"], expected_etag=result["etag"])
+                from tools.current_client import download_apk
                 from tools.resource_pipeline.package_intake import inspect_apk
+                result, target, download = download_apk(result, args.download_dir)
+                result["download"] = download
                 result["package"] = inspect_apk(target)
                 if result["package"]["packageName"] not in ("com.bilibili.sirius", "com.bilibili.sirius.official"):
                     raise ProtocolError("official download has an unexpected package name")
@@ -388,6 +393,7 @@ def main() -> int:
                 result["certificateMatchesKnownProduction"] = result["package"]["certificateSha256"] == "bf683e367551a3f629b90e16a63b315af74e387bcc5d94f26dcd626e7eea3637"
                 if not result["certificateMatchesKnownProduction"]:
                     raise ProtocolError("package signing certificate changed; package review required")
+                check_package_version(result["package"]["versionName"], result.get("clientVersion"))
                 result["packageIdentityVerified"] = True
                 result["signatureCryptographicallyVerified"] = False
                 if args.apksig_jar:

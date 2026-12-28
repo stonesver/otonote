@@ -16,11 +16,13 @@ import zipfile
 from tools.global_remote_sync import file_hash, verify_apk_signature, write_json
 from tools.jp_client_profile import (ANCHOR_NAME, MAX_METADATA_BYTES, PROFILE_NAME,
     derive_binding, validate_package)
-from tools.jp_client_refresh import XAPK_APKS
 from tools.jp_phone_inputs import JP_APKSIG_SHA256, JP_APKSIG_URL, JP_CERTIFICATE_SHA256, JP_METADATA_SHA256
 from tools.jp_remote_sync import client_from_metadata
+from tools.resource_pipeline.adapters.global_public import (
+    PackageIdentityMismatch, PackageLayoutChanged, PackageMirrorLagging, PackageSourceUnavailable,
+    PackageVersionMismatch, check_package_version, client_version_key)
 from tools.resource_pipeline.adapters.jp_public import JpClientUpdateRequired
-from tools.resource_pipeline.package_intake import build_package_set_manifest
+from tools.resource_pipeline.package_intake import build_package_set_manifest, inspect_apk
 
 LATEST_XAPK = 'https://d.apkpure.net/b/XAPK/com.bushiroad.sirius?version=latest'
 PACKAGE_HOSTS = frozenset({'d.apkpure.net', 'data.winudf.com'})
@@ -28,6 +30,8 @@ MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024
 SUPPORTED_UNITY = '6000.3.12f1'
 SEED_FILES = ('apks', 'metadata.v39.dat', 'unity-version.txt', PROFILE_NAME, ANCHOR_NAME)
+APK_FILES = {'base': 'base.apk', 'UnityDataAssetPack': 'split_UnityDataAssetPack.apk',
+             'config.arm64_v8a': 'split_config.arm64_v8a.apk'}
 
 
 def download_file(url, target, *, hosts=PACKAGE_HOSTS, limit=MAX_ARCHIVE_BYTES):
@@ -43,10 +47,10 @@ def download_file(url, target, *, hosts=PACKAGE_HOSTS, limit=MAX_ARCHIVE_BYTES):
             if (parsed.scheme != 'https' or parsed.hostname not in hosts or parsed.port not in (None,443)
                     or parsed.username or parsed.password or parsed.fragment or '\\' in url
                     or any(ord(c) <= 32 or ord(c) >= 127 for c in url) or len(url) > 8192):
-                raise ValueError('untrusted JP package download URL')
+                raise PackageIdentityMismatch('untrusted JP package download URL')
             remaining = int(deadline-time.monotonic())
             if remaining <= 0:
-                raise ValueError('JP package download timed out')
+                raise PackageSourceUnavailable('JP package download timed out')
             command = ['curl', '--disable', '--proto', '=https', '--silent', '--show-error',
                        '--max-time', str(remaining), '--max-filesize', str(limit),
                        '--dump-header', str(headers), '--output', str(body), '--write-out', '%{http_code}',
@@ -54,29 +58,54 @@ def download_file(url, target, *, hosts=PACKAGE_HOSTS, limit=MAX_ARCHIVE_BYTES):
             try:
                 result = subprocess.run(command, capture_output=True, timeout=remaining+5)
             except (OSError, subprocess.TimeoutExpired):
-                raise ValueError('JP package download transport failed') from None
+                raise PackageSourceUnavailable('JP package download transport failed') from None
             if result.returncode:
-                raise ValueError('JP package download transport failed')
+                raise PackageSourceUnavailable('JP package download transport failed')
             status = result.stdout.decode('ascii', errors='replace').strip()
             if status in ('301','302','303','307','308'):
                 locations = re.findall(r'^location:\s*([^\r\n]+)', headers.read_text(), re.I|re.M)
                 if len(locations) != 1:
-                    raise ValueError('invalid JP package redirect')
+                    raise PackageSourceUnavailable('invalid JP package redirect')
                 url = urljoin(url, locations[0].strip())
                 continue
             if status != '200' or not 0 < body.stat().st_size <= limit:
-                raise ValueError('JP package download unavailable or exceeds limit')
+                raise PackageSourceUnavailable('JP package download unavailable or exceeds limit')
             os.replace(body, target)
             return
-        raise ValueError('too many JP package redirects')
+        raise PackageSourceUnavailable('too many JP package redirects')
 
 
 def _member(archive, name, limit):
     matches = [i for i in archive.infolist() if i.filename == name]
     if (len(matches) != 1 or matches[0].is_dir() or not 0 < matches[0].file_size <= limit
             or stat.S_ISLNK(matches[0].external_attr >> 16)):
-        raise ValueError('JP archive member missing, duplicated or exceeds limit')
+        raise PackageLayoutChanged('JP archive member missing, duplicated or exceeds limit')
     return matches[0]
+
+
+def _extract_package(archive, apk_root):
+    # Never use an archive path as a destination or as evidence of a split's role.
+    apk_root.mkdir()
+    with zipfile.ZipFile(archive) as xapk:
+        names = [i.filename for i in xapk.infolist() if i.filename.lower().endswith('.apk')]
+        if len(names) != len(APK_FILES):
+            raise PackageLayoutChanged('JP package splits missing, duplicated or unexpected')
+        members = [_member(xapk, name, MAX_ARCHIVE_BYTES) for name in names]
+        if sum(i.file_size for i in members) > MAX_EXTRACTED_BYTES:
+            raise PackageLayoutChanged('JP package expanded size exceeds limit')
+        inspected = {}
+        for index, info in enumerate(members):
+            path = apk_root/f'{index}.apk'
+            with xapk.open(info) as source, path.open('xb') as output:
+                shutil.copyfileobj(source, output)
+            inspected[path] = inspect_apk(path)
+    # The manifest requires one base and both known splits, with unique roles
+    # and a single package, version and signer across the set.
+    package = build_package_set_manifest(apk_root, region='jp', channel='production',
+                                         inspector=inspected.__getitem__)
+    for path, facts in inspected.items():
+        path.rename(apk_root/APK_FILES[facts['splitName'] or 'base'])
+    return package
 
 
 def prepare_client(archive, apksig, stage, *, anchor, expected_version, previous_code):
@@ -89,35 +118,28 @@ def prepare_client(archive, apksig, stage, *, anchor, expected_version, previous
     from analysis.crypto.decrypt_global_formal_scores import decrypt_header
     archive, apksig, stage, anchor = map(Path, (archive, apksig, stage, anchor))
     if archive.is_symlink() or not 0 < archive.stat().st_size <= MAX_ARCHIVE_BYTES:
-        raise ValueError('JP package archive exceeds limit')
+        raise PackageLayoutChanged('JP package archive exceeds limit')
     if file_hash(apksig) != JP_APKSIG_SHA256:
-        raise ValueError('Android APK signature verifier digest mismatch')
+        raise PackageIdentityMismatch('Android APK signature verifier digest mismatch')
     if file_hash(anchor) != JP_METADATA_SHA256:
-        raise ValueError('JP trusted metadata anchor mismatch')
+        raise PackageIdentityMismatch('JP trusted metadata anchor mismatch')
     apk_root = stage/'apks'
-    apk_root.mkdir()
-    with zipfile.ZipFile(archive) as xapk:
-        members = [_member(xapk, name, MAX_ARCHIVE_BYTES) for name in XAPK_APKS]
-        if sum(i.file_size for i in members) > MAX_EXTRACTED_BYTES:
-            raise ValueError('JP package expanded size exceeds limit')
-        actual_apks = {i.filename for i in xapk.infolist() if i.filename.endswith('.apk')}
-        if actual_apks != set(XAPK_APKS):
-            raise ValueError('JP package split layout changed')
-        for info in members:
-            with xapk.open(info) as source, (apk_root/XAPK_APKS[info.filename]).open('xb') as output:
-                shutil.copyfileobj(source, output)
-    package = build_package_set_manifest(apk_root, region='jp', channel='production')
+    try:
+        package = _extract_package(archive, apk_root)
+    except zipfile.BadZipFile:
+        raise PackageLayoutChanged('invalid JP package archive') from None
     if (package.get('packageName') != 'com.bushiroad.sirius'
-            or package.get('certificateSha256') != JP_CERTIFICATE_SHA256
-            or (expected_version is not None and package.get('versionName') != expected_version)
-            or type(package.get('versionCode')) is not int or package['versionCode'] <= previous_code):
-        raise ValueError('JP mirror package is not the recommended newer signed client; retry after mirror sync')
+            or package.get('certificateSha256') != JP_CERTIFICATE_SHA256):
+        raise PackageIdentityMismatch('JP package name or signer changed')
     for apk in sorted(apk_root.glob('*.apk')):
         verify_apk_signature(apk, apksig, JP_CERTIFICATE_SHA256)
+    check_package_version(package['versionName'], expected_version)
+    if package['versionCode'] <= previous_code:
+        raise PackageMirrorLagging('JP mirror has no newer signed client')
     with zipfile.ZipFile(apk_root/'base.apk') as apk:
         names = [i.filename for i in apk.infolist() if i.filename.endswith('/global-metadata.dat')]
         if len(names) != 1:
-            raise ValueError('JP base APK lacks unique metadata')
+            raise PackageLayoutChanged('JP base APK lacks unique metadata')
         raw = apk.read(_member(apk, names[0], MAX_METADATA_BYTES))
         unity_info = _member(apk, 'assets/bin/Data/data.unity3d', MAX_ARCHIVE_BYTES)
         # Only the header is needed to identify the Unity generator.
@@ -133,7 +155,7 @@ def prepare_client(archive, apksig, stage, *, anchor, expected_version, previous
     unity = parse_unityfs_header(unity_path)
     unity_path.unlink()
     if not unity or unity.get('unity_version') != SUPPORTED_UNITY:
-        raise ValueError('JP Unity identity requires a reviewed runtime')
+        raise PackageLayoutChanged('JP Unity identity requires a reviewed runtime')
     (stage/'unity-version.txt').write_text(SUPPORTED_UNITY+'\n')
     shutil.copyfile(anchor, stage/ANCHOR_NAME)
     version = package['versionName']
@@ -188,7 +210,7 @@ def upgrade_from_archive(seed, archive, apksig, expected_version, previous_code)
         client = client_from_metadata(stage/'metadata.v39.dat', authorize_builtin_credentials=True)
         observation = client.discover()
         if observation.get('clientVersion') != receipt['clientVersion']:
-            raise ValueError('JP upgraded client probe identity mismatch')
+            raise PackageVersionMismatch('JP upgraded client probe identity mismatch')
         install_seed(stage, seed)
         return observation
     finally:
@@ -206,11 +228,9 @@ def ensure_current(seed):
         return client.discover()
     except JpClientUpdateRequired as update:
         version = update.version
-    old_version = tuple(map(int, client.client_version.split('.')))
-    if tuple(map(int, version.split('.'))) <= old_version:
-        # A forced update may retain an obsolete recommendation. Require a newer
-        # signed Android versionCode and a successful probe of that exact client.
-        version = None
+        if update.forced and client_version_key(version) <= client_version_key(client.client_version):
+            # Stale forced hint. The signed versionCode and new RPC still have to pass.
+            version = None
     with tempfile.TemporaryDirectory(prefix='.jp-acquire-', dir=seed.parent) as tmp:
         archive, apksig = Path(tmp)/'client.xapk', Path(tmp)/'apksig.jar'
         download_file(LATEST_XAPK, archive)

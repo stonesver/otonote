@@ -216,7 +216,7 @@ def probe(root: Path, region: str, image: str, *, config: str | None = None,
                  "decoderProfile": relative_path(root, decoder_profile)}
         from tools.global_update import load_config
         from tools.resource_pipeline.adapters.global_public import GlobalPublicClient, discover_package
-        from tools.current_client import intake
+        from tools.current_client import intake, save_verified_package
         loaded = load_config(safe_path(root, paths["config"]))
         client = GlobalPublicClient(loaded["clientVersion"])
         package_path = loaded['workspace'] / 'last-package.json'
@@ -231,6 +231,8 @@ def probe(root: Path, region: str, image: str, *, config: str | None = None,
             decoder = intake(package, loaded["workspace"] / "clients", root / loaded["apksigJar"])
             client = GlobalPublicClient(decoder["clientVersion"])
         observation = client.discover()
+        if loaded.get("intakePackages"):
+            package = save_verified_package(loaded["workspace"], package, decoder, observation)
         package_sha = package_identity("global", package)
     elif region == "jp":
         if not all((metadata, apk_root, unity_version_file)) or config or decoder_profile:

@@ -546,7 +546,8 @@ class ProductionGateTests(unittest.TestCase):
         self.assertNotEqual(first[1], second[1])
 
     def test_global_probe_uses_verified_new_apk_version_before_source_discovery(self):
-        package = dict(self.package)
+        package = dict(self.package, url='https://pkg.biligame.com/games/BanGDreamOurNotes_1.0.2_1.apk',
+                       etag='"fixture"', lastModified='date')
         clients = []
 
         class Client:
@@ -574,6 +575,97 @@ class ProductionGateTests(unittest.TestCase):
         self.assertEqual(observed['sourceSha256'],
                          gate.source_identity(dict(self.observation, clientVersion='1.0.2')))
         self.assertEqual(observed['packageSha256'], gate.package_identity('global', package))
+
+    def test_global_full_get_fallback_binds_probe_producer_and_saved_package(self):
+        import io
+        import zipfile
+        from tools import current_client, global_update
+        from tools.resource_pipeline.adapters import global_public as public
+        from tests.test_global_remote_sync import FakeClient
+        from tests.test_jp_auto_upgrade import metadata_fixture
+
+        jar = self.root/'verifier.jar'
+        jar.write_bytes(b'fixture verifier')
+        for version, host, blocked in (('1.3.1', 'l12', 403), ('1.12.4', 'l14', 200)):
+            with self.subTest(version=version):
+                workspace = self.root/'output'/version
+                workspace.mkdir()
+                loaded = {'clientVersion': '1.0.1', 'intakePackages': True, 'workspace': workspace,
+                          'apksigJar': jar.name, 'baseline': self.plan.parent, 'inputPlan': self.plan,
+                          'initialPackage': self.root/'initial-package.json'}
+                direct = f'https://pkg.biligame.com/games/BanGDreamOurNotes_{version}_1.apk'
+                mirror = f'https://{host}-pkg-download.biligames.com/sirius/apk/BanGDreamOurNotes_{version}_2.apk'
+                apk = io.BytesIO()
+                with zipfile.ZipFile(apk, 'w') as archive:
+                    archive.writestr(f'assets/{version}/global-metadata.dat', metadata_fixture())
+                body = apk.getvalue()
+                identity = {'packageName':'com.bilibili.sirius', 'certificateSha256':current_client.CERTIFICATE,
+                            'versionName':version, 'versionCode':123}
+                requests = []
+
+                def rpc(client, root, method):
+                    if client.client_version == '1.0.1':
+                        return public.decode_grpc('HTTP/2 200\ngrpc-status: 2\ngrpc-message: client update required\n'
+                            f'x-client-recommended-version: {version}\nx-client-download-url: {direct}\n', b'')
+                    self.assertEqual(client.client_version, version)
+                    return FakeClient.rpc(client, root, method)
+
+                def send(request):
+                    url = request.url
+                    requests.append((request.method, url))
+                    status = 200
+                    headers = {}
+                    if url == public.KV_CONFIG_URL:
+                        data = json.dumps({'code':0, 'data':{'data':{'apklink.link':mirror}}}).encode()
+                    elif url.endswith('.hash'):
+                        data = b'c'*32
+                    else:
+                        self.assertIn(url, (direct, mirror))
+                        self.assertEqual(request.headers['User-Agent'], public.APK_USER_AGENT)
+                        headers = {'content-type':'application/vnd.android.package-archive',
+                                   'content-length':str(len(body) if url == mirror else len(body)+10),
+                                   'etag':'"mirror"' if url == mirror else '"direct"', 'last-modified':'date'}
+                        data = b'' if request.method == 'HEAD' else body
+                        if url == direct and requests.count(('GET', direct)) == 2:
+                            status, data = blocked, b'blocked' if blocked == 403 else body[:10]
+                    response = io.BytesIO(data)
+                    response.status, response.headers = status, headers
+                    return response
+
+                def sync(client, *args, **kwargs):
+                    self.assertEqual(Path(kwargs['decoder']['apk']).read_bytes(), body)
+                    return {'observation':client.discover(), 'inputPlan':str(self.plan)}
+
+                def compile_data(name, args):
+                    if name == 'compile-data':
+                        global_update.write_json(Path(args[args.index('--output')+1])/'candidate.json',
+                                                 {'inputPlanSha256':gate.file_hash(self.plan)})
+
+                journal = global_update.Journal(workspace, 'run')
+                journal.command = compile_data
+                with patch.object(gate, 'stable_root', return_value=self.root), \
+                     patch.object(global_update, 'ROOT', self.root), patch.object(global_update, 'doctor'), \
+                     patch.object(global_update, 'load_config', return_value=loaded), \
+                     patch.object(global_update, 'update', side_effect=sync), \
+                     patch.object(global_update, 'bundle', return_value={'archive':'fixture', 'archiveSha256':'a'*64, 'limitations':[]}), \
+                     patch.object(public.GlobalPublicClient, 'rpc', rpc), \
+                     patch.object(public.HttpTransport, '_send', side_effect=send), \
+                     patch.object(current_client, 'APKSIG_SHA256', gate.file_hash(jar)), \
+                     patch.object(current_client, 'inspect_apk', return_value=identity), \
+                     patch.object(current_client, 'verify_apk_signature') as verify, \
+                     patch('tools.bundle_decoder.resolve_bundle_decoder', return_value=(None,None,'d'*64)), \
+                     patch('tools.extract_global_stories.command_enum'):
+                    probe = gate.probe(self.root, 'global', IMAGE, config=self.config, decoder_profile=self.profile)
+                    saved = gate.read_json(workspace/'last-package.json')
+                    result = global_update.run_update(loaded, journal, public.GlobalPublicClient('1.0.1'))
+                verify.assert_called_once()
+                self.assertEqual(requests.count(('GET', direct)), 2)  # prefix probe, then the full download
+                self.assertEqual(requests.count(('GET', mirror)), 1)
+                self.assertEqual((saved['url'], saved['byteSize'], saved['etag']), (mirror, len(body), '"mirror"'))
+                self.assertTrue(saved['packageIdentityVerified'])
+                self.assertEqual(probe['packageSha256'], gate.package_identity('global', saved))
+                self.assertEqual(result['package'], saved)
+                self.assertEqual(gate.read_json(workspace/'last-package.json'), saved)
 
     def test_global_probe_refuses_unverified_apk_and_never_discovers_source(self):
         class Client:

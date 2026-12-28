@@ -22,21 +22,23 @@ class FunctionalTests(unittest.TestCase):
         self.release_record = None
         self.write()
 
-    def write(self):
-        manifest = {'schemaVersion': 1, 'region': 'jp', 'contentReleaseId': 'source',
+    def write(self, region='jp', *, zh_arena=None):
+        source_id = self.docs[0]['release']['id']
+        manifest = {'schemaVersion': 1, 'region': region, 'contentReleaseId': source_id,
                     'root': '/content/releases/' + 'a' * 24 + '/', 'locales': {}}
         for locale in ('en', 'zh-CN'):
             files = {}
             for name, source in zip(DOCUMENTS, self.docs):
                 doc = copy.deepcopy(source)
                 if name == DOCUMENTS[0]:
-                    doc['projectionContext'] = {'contentReleaseId': 'source', 'region': 'jp', 'channel': 'production', 'locale': locale}
+                    doc['projectionContext'] = {'contentReleaseId': source_id, 'region': region, 'channel': 'production', 'locale': locale}
                 relative = locale + '/' + name
                 target = self.release / relative;target.parent.mkdir(parents=True, exist_ok=True)
                 raw = json.dumps(doc).encode();target.write_bytes(raw)
                 files[name] = {'path': relative, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
             if self.arena is not None:
-                relative=locale+'/arena.json';raw=json.dumps(self.arena).encode();(self.release/relative).write_bytes(raw)
+                arena = zh_arena if locale == 'zh-CN' and zh_arena is not None else self.arena
+                relative=locale+'/arena.json';raw=json.dumps(arena).encode();(self.release/relative).write_bytes(raw)
                 files['projection/arena.json']={'path':relative,'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}
             if self.recognition:
                 relative = locale + '/recognition.json'
@@ -46,7 +48,8 @@ class FunctionalTests(unittest.TestCase):
         if self.release_record is not None:manifest['releaseRecord'] = self.release_record
         raw = json.dumps(manifest).encode();(self.release / 'manifest.json').write_bytes(raw)
         (self.root / 'jp').mkdir(exist_ok=True)
-        (self.root / 'jp/current.json').write_text(json.dumps({'manifest': manifest['root'] + 'manifest.json', 'sha256': hashlib.sha256(raw).hexdigest(), 'contentReleaseId': 'source'}))
+        pointer = self.root / ('current.json' if region == 'global' else 'jp/current.json')
+        pointer.write_text(json.dumps({'manifest': manifest['root'] + 'manifest.json', 'sha256': hashlib.sha256(raw).hexdigest(), 'contentReleaseId': source_id}))
 
     def test_optional_scoring_degradation_does_not_block_new_catalog(self):
         self.docs[-1] = {'status': 'unavailable', 'issues': [{'message': 'not supported'}]}
@@ -138,3 +141,70 @@ class FunctionalTests(unittest.TestCase):
         self.release_record['masterVersion']='a'*32;self.write()
         (self.release/'en/arena.json').write_text('{}')
         with self.assertRaisesRegex(ValueError,'digest mismatch'):check(self.root,'jp',require_arena=True)
+
+    def test_global_requires_review_while_optional_jp_records_unchecked_features(self):
+        from tools.arena_content import ReviewRenewalRequired
+        self.write('global')
+        with self.assertRaises(ReviewRenewalRequired) as caught:
+            check(self.root, 'global')
+        self.assertEqual(caught.exception.reason_code, 'arena_review_required')
+        self.assertEqual(caught.exception.detail_code, 'required_capabilities')
+        self.write('jp')
+        report = check(self.root, 'jp')
+        self.assertEqual(report['verification']['arenaData'], 'unavailable')
+        self.assertIn('arenaData', report['pending'])
+        for key in ('accountSync', 'rankings', 'arenaBehavior', 'gameplay'):
+            self.assertEqual(report['verification'][key], 'not_checked')
+            self.assertIn(key, report['pending'])
+
+    def test_global_compares_actual_rules_and_keeps_runtime_verification_separate(self):
+        from tests.test_arena_content import ArenaContentTests
+        from tools.arena_content import ReviewRenewalRequired, build_arena_content
+        fixture = ArenaContentTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.review.update(sourceReleaseId='source', masterVersion='a'*32)
+        self.arena = build_arena_content(fixture.root, 'source', 'global', 'en', fixture.review)
+        zh = build_arena_content(fixture.root, 'source', 'global', 'zh-CN', fixture.review)
+        self.release_record = dict(region='global', sourceReleaseId='source', masterVersion='a'*32,
+                                   clientVersion=None, clientVersionCode=None,
+                                   generatedAtByLocale={'en': None, 'zh-CN': None})
+        self.write('global', zh_arena=zh)
+        report = check(self.root, 'global', require_arena=True)
+        self.assertEqual(report['verification']['arenaData'], 'available')
+        self.assertEqual(set(report['pending']), {'accountSync', 'rankings', 'arenaBehavior', 'gameplay'})
+        for field, key, changed in (('regulations', 'missions', [3, 0, 1]),
+                                    ('ranks', 'threshold', 999), ('basePoints', 'points', -4)):
+            with self.subTest(field=field):
+                different = copy.deepcopy(zh)
+                different[field][0][key] = changed
+                self.write('global', zh_arena=different)
+                with self.assertRaises(ReviewRenewalRequired) as caught:
+                    check(self.root, 'global')
+                self.assertEqual(caught.exception.detail_code, 'locale_mismatch')
+
+    def test_native_jp_identity_survives_review_projection_and_upload_checks(self):
+        from tests.test_arena_review_inputs import ArenaClientReviewTests
+        from tools.arena_content import ReviewRenewalRequired, build_arena_content, read_arena_review
+        fixture = ArenaClientReviewTests()
+        self.addCleanup(fixture.doCleanups)
+        plan, review, master = fixture.inputs('jp', 300)
+        release = plan.entry['contentReleaseId']
+        with fixture.binding(plan, review):
+            selected = read_arena_review(plan.entry, plan.root)
+        self.docs[0]['release']['id'] = release
+        for doc in self.docs[1:]:
+            doc['sourceReleaseId'] = release
+        self.arena = build_arena_content(plan.master, release, 'jp', 'en', selected)
+        zh = build_arena_content(plan.master, release, 'jp', 'zh-CN', selected)
+        self.release_record = dict(region='jp', sourceReleaseId=release, masterVersion='1.0.0.300/' + master,
+                                   clientVersion=None, clientVersionCode=None,
+                                   generatedAtByLocale={'en': None, 'zh-CN': None})
+        self.write(zh_arena=zh)
+        self.assertEqual(check(self.root, 'jp')['verification']['arenaData'], 'available')
+        for invalid in ('1.0.0.301/' + master, '../' + master, '1.0.0.300/' + 'c'*32, master):
+            self.release_record['masterVersion'] = invalid
+            self.write(zh_arena=zh)
+            with self.assertRaises(ReviewRenewalRequired) as caught:
+                check(self.root, 'jp')
+            self.assertEqual(caught.exception.detail_code, 'master_identity')

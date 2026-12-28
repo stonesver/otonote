@@ -156,6 +156,6 @@ with patch.object(release_candidates, 'build_candidates', side_effect=error):
                 '--bundle-sha256', 'a'*64, '--github-env', 'env', '--renew-unchanged'],
                 'global', 'arena', 'arena.json', 'global:arena:arena_review_required:table_digest')
         with patch.object(r2_functional_check, 'check',
-                          side_effect=r2_functional_check.ArenaReviewRequired('private-secret')):
+                          side_effect=r2_functional_check.ReviewRenewalRequired('private-secret', 'required_capabilities')):
             self.assert_failure(r2_functional_check.main, ['--region', 'global', '--store', str(self.root)],
-                                'global', 'functional', 'functional.json', 'global:arena:arena_review_required')
+                                'global', 'functional', 'functional.json', 'global:arena:arena_review_required:required_capabilities')

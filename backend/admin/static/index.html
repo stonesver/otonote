@@ -44,30 +44,85 @@
       <div class="panel"><div class="panel-heading"><h2>最近失败</h2><span>最多 50 条</span></div><div id="growth-failures"></div><p class="caption">显示请求 ID、阶段、错误码、原因分类和可安全保留的 SDK 原始提示。账号、密码、令牌等敏感片段会遮蔽；无法安全保留的提示会明确标记为省略。没有网关结束事件时只显示 HTTP 结果。</p></div>
     </section>
     <section id="view-notices" class="view" hidden>
-      <div class="section-bar"><h2>网站公告</h2><button type="button" id="notice-new" disabled>新建公告</button></div>
-      <div id="notice-list" class="panel">正在读取公告…</div>
-      <form id="notice-form" class="panel notice-editor">
-        <h2>编辑公告</h2><p class="caption">保存草稿后再发布。时间按北京时间填写，留空表示立即生效或不自动结束。</p>
-        <div class="notice-form-grid">
-          <label>类型<select name="kind"><option value="info">普通提示（可关闭）</option><option value="maintenance">维护</option><option value="incident">故障</option></select></label>
-          <label>区服<select name="region"><option value="all">全部区服</option><option value="global">国际服</option><option value="jp">日服</option></select></label>
-          <div class="notice-time-field"><span id="notice-scopes-label">在哪些页面展示（可多选）</span><button type="button" class="notice-time-trigger" data-notice-scopes aria-labelledby="notice-scopes-label notice-scopes-value" aria-haspopup="dialog"><span id="notice-scopes-value">全站（所有页面）</span><span aria-hidden="true">⌄</span></button><small data-notice-scopes-hint>任意一个所选范围匹配即可显示，包含子页面。</small></div>
-          <label>查看详情前往（选填）<select data-notice-page="href" aria-label="查看详情前往（选填）"></select><input name="href" maxlength="300" pattern="/(?:[A-Za-z0-9_\-]+/)*" placeholder="例如 /updates/" aria-label="自定义详情页面" hidden /><small data-notice-page-hint="href">保留访问者当前区服和语言</small></label>
-          <div class="notice-time-field"><span id="notice-start-label">生效时间（北京时间）</span><input name="startsAt" type="hidden" /><button type="button" class="notice-time-trigger" data-notice-time="startsAt" aria-labelledby="notice-start-label notice-start-value" aria-haspopup="dialog"><span id="notice-start-value" data-notice-time-value="startsAt">立即生效</span><span aria-hidden="true">▦</span></button><small>留空时，发布后立即生效</small></div>
-          <div class="notice-time-field"><span id="notice-end-label">结束时间（北京时间）</span><input name="endsAt" type="hidden" /><button type="button" class="notice-time-trigger" data-notice-time="endsAt" aria-labelledby="notice-end-label notice-end-value" aria-haspopup="dialog"><span id="notice-end-value" data-notice-time-value="endsAt">不自动结束</span><span aria-hidden="true">▦</span></button><small>留空时，需手动撤回公告</small></div>
-        </div>
-        <p class="notice-placement" data-notice-placement role="status"></p>
-        <p class="notice-schedule-error" data-notice-schedule-error role="status" hidden></p>
-        <label>标题<input name="title" required maxlength="120" /></label>
-        <label>正文<textarea name="body" required maxlength="2000" rows="4"></textarea></label>
-        <details><summary>英文内容（选填，留空显示中文）</summary><label>英文标题<input name="titleEn" maxlength="120" /></label><label>英文正文<textarea name="bodyEn" maxlength="2000" rows="3"></textarea></label></details>
-        <div class="notice-preview" id="notice-preview" aria-label="公告预览"></div>
-        <p id="notice-editor-status" role="status">选择公告或新建公告。</p>
-        <div class="toolbar"><button id="notice-save" type="submit" disabled>保存草稿</button><button id="notice-publish" type="button" disabled>发布</button><button id="notice-withdraw" type="button" disabled>撤回</button><button id="notice-delete" type="button" disabled>删除未发布草稿</button></div>
-      </form>
+      <div class="notice-workspace" id="notice-workspace">
+        <section class="panel notice-inbox" aria-label="公告列表">
+          <div class="notice-bar">
+            <h2>全部公告 <span id="notice-count"></span></h2>
+            <button type="button" id="notice-new" disabled>新建公告</button>
+          </div>
+          <input type="search" id="notice-search" aria-label="搜索公告" placeholder="搜索标题、正文或区服">
+          <div id="notice-filters" role="group" aria-label="筛选公告">
+            <button data-filter="all" aria-pressed="true">全部</button>
+            <button data-filter="draft">草稿</button>
+            <button data-filter="scheduled">待生效</button>
+            <button data-filter="active">展示中</button>
+            <button data-filter="ended">已结束</button>
+          </div>
+          <button type="button" id="notice-resume" hidden>继续编辑未保存的公告</button>
+          <div id="notice-list">正在读取公告…</div>
+        </section>
+        <form id="notice-form" class="panel notice-editor" hidden>
+          <div class="notice-bar">
+            <button type="button" id="notice-back">返回列表</button>
+            <h2 id="notice-heading" tabindex="-1">公告详情</h2>
+            <button type="button" id="notice-proof-jump">查看预览</button>
+            <span id="notice-state"></span>
+          </div>
+          <div id="notice-fields">
+            <label><span>标题 <small id="notice-title-count"></small></span><input name="title" required maxlength="120" placeholder="一句话说明本次更新"></label>
+            <label><span>正文 <small id="notice-body-count"></small></span><textarea name="body" required maxlength="2000" rows="4" placeholder="填写公告内容"></textarea></label>
+            <details id="notice-english"><summary>英文内容（选填）</summary><label>英文标题<input name="titleEn" maxlength="120"></label><label>英文正文<textarea name="bodyEn" maxlength="2000" rows="3"></textarea></label></details>
+            <div class="notice-bar notice-settings-heading"><h3>展示设置</h3><small>北京时间</small></div>
+            <div class="notice-form-grid">
+              <label>类型<select name="kind"><option value="info">普通提示（可关闭）</option><option value="maintenance">维护</option><option value="incident">故障</option></select></label>
+              <label>区服<select name="region"><option value="all">全部区服</option><option value="global">国际服</option><option value="jp">日服</option></select></label>
+              <div class="notice-time-field"><span id="notice-scopes-label">展示页面（可多选）</span><button type="button" class="notice-time-trigger" data-notice-scopes aria-labelledby="notice-scopes-label notice-scopes-value" aria-haspopup="dialog"><span id="notice-scopes-value">全站（所有页面）</span><span aria-hidden="true">⌄</span></button><small data-notice-scopes-hint>任意一个所选范围匹配即可显示，包含子页面。</small></div>
+              <label>详情链接（选填）<select data-notice-page="href" aria-label="详情链接（选填）"></select><input name="href" maxlength="300" pattern="/(?:[A-Za-z0-9_\-]+/)*" placeholder="例如 /updates/" aria-label="自定义详情页面" hidden /><small data-notice-page-hint="href">保留访问者当前区服和语言</small></label>
+              <div class="notice-time-field"><span id="notice-start-label">生效时间</span><input name="startsAt" type="hidden" /><button type="button" class="notice-time-trigger" data-notice-time="startsAt" aria-labelledby="notice-start-label notice-start-value" aria-haspopup="dialog"><span id="notice-start-value" data-notice-time-value="startsAt">立即生效</span><span aria-hidden="true">⌄</span></button><small>留空时，发布后立即生效</small></div>
+              <div class="notice-time-field"><span id="notice-end-label">结束时间</span><input name="endsAt" type="hidden" /><button type="button" class="notice-time-trigger" data-notice-time="endsAt" aria-labelledby="notice-end-label notice-end-value" aria-haspopup="dialog"><span id="notice-end-value" data-notice-time-value="endsAt">不自动结束</span><span aria-hidden="true">⌄</span></button><small>留空时，需手动撤回公告</small></div>
+            </div>
+            <p class="notice-schedule-error" data-notice-schedule-error role="status" hidden></p>
+          </div>
+          <div class="notice-proof">
+            <div class="notice-bar">
+              <h3 id="notice-proof-label" tabindex="-1">草稿预览</h3>
+              <div id="notice-language" role="group" aria-label="预览语言">
+                <button type="button" data-lang="zh" aria-pressed="true">中文</button>
+                <button type="button" data-lang="en" aria-pressed="false">English</button>
+              </div>
+            </div>
+            <div class="notice-preview" id="notice-preview" aria-label="公告预览"></div>
+            <p class="notice-placement" data-notice-placement></p>
+            <p id="notice-window"></p>
+          </div>
+          <footer class="notice-editor-footer">
+            <p id="notice-editor-status" role="status"></p>
+            <div class="toolbar" id="notice-actions">
+              <button id="notice-withdraw" type="button" disabled>撤回</button>
+              <button id="notice-delete" type="button" disabled>删除草稿</button>
+              <button id="notice-revert" type="button" hidden>放弃修改</button>
+              <button id="notice-save" type="submit" disabled>保存草稿</button>
+              <button id="notice-publish" type="button" disabled>发布</button>
+            </div>
+          </footer>
+        </form>
+      </div>
+      <dialog id="notice-confirm" aria-labelledby="notice-confirm-title">
+        <form method="dialog">
+          <h2 id="notice-confirm-title"></h2>
+          <p id="notice-confirm-copy"></p>
+          <div class="toolbar"><button value="cancel" autofocus>取消</button><button value="apply" id="notice-apply" class="primary"></button></div>
+        </form>
+      </dialog>
     </section>
     <section id="view-settings" class="view" hidden><div class="panel"><div class="panel-heading"><h2>站点与连接</h2><span>只读配置</span></div><div id="settings"></div><p class="caption">配置文件由部署管理员维护。浏览器不接收节点地址、密钥和服务器文件路径。</p></div></section>
   </main>
-<dialog id="publish-confirm"><form method="dialog"><h2>确认操作</h2><p id="publish-description"></p><div class="toolbar"><button value="cancel">取消</button><button value="publish" class="primary">确认执行</button></div></form></dialog>
+<dialog id="publish-confirm" aria-labelledby="publish-heading">
+  <form method="dialog">
+    <h2 id="publish-heading"></h2>
+    <p id="publish-description"></p>
+    <div class="toolbar"><button value="cancel" autofocus>取消</button><button id="publish-apply" value="publish" class="primary"></button></div>
+  </form>
+</dialog>
 </body>
 </html>

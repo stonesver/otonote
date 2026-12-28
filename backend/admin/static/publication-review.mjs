@@ -7,7 +7,8 @@ const batches = new Map();
 const statuses = {pending:'待审核', scheduled:'等待公开时间', held:'已暂缓', published:'内容已放行', stale:'线上版本已变化'};
 const kinds = {bands:'乐队', characters:'角色', memberCards:'成员卡', supportCards:'留影', musicTracks:'歌曲', events:'活动', stories:'剧情'};
 const scopes = {'global-hmt':'港澳台', 'global-kr':'韩服', 'global-en':'EN', jp:'日服'};
-const displayTime = stamp => new Date(stamp * 1000).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai', hour12:false});
+const clock = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai',hourCycle:'h23',dateStyle:'medium',timeStyle:'medium'});
+const displayTime = stamp => clock.format(stamp * 1000);
 
 export function reviewStatusText(row) {
   if (!row) return '暂无批次';
@@ -80,10 +81,10 @@ export function showPublished(nodeId, profileId, region) {
   const key = `${nodeId}:${profileId}:${region}`;
   filters.set(key, {kind:'', state:'published', query:''});
   const batch = batches.get(key);
-  if (batch) batch.enabled = false;
+  if (batch) batch.enabled = batch.detail = false;
 }
 
-function itemPicker(items, identity, viewKey, el, remaining, allowlist) {
+function itemPicker(items, identity, viewKey, el, remaining, allowlist, openDetail) {
   const wrapper = el('div', null, 'review-finder');
   const entries = Object.keys(items).sort().map(key => items[key]);
   const filter = filters.get(viewKey) || {kind:'', state:'work', query:''};
@@ -108,47 +109,80 @@ function itemPicker(items, identity, viewKey, el, remaining, allowlist) {
   state.add(new Option('待处理内容', 'work'));
   for (const [key, label] of Object.entries({'':'全部状态', ...reviewStates})) state.add(new Option(label, key));
   state.value = filter.state; fields.append(search, state);
+  const jump = el('button','','review-jump');
+  jump.type = 'button';
+  jump.addEventListener('click',()=>{
+    state.value = filter.state = filter.state === 'published' ? 'work' : 'published';
+    filter.kind = filter.query = search.value = '';
+    batch.detail = false;
+    render();
+  });
   const count = el('p', '', 'review-match-count'); count.setAttribute('role', 'status');
-  const picker = el('select', null, 'review-results'); picker.size = 6;
+  const picker = el('div', null, 'review-results');
+  picker.setAttribute('role', 'group');
   picker.setAttribute('aria-label', '审核对象');
-  picker.dataset.reviewList = viewKey;
+  picker.dataset.reviewList = identity;
   const batchControls = el('div', null, 'review-batch-tools');
   const mode = el('button', '多选'); mode.type = 'button';
   const selectAll = el('button', '全选当前结果'); selectAll.type = 'button';
   const clear = el('button', '清空'); clear.type = 'button';
-  const batchResults = el('div', null, 'review-batch-results');
-  batchResults.dataset.reviewList = viewKey + ':batch';
-  batchResults.setAttribute('role', 'group'); batchResults.setAttribute('aria-label', '多选审核对象');
+  const reviewBatch = el('button','审核已选','review-batch-next primary');
+  reviewBatch.type = 'button';
+  reviewBatch.addEventListener('click',openDetail);
   const selection = el('details', null, 'review-batch-selection');
   selection.dataset.disclosure = viewKey + ':selected';
   const selectionCount = el('summary');
   const selectedList = el('ul'); selection.append(selectionCount, selectedList);
-  batchControls.append(mode, selectAll, clear);
+  batchControls.append(selectAll, clear);
   const choices = new Map();
   const options = [];
+  const byGroup = new Map();
+  for (const entry of entries) {
+    for (const key of entry.groups) {
+      if (!byGroup.has(key)) byGroup.set(key, []);
+      byGroup.get(key).push(entry);
+    }
+  }
   for (const [index, item] of entries.entries()) {
     const groupNames = item.groups.map(id => items[id]?.name || id);
     const category = kinds[item.kind] || item.kind;
     const stateKey = reviewState(item);
-    const stateLabel = (reviewStates[stateKey] || item.state) + (item.visible && item.state !== 'published' ? '（旧版公开中）' : '');
+    const stateLabel = reviewStates[stateKey] || item.state;
     const query = normalize([item.id, item.name, ...groupNames].join(' '));
-    const members = item.kind === 'events' ? entries.filter(entry => entry.groups.includes(item.id)) : [];
+    const members = byGroup.get(item.id) || [];
     const states = members.length ? members.map(reviewState) : [stateKey];
     if (item.visible && !states.includes('published')) states.push('published');
     const pendingChildren = members.filter(entry => entry.id !== item.id && entry.state !== 'published').length;
-    const suffix = pendingChildren ? ` · 组内待处理 ${pendingChildren} 项` : '';
     const value = 'item-' + index;
     const group = members.length > 1 ? 'group-' + index : '';
     if (item.state !== 'published') choices.set(value, {label:`${category} · ${item.name}`, items:[item]});
     if (group && members.some(entry => entry.state !== 'published'))
       choices.set(group, {label:`活动整组 · ${item.name}`, items:members.filter(entry => entry.state !== 'published')});
-    options.push({value, group, kind:item.kind, states, query,
-      label:`${category} · ${item.name} · ${stateLabel} · ${openingStatus(item)}${suffix}`});
+    options.push({value, group, kind:item.kind, category, name:item.name, states, stateKey, stateLabel, query,
+      hint:item.visible && item.state !== 'published' ? '旧版公开中' : pendingChildren ? '组内待处理 ' + pendingChildren + ' 项' : item.state === 'scheduled' && item.at
+        ? displayTime(item.at) + ' 发布' : item.state === 'published' ? item.id : openingStatus(item)});
   }
   if (remaining === 'pending' && (allowlist || entries.every(item => item.state === 'published'))) {
-    const label = '整版其他变更（通用资料及其引用的媒体）';
-    options.push({value:'remaining', kind:'', states:['update'], query:normalize(label), label});
+    options.push({value:'remaining', kind:'',category:'通用', name:'通用资料及关联媒体', states:['update'],
+      stateKey:'update',stateLabel:'更新待审', query:'整版其他变更 通用资料及关联媒体',hint:'保留单独审核的决定'});
   }
+  const byTarget = new Map(options.map(opt => [opt.value, opt]));
+  const passes = (opt,key) => !key || (key === 'work' ? opt.states.some(s => s !== 'published') : opt.states.includes(key));
+  for (const option of state.options) {
+    option.textContent += '  ' + options.filter(opt => passes(opt,option.value)).length;
+  }
+  const empty = el('div',null,'empty');
+  const reset = el('button','查看全部内容');
+  reset.type = 'button';
+  reset.addEventListener('click',()=>{
+    search.value = filter.query = filter.kind = state.value = filter.state = '';
+    render();
+    search.focus();
+  });
+  empty.append(el('strong','没有符合条件的内容'),reset);
+  const more = el('button','显示更多','review-more');
+  more.type = 'button';
+  const pageSize = 40;
   let matches = [];
   const selectedItems = () => [...new Map([...batch.selected].flatMap(key => choices.get(key).items)
     .map(item => [item.id, item])).values()];
@@ -170,7 +204,12 @@ function itemPicker(items, identity, viewKey, el, remaining, allowlist) {
       });
       row.append(el('span', entry.label), remove); return row;
     }));
-    for (const checkbox of batchResults.querySelectorAll('input')) checkbox.checked = batch.selected.has(checkbox.value);
+    reviewBatch.hidden = !batch.enabled || !batch.selected.size;
+    reviewBatch.textContent = '审核已选 ' + selectedItems().length + ' 项';
+    for (const checkbox of picker.querySelectorAll('input')) checkbox.checked = batch.selected.has(checkbox.value);
+    for (const button of picker.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed',String(button.value === picker.dataset.selected));
+    }
     picker.dispatchEvent(new Event('change'));
   }
   function batchOption(key, label, accessibleLabel = label) {
@@ -182,43 +221,75 @@ function itemPicker(items, identity, viewKey, el, remaining, allowlist) {
       else batch.selected.delete(key);
       syncSelection();
     });
-    row.append(checkbox, el('span', label)); return row;
+    row.append(checkbox, typeof label === 'string' ? el('span',label) : label); return row;
   }
-  function render() {
-    for (const [kind, button] of categoryButtons) button.setAttribute('aria-pressed', String(kind === filter.kind));
-    const terms = normalize(filter.query).split(/\s+/).filter(Boolean);
-    matches = options.filter(opt => (!filter.kind || opt.kind === filter.kind)
-      && (!filter.state || (filter.state === 'work' ? opt.states.some(key => key !== 'published') : opt.states.includes(filter.state))) && terms.every(word => opt.query.includes(word)));
-    const selected = targets.get(identity);
-    picker.replaceChildren(...matches.map(opt => new Option(opt.label, opt.value)));
-    if (selected && matches.some(opt => opt.value === selected)) picker.value = selected;
-    else { picker.selectedIndex = -1; targets.delete(identity); }
-    picker.hidden = batch.enabled || matches.length === 0;
-    mode.setAttribute('aria-pressed', String(batch.enabled));
-    selectAll.hidden = clear.hidden = !batch.enabled;
-    const batchOptions = matches.filter(opt => choices.has(opt.value) || choices.has(opt.group));
-    batchResults.hidden = !batch.enabled || !batchOptions.length;
-    batchResults.replaceChildren(...(batch.enabled ? batchOptions.map(opt => {
-      const entry = el('div', null, 'review-batch-row');
-      if (choices.has(opt.value)) entry.append(batchOption(opt.value, opt.label));
-      else entry.append(el('span', opt.label));
+  function makeRow(opt) {
+    const content = el('span',null,'review-row-body');
+    const name = el('span',null,'review-row-name');
+    name.append(el('strong',opt.name),el('small',opt.hint));
+    const badge = el('span',opt.stateLabel,'review-state');
+    badge.dataset.state = opt.stateKey;
+    content.append(el('span',opt.category,'review-kind'),name,badge);
+    if (batch.enabled) {
+      const row = el('div',null,'review-batch-row');
+      if (choices.has(opt.value)) row.append(batchOption(opt.value,content,choices.get(opt.value).label));
+      else row.append(content);
       if (choices.has(opt.group)) {
         const group = choices.get(opt.group);
-        entry.append(batchOption(opt.group, `整组 · ${group.items.length} 项`, `${group.label} · ${group.items.length} 项`));
+        row.append(batchOption(opt.group, '整组 · ' + group.items.length + ' 项', group.label));
       }
-      return entry;
-    }) : []));
-    count.textContent = matches.length ? `匹配 ${matches.length} 个审核对象` : (filter.state === 'work' ? '当前筛选下没有待处理内容。切换到“已公开”可查找和撤回历史条目。' : '没有匹配的审核对象，可更换分类、状态或关键词。');
-    if (batch.enabled && !batchOptions.length && matches.length) count.textContent = '当前结果没有可批量处理的条目。';
+      return row;
+    }
+    const button = el('button',null,'review-row');
+    button.type = 'button'; button.value = opt.value;
+    button.append(content);
+    button.addEventListener('click',()=>{
+      targets.set(identity,opt.value);
+      picker.dataset.selected = opt.value;
+      syncSelection();
+      openDetail();
+    });
+    return button;
+  }
+  function render(extend = false) {
+    for (const [kind, button] of categoryButtons) button.setAttribute('aria-pressed', String(kind === filter.kind));
+    const terms = normalize(filter.query).split(/\s+/).filter(Boolean);
+    matches = options.filter(opt => (!filter.kind || opt.kind === filter.kind) && passes(opt,filter.state)
+      && terms.every(word => opt.query.includes(word)));
+    const index = matches.findIndex(opt => opt.value === targets.get(identity));
+    const current = matches[Math.max(index,0)];
+    picker.dataset.selected = current?.value || '';
+    if (current) targets.set(identity,current.value);
+    else targets.delete(identity);
+    mode.setAttribute('aria-pressed', String(batch.enabled));
+    mode.textContent = batch.enabled ? '退出多选' : '多选';
+    jump.hidden = batch.enabled;
+    jump.textContent = filter.state === 'published' ? '返回待处理' : '查看已公开';
+    batchControls.hidden = !batch.enabled;
+    const visible = batch.enabled ? matches.filter(opt => choices.has(opt.value) || choices.has(opt.group)) : matches;
+    mode.disabled = !batch.enabled && !matches.some(opt => choices.has(opt.value) || choices.has(opt.group));
+    picker.hidden = !visible.length;
+    empty.hidden = !!visible.length;
+    if (!extend) picker.scrollTop = 0;
+    filter.limit = extend ? filter.limit + pageSize : Math.max(filter.limit || pageSize,index+1);
+    more.hidden = visible.length <= filter.limit;
+    const top = picker.scrollTop;
+    picker.replaceChildren(...visible.slice(0,filter.limit).map(makeRow));
+    if (!more.hidden) picker.append(more);
+    picker.scrollTop = top;
+    count.textContent = batch.enabled ? '可多选 ' + visible.length + ' 项' : '共 ' + matches.length + ' 项';
+    if (batch.enabled && !visible.length && matches.length) count.textContent = '当前结果没有可批量处理的条目。';
     syncSelection();
   }
-  picker.addEventListener('change', () => {
-    if (picker.value) targets.set(identity, picker.value);
-    else targets.delete(identity);
+  more.addEventListener('click',()=>{
+    const previous = filter.limit;
+    render(true);
+    const next = picker.children[previous];
+    (batch.enabled ? next.querySelector('input') : next).focus();
   });
   search.addEventListener('input', () => { filter.query = search.value; render(); });
   state.addEventListener('change', () => { filter.state = state.value; render(); });
-  mode.addEventListener('click', () => { batch.enabled = !batch.enabled; render(); });
+  mode.addEventListener('click', () => { batch.enabled = !batch.enabled; batch.detail = false; render(); });
   selectAll.addEventListener('click', () => {
     const excluded = new Set();
     for (const key of resultKeys()) {
@@ -240,13 +311,17 @@ function itemPicker(items, identity, viewKey, el, remaining, allowlist) {
   });
   clear.addEventListener('click', () => { batch.selected.clear(); syncSelection(); });
   const tools = el('div', null, 'review-tools');
-  tools.append(count, batchControls);
-  wrapper.append(categories, fields, tools, picker, batchResults, selection); render();
-  return {wrapper, picker, batch, selectedItems};
+  tools.append(count,jump,batchControls);
+  fields.append(mode);
+  const title = el('div', null, 'review-list-title');
+  title.append(el('h4','内容列表'), tools);
+  wrapper.append(title, fields, categories, picker, empty, selection, reviewBatch);
+  render();
+  return {wrapper,picker,batch,selectedItems,selected:()=>byTarget.get(picker.dataset.selected)};
 }
 
 function configuredTime(opening) {
-  const zone = opening.timeZone === 'Asia/Tokyo' ? '日本时间 UTC+9' : opening.timeZone || '原表未标时区';
+  const zone = {'Asia/Tokyo':'日本时间','Asia/Shanghai':'北京时间'}[opening.timeZone] || opening.timeZone || '原表未标时区';
   return `${opening.startAt}（${zone}）`;
 }
 
@@ -284,7 +359,7 @@ export function renderPublicationReview({node, profile, region, enabled, el, api
     title.append(el('span', `适用区服 · ${row.serverScopes.map(scope => scopes[scope] || scope).join('、')}`));
     const card = el('div', null, 'review-body');
     section.append(card);
-    if (row.publishAt !== null) card.append(el('p', `已确认公开时间：${displayTime(row.publishAt)}（北京时间）`));
+    if (row.publishAt != null && !row.summary.processing) title.append(el('span', `下次定时发布 · ${displayTime(row.publishAt)}（北京时间）`));
     const summary = el('details', null, 'review-summary'); summary.dataset.disclosure = `${node.id}:review:${region}`;
     summary.append(el('summary', `批次变更 · ${row.summary.changedProjectionCount} 份资料`),
       el('p', row.contentReleaseId, 'delivery-version'));
@@ -298,15 +373,43 @@ export function renderPublicationReview({node, profile, region, enabled, el, api
     if (row.status === 'stale') card.append(el('p', '请基于当前线上版本重新准备候选后审核。', 'caption'));
     const items = row.summary.items;
     if (['pending', 'scheduled', 'held'].includes(row.status) || (items && row.status === 'published')) {
-      const identity = `${node.id}:${region}:${row.publication}:${row.revision}`;
-      const controls = items ? itemPicker(items, identity, `${node.id}:${profile.id}:${region}`, el, row.remaining, row.summary.allowlist) : null;
+      const identity = `${node.id}:${profile.id}:${region}:${row.publication}:${row.revision}`;
+      const back = el('button','返回列表','review-back');
+      back.type = 'button';
+      back.setAttribute('aria-label','返回列表');
+      function openDetail() {
+        controls.batch.top = picker.scrollTop;
+        workspace.dataset.detail = 'true';
+        controls.batch.detail = true;
+        if (back.offsetWidth) {
+          back.focus({preventScroll:true});
+          workspace.scrollIntoView({block:'start'});
+        }
+      }
+      const controls = items && !row.summary.processing ? itemPicker(items, identity, `${node.id}:${profile.id}:${region}`, el, row.remaining, row.summary.allowlist, openDetail) : null;
       const picker = controls?.picker;
       const workspace = el('div', null, controls ? 'review-workspace' : '');
       card.append(workspace);
-      if (controls) workspace.append(controls.wrapper);
+      if (controls) {
+        workspace.dataset.detail = String(!!controls.batch.detail);
+        workspace.append(controls.wrapper);
+        back.addEventListener('click',()=>{
+          workspace.dataset.detail = 'false';
+          controls.batch.detail = false;
+          picker.scrollTop = controls.batch.top || 0;
+          const target = controls.wrapper.querySelector('.review-batch-next:not([hidden]),.review-row[aria-pressed=true]');
+          target?.focus({preventScroll:true});
+          workspace.scrollIntoView({block:'start'});
+        });
+      }
       const panel = el('section', null, 'review-publish-panel');
+      panel.setAttribute('aria-label','审核详情');
+      const context = el('div',null,'review-context');
+      const range = el('p','发布范围 · '+row.serverScopes.map(key=>scopes[key] || key).join('、'),'review-range');
       const heading = el('h4'), badge = el('span', '', 'review-selected-state');
-      const header = el('div', null, 'review-selected-heading'); header.append(heading, badge);
+      const header = el('div', null, 'review-selected-heading');
+      header.append(badge, heading);
+      heading.setAttribute('aria-live','polite');
       const facts = el('dl', null, 'review-opening');
       const label = el('label', '网站定时发布时间（北京时间）');
       const input = document.createElement('input'); input.type = 'datetime-local'; input.step = '1';
@@ -316,7 +419,7 @@ export function renderPublicationReview({node, profile, region, enabled, el, api
       scopeLabel.append(scope);
       const actionTarget = () => {
         if (controls?.batch.enabled) return controls.batch.selected.size ? 'batch:' + [...controls.batch.selected].sort().join(',') : '';
-        const value = picker?.value || '';
+        const value = picker?.dataset.selected || '';
         return !scopeLabel.hidden && scope.value === 'group' ? value.replace('item-', 'group-') : value;
       };
       const draftKey = () => identity + ':' + (controls?.batch.enabled ? 'batch' : actionTarget());
@@ -328,7 +431,8 @@ export function renderPublicationReview({node, profile, region, enabled, el, api
       const message = el('p', '', 'caption'); message.setAttribute('role', 'status');
       actions.append(immediate);
       const canWrite = enabled && node.canPublish;
-      if (!canWrite) message.textContent = '当前为只读模式，审核操作未开放。';
+      input.disabled = !canWrite;
+      if (!canWrite) message.textContent = '只读模式 · 无法提交审核决定';
       else if (submitted.has(identity)) message.textContent = submitted.get(identity);
       const ordered = items ? Object.keys(items).sort() : [];
       function releaseDetails(action) {
@@ -343,9 +447,16 @@ export function renderPublicationReview({node, profile, region, enabled, el, api
       const updateNotice = el('p', '', 'review-update-warning');
       function refreshGuidance() {
         const {updates, held, releasing} = releaseDetails();
+        const target = actionTarget();
+        const single = controls && !controls.batch.enabled ? controls.selected() : null;
+        const published = single?.stateKey === 'published' && !target.startsWith('group-');
+        actions.hidden = !!picker && !target && !row.summary.processing;
+        schedule.hidden = published || target === 'remaining';
+        if (canWrite && !submitted.has(identity)) message.textContent = '';
         updateNotice.textContent = held.length ? '请先解除这些公开更新的暂缓，或将其一并选中：' + held.map(item => item.name).join('、')
-          : updates.length ? '本次轻编译还会同步以下公开更新：' + updates.map(item => item.name).join('、') : '';
+          : updates.length ? '同时更新已公开的内容 · ' + updates.map(item => item.name).join('、') : '';
         updateNotice.hidden = !updateNotice.textContent || !actionTarget();
+        schedule.open = !!drafts.get(draftKey()) || single?.stateKey === 'scheduled';
         const future = releasing.map(item => openingTime(item.opening)).filter(at => at > Date.now());
         if (actionTarget() && future.length && !drafts.has(draftKey())) {
           input.value = new Date(Math.max(...future) + 8 * 3600000).toISOString().slice(0,19);
@@ -353,35 +464,65 @@ export function renderPublicationReview({node, profile, region, enabled, el, api
         }
         if (actionTarget() && releasing.some(item => openingStatus(item) === '未来未开放')) schedule.open = true;
       }
+      function showItems(label, names) {
+        const list = el('ul');
+        for (const name of names) list.append(el('li', name));
+        context.append(el('strong',label), list);
+      }
       function selectedDetails() {
+        if (controls) workspace.dataset.detail = String(!!controls.batch.detail);
+        context.replaceChildren();
+        if (row.summary.processing) {
+          scopeLabel.hidden = badge.hidden = facts.hidden = updateNotice.hidden = true;
+          heading.textContent = '审核决定处理中';
+          context.append(el('p','请先核对 Actions 的运行结果。若执行失败，可重试已保存的决定，或取消尚未生效的决定。'));
+          return;
+        }
         if (controls?.batch.enabled) {
           const picked = controls.selectedItems();
           scopeLabel.hidden = facts.hidden = true;
           heading.textContent = picked.length ? `批量审核 ${picked.length} 项` : '请勾选要审核的条目';
           badge.hidden = true;
+          if (picked.length) showItems('本次审核',picked.map(item=>kinds[item.kind]+' · '+item.name));
+          else context.append(el('p','可以跨分类选择内容。全选当前结果会跳过未来才开放的条目。'));
           input.value = drafts.get(draftKey()) ?? '';
           refreshGuidance();
           return;
         }
-        const [type, ordinal] = (picker?.value || '').split('-');
+        const [type, ordinal] = (picker?.dataset.selected || '').split('-');
         const item = items?.[ordered[Number(ordinal)]];
         const members = item?.kind === 'events' ? Object.values(items).filter(entry => entry.groups.includes(item.id)) : [];
         scopeLabel.hidden = members.length < 2;
         scope.options[1].textContent = `整组（含 ${members.length} 项）`;
-        scope.value = eventScopes.get(identity + ':' + picker?.value) || 'item';
+        scope.value = eventScopes.get(identity + ':' + picker?.dataset.selected) || 'item';
         const group = !scopeLabel.hidden && scope.value === 'group';
-        heading.textContent = item ? item.name : type === 'remaining' ? '整版其他变更' : picker ? '请选择审核对象' : '整批发布';
+        heading.textContent = item ? item.name : type === 'remaining' ? '通用资料及关联媒体' : picker ? '请选择审核对象' : '整批发布';
         badge.textContent = item ? (group ? '活动整组' : kinds[item.kind] + ' · ' + reviewStates[reviewState(item)]) : '';
         badge.hidden = !item;
-        if (item) renderOpening(facts, item, group, items, el);
-        else facts.replaceChildren();
+        if (item) {
+          renderOpening(facts, item, group, items, el);
+          if (members.length > 1) {
+            const related = members.filter(entry=>entry.id !== item.id);
+            showItems(group ? '随活动一起审核' : '关联内容 · 本次未选',related.map(entry=>kinds[entry.kind]+' · '+entry.name));
+          } else if (item.kind !== 'events' && item.groups.length) {
+            const names = item.groups.map(id => items[id]?.name || id);
+            facts.append(el('dt','所属活动'),el('dd',names.join('、')));
+          }
+          if (item.dependencies?.length) showItems('关联资料',item.dependencies);
+        } else {
+          facts.replaceChildren();
+          if (type === 'remaining') {
+            context.append(el('p','确认后将发布本批其余通用资料及其引用的媒体。单独审核的条目保留原决定。'));
+            if (row.summary.changedProjections.length) showItems('本批次变更的资料',row.summary.changedProjections);
+          } else if (picker) context.append(el('p','调整筛选条件，选择要审核的内容。'));
+        }
         facts.hidden = !facts.childElementCount;
         const at = picker ? (!group && item?.at) : row.publishAt;
         input.value = drafts.get(draftKey()) ?? (at ? new Date(at * 1000 + 8 * 3600000).toISOString().slice(0,16) : '');
         refreshGuidance();
       }
       scope.addEventListener('change', () => {
-        eventScopes.set(identity + ':' + picker.value, scope.value);
+        eventScopes.set(identity + ':' + picker.dataset.selected, scope.value);
         picker.dispatchEvent(new Event('change'));
       });
       selectedDetails();
@@ -390,7 +531,7 @@ export function renderPublicationReview({node, profile, region, enabled, el, api
         if (!picker || ['process','cancel'].includes(action)) return true;
         if (syncsUpdates(action) && releaseDetails(action).held.length) return false;
         if (controls.batch.enabled) return ['publish', 'schedule', 'hold'].includes(action) && controls.batch.selected.size > 0;
-        if (picker.value === 'remaining') return action === 'publish';
+        if (picker.dataset.selected === 'remaining') return action === 'publish';
         const match = /^(item|group)-(\d+)$/.exec(actionTarget());
         if (!match) return false;
         const id = ordered[Number(match[2])];
@@ -411,10 +552,14 @@ export function renderPublicationReview({node, profile, region, enabled, el, api
           const available = applicable(action);
           button.disabled = !canWrite || submitted.has(identity) || !available;
           if (action === 'withdraw' || coverAction(action)) button.hidden = !available;
+          if (action === 'publish' || action === 'hold') {
+            const published = controls?.selected()?.stateKey === 'published';
+            button.hidden = !!picker && !controls.batch.enabled && (published && !actionTarget().startsWith('group-')
+              || action === 'hold' && actionTarget() === 'remaining');
+          }
         };
         update();
         picker?.addEventListener('change', update);
-        controls?.wrapper.addEventListener('input', update);
         button.addEventListener('click', async () => {
           const target = ['process','cancel'].includes(action) ? null : actionTarget();
           if (target === 'remaining' && action !== 'publish') { message.textContent = '其余变更仅支持确认后发布。'; return; }
@@ -422,10 +567,11 @@ export function renderPublicationReview({node, profile, region, enabled, el, api
           const picked = controls?.batch.enabled ? controls.selectedItems() : [];
           const selected = picked.length ? `${picked.slice(0,3).map(item => item.name).join('、')}${picked.length > 3 ? `等 ${picked.length} 项` : ''}`
             : !scopeLabel.hidden ? heading.textContent + ' · ' + scope.selectedOptions[0].textContent
-            : target ? picker.selectedOptions[0].textContent : '本批次全部内容';
-          if (action === 'withdraw' && !await confirm(`撤回「${selected}」？已公开内容将重新生成，旧版本链接的访问许可也会更新。`)) return;
-          if (coverAction(action) && !await confirm(`确认对「${selected}」执行“${text}”？`)) return;
-          if (action === 'hold' && picked.length && !await confirm(`暂缓「${selected}」的本次更新？`)) return;
+            : target ? controls.selected().category + ' · ' + controls.selected().name : '本批次全部内容';
+          if (['process','cancel'].includes(action) && !await confirm(`确定对${region === 'global' ? '国际服' : '日服'}批次 ${row.publication} 执行此操作？`,text)) return;
+          if (action === 'withdraw' && !await confirm(`撤回「${selected}」？已公开内容将重新生成，旧版本链接的访问许可也会更新。`,text)) return;
+          if (coverAction(action) && !await confirm(`确认对「${selected}」执行“${text}”？`,text)) return;
+          if (action === 'hold' && !await confirm(`暂缓「${selected}」的本次更新？`,text)) return;
           const publishAt = action === 'schedule' ? Date.parse(input.value + '+08:00') / 1000 : null;
           if (action === 'schedule' && (!Number.isFinite(publishAt) || publishAt <= Date.now() / 1000)) {
             message.textContent = '请填写未来的、已确认的正式公开时间。'; return;
@@ -436,25 +582,30 @@ export function renderPublicationReview({node, profile, region, enabled, el, api
             if (details.held.length) { message.textContent = updateNotice.textContent; return; }
             if (details.updates.length) {
               confirmApprovedUpdates = await confirm('以下已公开条目的新版也会随本次操作发布，确认一并同步？\n' +
-                details.updates.map(item => item.name + '（' + item.id + '）').join('\n'));
+                details.updates.map(item => item.name + '（' + item.id + '）').join('\n'), '一并同步');
               if (!confirmApprovedUpdates) return;
             }
             if (action === 'publish' && details.releasing.some(item => openingStatus(item) === '未来未开放')) {
-              confirmEarlyPublish = await confirm('所选内容含未来未开放条目。建议取消并使用已填入开放时间的“定时发布”。仍要提前发布？\n关联内容：\n' + details.closure.join('\n'));
+              confirmEarlyPublish = await confirm('所选内容含未来未开放条目。建议取消并使用已填入开放时间的“定时发布”。确认后还需核对发布范围。仍要提前发布？\n关联内容：\n' + details.closure.join('\n'), '提前发布');
               if (!confirmEarlyPublish) return;
             }
           }
           if (['publish', 'schedule'].includes(action) && !await confirm(action === 'publish'
             ? `确认「${selected}」已在 ${row.serverScopes.map(scope => scopes[scope]).join('、')} 正式公开，并立即发布？`
-            : `确认「${selected}」在 ${row.serverScopes.map(scope => scopes[scope]).join('、')} 的正式公开时间为 ${displayTime(publishAt)}（北京时间），届时发布？`)) return;
+            : `确认「${selected}」在 ${row.serverScopes.map(scope => scopes[scope]).join('、')} 的正式公开时间为 ${displayTime(publishAt)}（北京时间），届时发布？`,action === 'publish' ? text : '定时发布')) return;
+          const payload = JSON.stringify({region,publication:row.publication,revision:row.revision,action,publishAt,
+            ...(confirmEarlyPublish ? {confirmEarlyPublish} : {}),...(confirmApprovedUpdates ? {confirmApprovedUpdates} : {}),...(target ? {target} : {})});
+          if (payload.length > 4096) {
+            message.textContent = '已选条目超过单次提交上限。请减少选择，分批审核。';
+            return;
+          }
           actions.querySelectorAll('button').forEach(item => { item.disabled = true; });
           submitted.set(identity, '正在提交审核决定，请稍候。');
           message.textContent = submitted.get(identity);
           try {
             await api(`/api/nodes/${encodeURIComponent(node.id)}/publication-review`, {method:'POST',
               headers:{'Content-Type':'application/json','X-OurNotes-Request':'1'},
-              body:JSON.stringify({region, publication:row.publication, revision:row.revision, action, publishAt, ...(confirmEarlyPublish ? {confirmEarlyPublish} : {}),
-                ...(confirmApprovedUpdates ? {confirmApprovedUpdates} : {}), ...(target ? {target} : {})})});
+              body:payload});
             submitted.set(identity, '审核决定已提交 Actions，尚不代表内容已发布。请等待运行完成及状态采样更新。');
             status(submitted.get(identity));
           } catch (error) {
@@ -468,7 +619,8 @@ export function renderPublicationReview({node, profile, region, enabled, el, api
         else immediate.append(button);
         button.dataset.action = action;
       }
-      panel.append(header, scopeLabel, facts, updateNotice, actions, message);
+      if (controls) panel.append(back);
+      panel.append(header, range, scopeLabel, facts, context, updateNotice, actions, message);
       workspace.append(panel);
     }
   } else section.append(el('p', '暂无待审批次。', 'caption'));

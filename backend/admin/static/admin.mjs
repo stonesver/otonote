@@ -97,7 +97,8 @@ function renderContentDelivery(profile,node) {
     if (remote?.status === 'unchanged') receipts.append(el('span','本次无变化','muted'));
     const counts = el('span',null,'review-count');
     for (const label of queue.split(' · ')) counts.append(el('span',label));
-    choice.append(heading,counts,receipts);
+    heading.append(receipts);
+    choice.append(heading,counts);
     choice.addEventListener('click',()=>review(region));
     choices.append(choice);
   }
@@ -122,7 +123,7 @@ function renderContentDelivery(profile,node) {
   guide.append(links,
     el('p','在 GitHub Actions 选择 Run workflow，分支选 main，按 global 或 jp 分别运行。promote 会尝试发布，shadow 只生成候选。'),
     el('p','已保存的发布晋级失败时，使用原发布编号先 verify 再 promote。R2 版本正确时，检查正式站交付任务。'));
-  section.append(choices,renderAlerts(health),activity,editor,guide);
+  section.append(choices,renderAlerts(health),editor,activity,guide);
   return section;
 }
 function renderServer(profile,node) {
@@ -219,18 +220,22 @@ async function refreshNodes(gen=generation){
     try { return {node, result:await api(`/api/nodes/${encodeURIComponent(node.id)}`)}; }
     catch(error) { return {node, result:{status:'unavailable', message:error.message}}; }
   }));
-  if(gen!==generation || $('publish-confirm').open || document.activeElement?.matches('.content-review input'))return;
+  if(gen!==generation || $('publish-confirm').open || document.activeElement?.matches('.content-review input:not([type=checkbox]), .content-review select:focus-visible'))return;
   const offline=results.filter(x=>x.result.status!=='ok').length;
-  status(offline ? `${offline} 个节点暂不可用` : server ? '核对正式站与 R2 当前版本，查看榜单采集和网站公告。' : '选择区服审核内容，发布时间按北京时间填写。', Boolean(offline));
+  status(offline ? `${offline} 个节点暂不可用` : server ? '核对正式站与 R2 当前版本，查看榜单采集和网站公告。' : '选择区服，核对发布范围和开放时间。', Boolean(offline));
   $('updated').textContent=`查询于 ${time(Date.now()/1000)} · 北京时间`;
   const openDisclosures=new Set([...container.querySelectorAll('details[open][data-disclosure]')].map(item=>item.dataset.disclosure));
   const viewport = window.scrollY;
   const listPositions = new Map(Array.from(container.querySelectorAll('[data-review-list]'), list =>
-    [list.dataset.reviewList, {top:list.scrollTop, focused:list === document.activeElement}]));
+    [list.dataset.reviewList, {top:list.scrollTop, focused:list.contains(document.activeElement) ? document.activeElement.value : null}]));
   container.replaceChildren(...results.map(({node,result})=>{
     const panel=el('div',null,'panel'),header=el('div',null,'node-header');
     header.append(el('h3',node.name),el('span',result.status==='ok'?'节点已连接':'节点不可用',result.status==='ok'?'badge':'badge warning'));panel.append(header);
     if(!result.data){panel.append(el('p',result.message || '请检查节点服务与 SSH 隧道。','caption'));return panel;}
+    if (!server && result.data.profiles.length === 1 && result.data.profiles[0].productionOwner === 'github-actions-r2') {
+      panel.classList.add('publishing');
+      header.hidden = nodes.length === 1;
+    }
     for(const profile of result.data.profiles){
       if(profile.productionOwner==='github-actions-r2'){
         panel.append(server ? renderServer(profile,node) : renderContentDelivery(profile,node));continue;
@@ -272,7 +277,10 @@ async function refreshNodes(gen=generation){
   for (const list of container.querySelectorAll('[data-review-list]')) {
     const previous = listPositions.get(list.dataset.reviewList);
     if (!previous || list.hidden) continue;
-    if (previous.focused) list.focus({preventScroll:true});
+    if (previous.focused) {
+      const target = [...list.querySelectorAll('button,input')].find(el => el.value === previous.focused);
+      target?.focus({preventScroll:true});
+    }
     list.scrollTop = previous.top;
   }
   if (listPositions.size && window.scrollY !== viewport) window.scrollTo({top:viewport, behavior:'instant'});
@@ -280,8 +288,10 @@ async function refreshNodes(gen=generation){
 function confirmPublish(profile){
   return confirmPublication(`将发布候选 ${profile.candidate.id.slice(0,12)}（${profile.candidate.contentReleaseId}）。发布后网站使用该内容，上一版保留用于回退。`);
 }
-function confirmPublication(message){
+function confirmPublication(message,action='发布候选'){
   const dialog=$('publish-confirm');$('publish-description').textContent=message;
+  $('publish-heading').textContent='确认'+action;
+  $('publish-apply').textContent=action;
   return new Promise(resolve=>{dialog.addEventListener('close',()=>resolve(dialog.returnValue==='publish'),{once:true});dialog.returnValue='cancel';dialog.showModal();});
 }
 function settings(){rows($('settings'),[
@@ -377,6 +387,6 @@ try{
 catch(error){status(error.message,true);}
 setInterval(()=>{
   if(document.hidden || !['tasks','server','growth'].includes(currentView)) return;
-  if($('publish-confirm').open || document.activeElement?.matches('.content-review input, .content-review select:focus-visible:not([size])')) return;
+  if($('publish-confirm').open || document.activeElement?.matches('.content-review input:not([type=checkbox]), .content-review select:focus-visible')) return;
   refresh();
 },30000);

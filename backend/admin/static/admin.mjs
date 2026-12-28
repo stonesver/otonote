@@ -1,13 +1,13 @@
-import {chart} from './charts.mjs';
+import {deliveryStatus} from './delivery.mjs';
 import {noticeManager} from './notices.mjs';
 import {request} from './request.mjs';
-import {renderPublicationReview} from './publication-review.mjs';
+import {renderPublicationReview, reviewStatusText, showPublished} from './publication-review.mjs';
 const $ = id => document.getElementById(id);
 const number = value => value == null ? '—' : new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 1}).format(value);
-const bytes = value => value == null ? '—' : value < 1e6 ? `${number(value / 1e3)} KB` : value < 1e9 ? `${number(value / 1e6)} MB` : `${number(value / 1e9)} GB`;
-const time = value => value ? new Date(value * 1000).toLocaleTimeString('zh-CN', {hour12:false}) : '尚无数据';
-const words = {page:'页面',image:'图片',audio:'音频',video:'视频',live2d:'Live2D',static:'脚本与样式',data:'数据',download:'文件',other:'其他',queued:'等待执行',running:'正在执行',succeeded:'已完成',failed:'失败',interrupted:'已中断',passed:'已完成',not_run:'尚未运行',unknown:'状态未知',unavailable:'不可用',success:'生成成功',cancelled:'已取消'};
-let config, currentView = 'overview', generation = 0, loadData = [];
+const time = value => value ? new Date(value * 1000).toLocaleTimeString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false}) : '尚无数据';
+const stamp = value => value ? new Date(value * 1000).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false}) : '尚无采样';
+const words = {queued:'等待执行',running:'正在执行',succeeded:'已完成',failed:'失败',interrupted:'已中断',passed:'已完成',not_run:'尚未运行',unknown:'状态未知',unavailable:'不可用',success:'生成成功',cancelled:'已取消'};
+let config, currentView = 'tasks', generation = 0;
 const inFlight = new Map();
 
 function el(tag, text, className) {
@@ -38,170 +38,232 @@ async function api(path,options={}) {
 function status(message,error=false){$('health').textContent=message;$('health').parentElement.classList.toggle('error',error);}
 function siteId(){return $('site').value;}
 const notices = noticeManager({api,status:(...args)=>{if(currentView==='notices')status(...args);},siteId});
-function summaryWindow(){return $('window').value==='date'?'date:'+$('summary-date').value:$('window').value;}
-function loadQuery(){const value=$('load-window').value;return /^\d+$/.test(value)?`seconds=${value}`:`window=${encodeURIComponent(value==='date'?'date:'+$('load-date').value:value)}`;}
-function renderSummary(result) {
-  const d=result.data, ok=result.status==='ok'&&d, hasEvents=ok&&d.events.lastEvent;
-  metrics($('visit-metrics'),[
-    ['浏览量',hasEvents?number(d.totals.page_view||0):'—','页面浏览事件'],
-    ['日访客累计',hasEvents?number(d.dailyVisitorsSum):'—','每日去重 · 非区间独立人数'],
-    ['下载点击',hasEvents?number(d.totals.download_click||0):'—','不代表文件已保存'],
-    ['导出成功',hasEvents&&d.exportResultsEnabled!==false?number(d.totals['export_result:success']||0):'—',d?.exportResultsEnabled===false?'当前线上前端尚未接入结果上报':'浏览器文件生成完成']]);
-  if(!ok){for(const id of ['pages','downloads','referrers','traffic','visits-chart'])empty($(id),'统计来源暂不可用','检查采集服务或服务器间 SSH 隧道。');status('统计来源离线 · 当前值不可用',true);return;}
-  status(d.samplingError?'部分采集失败，请检查采集服务':!hasEvents?'尚未收到网页事件 · 请检查网站采集配置':d.coverage==='partial'?'当前窗口尚未完整覆盖 · 从开始采集后累计':'统计服务已连接 · 网页事件可能受浏览器拦截',Boolean(d.samplingError));
-  $('updated').textContent=`查询于 ${time(result.fetchedAt)} · 最近事件 ${time(d.events.lastEvent)}`;
-  const points=d.timeline.map(p=>({...p,ts:p.ts??Date.parse(p.day+'T00:00:00+08:00')/1000,label:p.label??p.day?.slice(5)}));
-  chart($('visits-chart'),points,['views','downloads'],'浏览量与下载点击趋势',86400*1.5,`/api/export/${encodeURIComponent(siteId())}?kind=visits&window=${encodeURIComponent(summaryWindow())}`);
-  rows($('pages'),d.pages.map(r=>[r.label,number(r.count)]));
-  rows($('downloads'),d.resources.map(r=>[r.label,number(r.count),r.kind==='download_click'?'下载点击':words[r.result]||r.result]));
-  rows($('referrers'),d.referrers.map(r=>[r.label==='direct'?'直接或来源未知':r.label==='internal'?'站内跳转':r.label,number(r.count)]));
-  rows($('traffic'),d.traffic.map(r=>[words[r.category]||r.category,bytes(r.bytes),`${number(r.requests)} 次请求 · ${number(r.errors)} 次错误`]),d.log.status==='ok'?'窗口内尚无请求':'尚未接入网站日志','请配置站点日志路径；网页事件不会被算成网站传输量。');
+const alertLabels={worker_errors:'Worker 错误率升高',worker_budget:'Worker 请求接近运维预算',worker_metrics_stale:'Worker 指标不可用',trigger_failed:'服务器触发被拒绝',trigger_unconfirmed:'GitHub 是否受理尚未确认',trigger_stale:'服务器触发器回执缺失或过期',schedule_stale:'定时更新未及时到达',receipt_missing:'运行回执缺失',poll_stale:'计划检查超过宽限仍无运行结果',run_stuck:'运行超过六小时',run_failed:'生产阶段失败',delivery_unknown:'备用源站回执不可用',delivery_lag:'备用源站与 R2 版本不一致',remote_unavailable:'远端版本读取失败',ranking_stale:'榜单采集不新鲜',ranking_paused:'榜单采集已暂停',disk_budget:'剩余空间不足以覆盖发布预算'};
+const regions = {global:'国际服', jp:'日服'};
+const selectedRegions = new Map();
+function actionsLink(text, path) {
+  const link = el('a', text);
+  link.href = 'https://github.com/stonesver/otonote/actions/' + path;
+  link.target = '_blank'; link.rel = 'noopener noreferrer';
+  return link;
 }
-function renderLoads() {
-  const source=loadData.find(s=>s.source===$('load-source').value), latest=source?.latest;
-  const fresh=latest && Date.now()/1000-latest.ts<=(source.resolution||5)*3;
-  const historical=Boolean(source?.historical);
-  const sample=historical?source.points.at(-1):fresh?latest:null;
-  const points=source?.points||[], valid=points.filter(p=>p.txMbps!=null);
-  metrics($('load-metrics'),[
-    [historical?'窗口末次连接数':'当前连接数',number(sample?.active),'共享 Nginx 实例 · 含空闲连接'],
-    [historical?'窗口末次请求数':'每秒请求数',number(sample?.rps),'采样窗口平均 RPS'],
-    [historical?'窗口末次出站带宽':'当前出站带宽',sample?.txMbps!=null?`${number(sample.txMbps)}`:'—','Mbps · 服务器选定网卡'],
-    [historical?'窗口末次入站带宽':'当前入站带宽',sample?.rxMbps!=null?`${number(sample.rxMbps)}`:'—','Mbps · 服务器选定网卡']]);
-  const exportUrl=`/api/export/${encodeURIComponent(siteId())}?kind=loads&${loadQuery()}&source=${encodeURIComponent(source?.source||'')}`;
-  chart($('bandwidth-chart'),points,['txMbps','rxMbps'],'服务器收发带宽曲线',(source?.resolution||5)*3,exportUrl);
-  chart($('connections-chart'),points,['active'],'Nginx 连接数曲线',(source?.resolution||5)*3,exportUrl);
-  chart($('requests-chart'),points,['rps'],'Nginx 请求速率曲线',(source?.resolution||5)*3,exportUrl);
-  const peak=valid.length?valid.reduce((a,b)=>(a.txPeakMbps??a.txMbps)>(b.txPeakMbps??b.txMbps)?a:b):null;
-  const rate=sample?.txMbps!=null&&sample.txLimitMbps?sample.txMbps/sample.txLimitMbps*100:null;
-  rows($('bandwidth-detail'),[
-    ['采样出站峰值',peak?`${number(peak.txPeakMbps??peak.txMbps)} Mbps · ${time(peak.txPeakAt??peak.ts)}`:'—'],
-    ['配置上限占用',rate==null?'未配置上限或暂无有效采样':`${number(rate)}% / ${number(sample.txLimitMbps)} Mbps`],
-    ['本窗口已采集出站量',valid.length?bytes(valid.reduce((n,p)=>n+(p.txBytes||0),0)):'—'],
-    ['今日 / 本月出站量',source?.totals?`${bytes(source.totals.today.txBytes)} / ${bytes(source.totals.month.txBytes)}`:'未提供','仅采集覆盖范围，整机网卡口径']]);
-  rows($('connection-detail'),[['读取 / 写入 / 空闲',sample?`${number(sample.reading)} / ${number(sample.writing)} / ${number(sample.waiting)}`:'—']]);
-  if(currentView==='load'){status(historical?'正在查看历史负载 · 北京时间 · 缺口表示未采集':!latest?'负载来源尚无采样':!fresh?'采样已延迟 · 保留历史曲线，当前值不可用':'负载每 5 秒刷新 · 连接和网卡指标属于服务器范围',!historical&&!fresh);$('updated').textContent=historical?`历史窗口截至 ${new Date(source.until*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}`:`最后采样 ${time(latest?.ts)}`;}
+function renderAlerts(health, fallback = false) {
+  const box = el('div', null, 'alerts');
+  if (!health || health.status === 'unavailable') {
+    if (!fallback) box.append(el('p','健康采样缺失或已过期，请检查采样服务。'));
+  } else {
+    for (const row of health.alerts) {
+      if (['delivery_lag','delivery_unknown'].includes(row.code) !== fallback) continue;
+      const label = regions[row.region] || '全部区服';
+      const line = el('p', label + ' · ' + alertLabels[row.code]);
+      line.append(el('small', (row.state === 'firing' ? '告警' : '观察中') + ' · ' + stamp(row.firstSeen) + ' 起'));
+      box.append(line);
+    }
+  }
+  return box;
 }
-async function refreshLoads(gen=generation){
-  const selected=$('load-window').value, window=selected==='date'?'date:'+$('load-date').value:selected;
-  const query=/^\d+$/.test(selected)?`seconds=${selected}`:`window=${encodeURIComponent(window)}`;
-  const result=await api(`/api/loads/${encodeURIComponent(siteId())}?${query}`);
-  if(gen!==generation)return;
-  loadData=result.data?.sources||[];const previous=$('load-source').value;
-  $('load-source').replaceChildren(...loadData.map(s=>new Option(s.name,s.source)));
-  if(loadData.some(s=>s.source===previous))$('load-source').value=previous;
-  renderLoads();
+function receiptLabel(label, value) {
+  const tone = value === '内容一致' ? 'good' : value.includes('不一致') ? 'warn' : 'muted';
+  return el('span', label + ' · ' + value, 'receipt ' + tone);
 }
-function renderUpdateHealth(health){
-  const box=el('section',null,'content-delivery');
-  const labels={worker_errors:'Worker 错误率升高',worker_budget:'Worker 请求接近运维预算',worker_metrics_stale:'Worker 指标不可用',trigger_failed:'服务器触发被拒绝',trigger_unconfirmed:'GitHub 是否受理尚未确认',trigger_stale:'服务器触发器回执缺失或过期',schedule_stale:'定时更新未及时到达',receipt_missing:'运行回执缺失',poll_stale:'计划检查超过宽限仍无运行结果',run_stuck:'运行超过六小时',run_failed:'生产阶段失败',delivery_unknown:'本机交付状态不可核对',delivery_lag:'网页落后于远端内容',remote_unavailable:'远端版本读取失败',ranking_stale:'榜单采集不新鲜',ranking_paused:'榜单采集已暂停',disk_budget:'剩余空间不足以覆盖发布预算'};
-  const states={healthy:'状态正常',waiting:'观察中',attention:'需要处理',unavailable:'采样不可用'};
-  box.append(el('h4','更新运行与告警'),el('p',states[health?.status]||states.unavailable));
-  if(!health||health.status==='unavailable'){
-    box.append(el('p','尚未采样或已超过六分钟。请检查 update-health 服务。','caption'));return box;
+function renderContentDelivery(profile,node) {
+  const section = el('section',null,'content-delivery');
+  const {health} = profile;
+  const key = node.id + ':' + profile.id;
+  const reviews = health?.publicationReviews;
+  const choices = el('div', null, 'delivery-regions');
+  choices.setAttribute('role','group');
+  choices.setAttribute('aria-label','选择审核区服');
+  const editor = el('div');
+  const review = region => {
+    selectedRegions.set(key,region);
+    for (const button of choices.children) button.setAttribute('aria-pressed', String(button.dataset.region === region));
+    const gen = generation;
+    editor.replaceChildren(renderPublicationReview({node,profile,region,enabled:config.publicationReview,
+      el,api,status:(...args)=>{if(gen===generation) status(...args);},
+      refresh:()=>gen===generation && refresh(),confirm:confirmPublication}));
+  };
+  for (const [region,name] of Object.entries(regions)) {
+    const {siteStatus,remote} = deliveryStatus(profile,region);
+    const choice = el('button',null,'region-choice');
+    choice.type = 'button'; choice.dataset.region = region;
+    const heading = el('span',null,'region-heading');
+    heading.append(el('strong',name),el('span',region.toUpperCase()));
+    const queue = reviews?.status === 'ready' ? reviewStatusText(reviews.regions[region])
+      : reviews?.status === 'disabled' ? '审核未启用' : '审核状态不可用';
+    const receipts = el('span',null,'receipt-line');
+    receipts.append(receiptLabel('正式站',siteStatus));
+    if (remote?.status === 'produced') receipts.append(el('span','候选已生成','muted'));
+    if (remote?.status === 'unchanged') receipts.append(el('span','本次无变化','muted'));
+    const counts = el('span',null,'review-count');
+    for (const label of queue.split(' · ')) counts.append(el('span',label));
+    choice.append(heading,counts,receipts);
+    choice.addEventListener('click',()=>review(region));
+    choices.append(choice);
   }
-  box.append(el('small',`采样：${new Date(health.observedAt*1000).toLocaleString('zh-CN',{hour12:false})} · 告警仅在本页和服务器日志记录`));
-  for(const region of ['global','jp']){
-    const run=health.runs?.[region];if(!run)continue;
-    const origin={schedule:'原生定时',external:'服务器定时',workflow_dispatch:'手动派发',unknown:'来源未知'}[run.origin||run.event]||'来源未知';
-    const link=el('a',`${region.toUpperCase()} #${run.runId} · ${run.status} · ${origin}${run.failedStage?' · 失败阶段 '+run.failedStage:''}`,'action-link');
-    link.href=`https://github.com/stonesver/otonote/actions/runs/${run.runId}`;link.target='_blank';link.rel='noopener noreferrer';
-    const line=el('p');line.append(link);box.append(line);
+  review(selectedRegions.get(key) || 'global');
+  const activity = el('div',null,'activity');
+  const states = {success:'成功', failure:'失败', running:'运行中', skipped:'已跳过', cancelled:'已取消'};
+  const origins = {schedule:'定时生产', external:'服务器触发', workflow_dispatch:'手动生产'};
+  for (const [region,name] of Object.entries(regions)) {
+    const run = health?.runs?.[region];
+    if (!run) continue;
+    const text = `${name} #${run.runId} · ${origins[run.origin] || '生产'} · ${states[run.status]}${run.failedStage ? ' · '+run.failedStage : ''}`;
+    activity.append(config.preview ? el('span',text) : actionsLink(text,'runs/'+run.runId));
   }
-  const worker=health.worker;
-  box.append(el('p',worker?.status==='ready'?`Worker 最近 10 分钟：${worker.recentRequests} 次执行 / ${worker.recentErrors} 次错误；CPU P99 ${(worker.cpuTimeP99Us/1000).toFixed(2)} ms。UTC 今日 ${worker.utcDayRequests} 次执行${worker.dailyRequestBudget?' / 运维预算 '+worker.dailyRequestBudget:'（未设运维预算）'}。`:'Worker 指标：'+(worker?.status==='unavailable'?'采样不可用':'尚未配置 Analytics 只读凭据'),'caption'));
-  const list=el('ul');
-  for(const row of health.alerts||[]){
-    list.append(el('li',`${row.region.toUpperCase()} · ${labels[row.code]} · ${row.state==='firing'?'告警':'观察中'} · 起于 ${new Date(row.firstSeen*1000).toLocaleString('zh-CN',{hour12:false})}`));
+  const link = el('a','核对版本'); link.href='#server';
+  activity.append(link, actionsLink('查看正式站交付','workflows/static-site.yml'));
+  const guide = el('details',null,'delivery-guide');
+  guide.dataset.disclosure = key+':guide';
+  guide.append(el('summary','手动更新与重试'));
+  const links = el('div',null,'toolbar');
+  links.append(actionsLink('生产游戏资源','workflows/content-r2.yml'),
+    actionsLink('重试已保存的发布','workflows/retry-content-publication.yml'));
+  guide.append(links,
+    el('p','在 GitHub Actions 选择 Run workflow，分支选 main，按 global 或 jp 分别运行。promote 会尝试发布，shadow 只生成候选。'),
+    el('p','已保存的发布晋级失败时，使用原发布编号先 verify 再 promote。R2 版本正确时，检查正式站交付任务。'));
+  section.append(choices,renderAlerts(health),activity,editor,guide);
+  return section;
+}
+function renderServer(profile,node) {
+  const {health} = profile;
+  const section = el('section',null,'content-delivery');
+  const cards = el('div',null,'delivery-regions');
+  const fallback = el('details',null,'delivery-guide');
+  fallback.dataset.disclosure = `${node.id}:${profile.id}:fallback`;
+  fallback.append(el('summary','回源前核对旧网页'),
+    el('p',`备用源站按需同步，切换路由前请核对版本。最近采样 · ${stamp(profile.updatedAt)}`),
+    renderAlerts(health,true));
+  for (const [region,name] of Object.entries(regions)) {
+    const {remote,site,origin,siteStatus,originStatus} = deliveryStatus(profile,region);
+    const card = el('section',null,'delivery-region');
+    const title = el('div', null, 'region-heading');
+    title.append(el('h3',name),receiptLabel('正式站',siteStatus));
+    const items = health?.publicationReviews?.regions?.[region]?.summary.items;
+    if (items && Object.values(items).some(item=>item.visible || item.state==='published')) {
+      const manage = el('a','管理已公开条目');
+      manage.href='#tasks';
+      manage.addEventListener('click',()=>{
+        selectedRegions.set(node.id+':'+profile.id,region);
+        showPublished(node.id,profile.id,region);
+      });
+      title.append(manage);
+    }
+    const list = el('dl',null,'versions'), details = el('details');
+    details.dataset.disclosure = node.id+':'+profile.id+':'+region;
+    details.append(el('summary','代码、HTML 组合与清单摘要'));
+    const more = el('dl',null,'versions');
+    for (const [label,item] of [['R2 当前',remote],['正式站',site]]) {
+      list.append(el('dt',label),el('dd',item?.releaseId || '未取得回执'));
+      if (!item?.releaseId) continue;
+      if (item.renderPair) more.append(el('dt',label+'代码'),el('dd',item.renderPair.slice(0,24)),el('dt',label+' HTML'),el('dd',item.renderPair));
+      more.append(el('dt',label+' SHA-256'),el('dd',item.manifestSha256));
+      if (item.library) more.append(el('dt','关联区服'),el('dd',item.library.releaseId));
+    }
+    details.append(more);
+    card.append(title,list,renderClientHealth(profile,region),details);
+    cards.append(card);
+    fallback.append(receiptLabel(name,originStatus));
+    if (origin) {
+      const info = el('dl',null,'versions');
+      for (const [label,value] of [['内容',origin.contentReleaseId],['版本',origin.releaseId],['页面代码',origin.renderPair.slice(0,24)],['HTML 组合',origin.renderPair],['清单 SHA-256',origin.manifestSha256]]) {
+        info.append(el('dt',label),el('dd',value));
+      }
+      fallback.append(info);
+    }
   }
-  box.append(list);
-  const history=el('details');history.append(el('summary','最近告警与恢复'));
-  history.dataset.disclosure='update-health:history';
-  for(const row of [...(health.history||[])].reverse().slice(0,20))history.append(el('p',`${new Date(row.at*1000).toLocaleString('zh-CN',{hour12:false})} · ${row.region.toUpperCase()} · ${labels[row.code]} · ${row.transition==='recovered'?'已恢复':'告警'}`));
-  box.append(history);return box;
+  section.append(cards);
+  if (!health?.siteDelivery) section.append(el('p','尚无正式站回执。请检查正式站采样配置及采样服务。','caption'));
+  section.append(el('p',`发布状态采样 · ${stamp(health?.observedAt)}`,'caption'),renderAlerts(health));
+  const summary = el('div',null,'server-summary');
+  const ranking = health?.ranking;
+  const states = {complete:'采集完成', waiting:'等待采集', running:'采集中', failed:'采集失败', paused:'已暂停'};
+  const storage = value => number(value / 1024**3)+' GiB';
+  const worker = health?.worker;
+  rows(summary,[
+    ['玩家榜采集',states[ranking?.status] || '暂无有效采样',stamp(ranking?.observedAt)],
+    ['服务器可用空间',health?.diskFreeBytes == null ? '未提供' : storage(health.diskFreeBytes),
+      health?.diskRequiredBytes ? '发布预算 '+storage(health.diskRequiredBytes) : '未取得发布预算'],
+    ['Worker 运行情况',worker?.status === 'ready' ? `${number(worker.recentRequests)} 次执行 · ${number(worker.recentErrors)} 次错误`
+      : worker?.status === 'not_configured' ? '未启用采样' : '暂无有效采样',
+      worker?.status === 'ready' ? `近 10 分钟 · CPU P99 ${number(worker.cpuTimeP99Us / 1000)} ms · UTC 今日 ${number(worker.utcDayRequests)} 次${worker.dailyRequestBudget ? ' / 预算 '+number(worker.dailyRequestBudget) : ''}` : '独立于网页交付回执']
+  ]);
+  section.append(summary,fallback);
+  if (health?.history?.length) {
+    const history = el('details',null,'delivery-guide');
+    history.dataset.disclosure=node.id+':'+profile.id+':history';
+    history.append(el('summary','最近告警与恢复'));
+    for (const row of [...health.history].reverse().slice(0,20)) {
+      history.append(el('p',`${stamp(row.at)} · ${regions[row.region] || '全部区服'} · ${alertLabels[row.code]} · ${row.transition === 'recovered' ? '已恢复' : '告警'}`));
+    }
+    section.append(history);
+  }
+  return section;
 }
 
-function renderContentDelivery(profile,node){
-  const section=el('section',null,'content-delivery');
-  section.append(el('h3','Global / JP 内容发布'));
-  const flow=el('ol',null,'delivery-flow');
-  for(const [title,detail] of [
-    ['游戏资源生产','GitHub Actions 检查版本、采集资源并生成快照'],
-    ['公开前审核','已确认时间到点放行，不确定的批次在工作台审核；通过后切换内容指针'],
-    ['网站交付','现有服务器同步内容并生成页面，下方显示本机交付结果']]){
-    const step=el('li');step.append(el('strong',title),el('small',detail));flow.append(step);
+function renderClientHealth(profile,region){
+  const box=el('div'),health=profile.health;
+  const run=health?.runs?.[region];
+  const actions={upgrade:'下一步升级客户端',retry_next_run:'等待下次运行重试',review:'需要 Agent 复核'};
+  const expired=health?.alerts?.some(row=>row.region===region&&row.code==='poll_stale');
+  let message;
+  if(!health||health.status==='unavailable')message='采样不可用';
+  else if(!run)message='缺少运行回执';
+  else if(expired)message='运行回执已过期';
+  else if(run.status==='running')message=run.diagnosisLabel?`本轮运行中 · 上次失败原因为${run.diagnosisLabel}`:'运行中，等待诊断';
+  else if(!run.diagnosisLabel)message='回执未提供诊断';
+  else if(run.action==='auto_adapted')message='本次已自动适配';
+  else message=`${run.diagnosisLabel} · ${actions[run.action]||'下一步尚未确认'}`;
+  box.append(el('p',`客户端适配 · ${message}`));
+  const groups=Object.entries(health?.clientIssues?.[region]||{});
+  if(health?.status!=='unavailable'&&groups.length){
+    const details=el('details');
+    details.dataset.disclosure=`${profile.id}:${region}:client`;
+    details.append(el('summary','按问题分组 · 最多保留 20 条诊断采样'));
+    for(const [key,group] of groups){
+      details.append(el('p',`${group.label} · ${group.count} 次`),el('code',key,'delivery-version'));
+    }
+    box.append(details);
   }
-  section.append(flow);
-  const actions=el('div',null,'toolbar');
-  const workflow=el('a','打开 Actions：运行更新 / 查看进度','action-link');
-  workflow.href='https://github.com/stonesver/otonote/actions/workflows/content-r2.yml';
-  workflow.target='_blank';workflow.rel='noopener noreferrer';actions.append(workflow);section.append(actions);
-  const recovery=el('a','重试已保存的发布','action-link');
-  recovery.href='https://github.com/stonesver/otonote/actions/workflows/retry-content-publication.yml';
-  recovery.target='_blank';recovery.rel='noopener noreferrer';actions.append(recovery);
-  const guide=el('details',null,'delivery-guide');
-  guide.dataset.disclosure=`${profile.id}:guide`;
-  guide.append(el('summary','手动更新怎么操作？'));
-  const steps=el('ol');
-  for(const text of [
-    '打开上方 Actions 页面，在 GitHub 登录后选择 Run workflow。',
-    'Branch 选择 main，region 选择 global 或 jp；更新两服需分别运行。',
-    '选择 mode = promote 准备并尝试发布；启用审核后，未知公开时间的批次仍会等待审核。shadow 只准备候选。',
-    '在下方公开前审核中处理待审批次；发布完成后等待服务器同步和生成页面。'])steps.append(el('li',text));
-  guide.append(steps,el('p','日常追新由定时触发器发起，Actions 执行。只修改网站功能时走代码发布流程，无需手动运行游戏资源生产。','caption'),
-    el('p','若已保存发布但晋级失败，使用“重试已保存的发布”，填入原运行摘要中的发布编号，先 verify 再 promote。若仅等待页面交付，重试服务器现有预渲染服务即可，无需重新生产资源。','caption'));
-  section.append(guide,el('p','本页分别核对运行回执、远端版本和本机交付；详细步骤可打开对应 Actions 运行。','caption'));
-  section.append(el('p',profile.updatedAt?`本机采样：${new Date(profile.updatedAt*1000).toLocaleString('zh-CN',{hour12:false})} · 每两分钟采样，超过六分钟失效`:'本机状态尚无采样','caption'));
-  const cards=el('div',null,'delivery-regions');
-  const deliveryLabels={unavailable:'状态待核对',running:'正在生产',failed:'本次更新失败',produced:'候选已就绪，尚未晋级',awaiting_delivery:'内容已发布，等待页面交付',delivered:'已交付',unchanged:'无变化，交付正常'};
-  for(const region of ['global','jp']){
-    const item=profile.delivery?.status==='ready'?profile.delivery.regions?.[region]:null;
-    const result=profile.health?.status!=='unavailable'?profile.health?.delivery?.[region]:null;
-    const ready=['delivered','unchanged'].includes(result?.status);
-    const card=el('section',null,'delivery-region'),heading=el('div',null,'node-header');
-    heading.append(el('h4',region==='global'?'Global 国际服':'JP 日服'),el('span',deliveryLabels[result?.status]||deliveryLabels.unavailable,ready?'badge':'badge warning'));card.append(heading);
-    if(item){
-      const match=result?.currentDelivered===true?'远端当前内容与已交付页面一致。':result?.currentDelivered===false?'远端内容尚未交付到当前页面。':'本机页面版本已核对，远端状态待核对。';
-      card.append(el('p',item.contentReleaseId,'delivery-version'),el('small',match));
-      const details=el('details');details.append(el('summary','版本核对信息'));
-      details.dataset.disclosure=`${profile.id}:${region}`;
-      const list=el('dl');
-      for(const [label,value] of [['内容版本',item.releaseId],['页面代码版本',item.renderPair.slice(0,24)],['HTML 组合',item.renderPair],['清单 SHA-256',item.manifestSha256]])list.append(el('dt',label),el('dd',value));
-      details.append(list);card.append(details);
-    }else card.append(el('p','交付回执缺失、过期或两服版本尚未对齐。更新中可稍后刷新；若持续如此，请检查服务器预渲染服务。','caption'));
-    cards.append(card);
-  }
-  section.append(renderPublicationReview({node,profile,enabled:config.publicationReview,el,api,status,refresh:refreshNodes,confirm:confirmPublication}),cards,renderUpdateHealth(profile.health));return section;
+  return box;
 }
+
 function renderTask(task){
   const row=el('div',null,'task'),name=el('div',task.message);
   name.append(el('small',`${({check:'检查版本',fetch:'拉取资源',build:'构建候选',publish:'发布候选'})[task.action]||'资源任务'} · ${task.profile} · ${task.id.slice(0,8)}`));
   row.append(el('span',words[task.status]||task.status),name,el('time',time(task.updated)));return row;
 }
 async function refreshNodes(gen=generation){
+  const server = currentView === 'server';
+  const container = $(server ? 'server-nodes' : 'nodes');
   const allowed=config.sites.find(s=>s.id===siteId())?.nodes||[];
   const nodes=config.nodes.filter(n=>allowed.includes(n.id));
-  if(!nodes.length)return empty($('nodes'),'还没有绑定资源节点','配置节点后可以查看运行状态、步骤和任务记录。');
-  const results=await Promise.all(nodes.map(async n=>({node:n,result:await api(`/api/nodes/${encodeURIComponent(n.id)}`)})));
-  if(gen!==generation)return;
-  if(document.activeElement?.matches('.content-review input'))return;
+  if(!nodes.length){
+    status('当前站点未绑定资源节点');
+    return empty(container,'还没有绑定资源节点','请在站点配置中指定节点。');
+  }
+  const results = await Promise.all(nodes.map(async node => {
+    try { return {node, result:await api(`/api/nodes/${encodeURIComponent(node.id)}`)}; }
+    catch(error) { return {node, result:{status:'unavailable', message:error.message}}; }
+  }));
+  if(gen!==generation || $('publish-confirm').open || document.activeElement?.matches('.content-review input'))return;
   const offline=results.filter(x=>x.result.status!=='ok').length;
-  const hasActions=results.some(x=>x.result.data?.profiles.some(p=>p.productionOwner==='github-actions-r2'));
-  status(offline?`${offline} 个节点暂不可用 · 不据此判断任务结果`:hasActions?'交付状态已更新 · Actions 生产进度请在 GitHub 查看':'节点状态已更新 · 仅显示实际开放的操作',Boolean(offline));
-  $('updated').textContent=`查询于 ${time(Date.now()/1000)}`;
-  const openDisclosures=new Set([...$('nodes').querySelectorAll('details[open][data-disclosure]')].map(item=>item.dataset.disclosure));
+  status(offline ? `${offline} 个节点暂不可用` : server ? '核对正式站与 R2 当前版本，查看榜单采集和网站公告。' : '选择区服审核内容，发布时间按北京时间填写。', Boolean(offline));
+  $('updated').textContent=`查询于 ${time(Date.now()/1000)} · 北京时间`;
+  const openDisclosures=new Set([...container.querySelectorAll('details[open][data-disclosure]')].map(item=>item.dataset.disclosure));
   const viewport = window.scrollY;
-  const listPositions = new Map(Array.from($('nodes').querySelectorAll('[data-review-list]'), list =>
+  const listPositions = new Map(Array.from(container.querySelectorAll('[data-review-list]'), list =>
     [list.dataset.reviewList, {top:list.scrollTop, focused:list === document.activeElement}]));
-  $('nodes').replaceChildren(...results.map(({node,result})=>{
+  container.replaceChildren(...results.map(({node,result})=>{
     const panel=el('div',null,'panel'),header=el('div',null,'node-header');
     header.append(el('h3',node.name),el('span',result.status==='ok'?'节点已连接':'节点不可用',result.status==='ok'?'badge':'badge warning'));panel.append(header);
-    if(!result.data){panel.append(el('p','检查节点服务与 SSH 隧道，未连接不代表任务失败。','caption'));return panel;}
+    if(!result.data){panel.append(el('p',result.message || '请检查节点服务与 SSH 隧道。','caption'));return panel;}
     for(const profile of result.data.profiles){
-      const row=el('div',null,'node-profile'),description=el('div');
       if(profile.productionOwner==='github-actions-r2'){
-        panel.append(renderContentDelivery(profile,node));continue;
+        panel.append(server ? renderServer(profile,node) : renderContentDelivery(profile,node));continue;
       }
+      if(server){panel.append(el('p',profile.name+' · '+(profile.currentRelease || '暂无本机内容版本'),'caption'));continue;}
+      const row=el('div',null,'node-profile'),description=el('div');
       description.append(el('p',profile.name),el('small',`最近运行：${words[profile.status]||profile.status} · ${profile.publication==='enabled'?'已开放授权发布':'发布权限未开放'}`));
       if(profile.currentRelease)description.append(el('small',`当前内容：${profile.currentRelease}`));
       if(profile.candidate)description.append(el('small',`候选：${profile.candidate.id.slice(0,12)} · ${profile.candidate.contentReleaseId} · ${profile.candidate.stale?'线上版本已改变，请重新构建':'已校验，等待发布'}`));
@@ -222,6 +284,7 @@ async function refreshNodes(gen=generation){
       row.append(description,actions);panel.append(row);
       if(profile.steps?.length) rows(panel.appendChild(el('div')),profile.steps.map(s=>[s.name,words[s.status]||s.status]));
     }
+    if(server)return panel;
     const migrated=new Set(result.data.profiles.filter(p=>p.productionOwner==='github-actions-r2').map(p=>p.id));
     const history=result.data.tasks.filter(task=>migrated.has(task.profile));
     for(const task of result.data.tasks.filter(task=>!migrated.has(task.profile)))panel.append(renderTask(task));
@@ -232,8 +295,8 @@ async function refreshNodes(gen=generation){
     }
     if(!result.data.tasks.length&&result.data.profiles.some(p=>!migrated.has(p.id)))panel.append(el('p','尚未提交任务。','caption'));return panel;
   }));
-  for(const disclosure of $('nodes').querySelectorAll('details[data-disclosure]'))disclosure.open=openDisclosures.has(disclosure.dataset.disclosure);
-  for (const list of $('nodes').querySelectorAll('[data-review-list]')) {
+  for(const disclosure of container.querySelectorAll('details[data-disclosure]'))if(openDisclosures.has(disclosure.dataset.disclosure))disclosure.open=true;
+  for (const list of container.querySelectorAll('[data-review-list]')) {
     const previous = listPositions.get(list.dataset.reviewList);
     if (!previous || list.hidden) continue;
     if (previous.focused) list.focus({preventScroll:true});
@@ -250,8 +313,8 @@ function confirmPublication(message){
 }
 function settings(){rows($('settings'),[
   ['连接方式',config.connection],['运行模式',config.preview?'本地只读预览':'认证代理保护'],
-  ...config.sites.map(s=>[s.name,s.id,`统计时区 ${s.timezone||'Asia/Shanghai'} · ${s.nodes?.length||0} 个资源节点`]),
-  ...config.nodes.map(n=>[n.name,n.writable?'可提交已开放的资源任务':'只读节点'])]);}
+  ...config.sites.map(s=>[s.name,s.id,`网站公告${s.noticesEnabled?'已接入':'未配置'} · ${s.nodes?.length||0} 个资源节点`]),
+  ...config.nodes.map(n=>[n.name,n.canPublish&&config.publicationReview?'可审核发布':'未开放发布审核'])]);}
 async function refreshGrowth(gen=generation){
   const result=await api(`/api/growth/${encodeURIComponent(siteId())}`);
   if(gen!==generation)return;
@@ -284,10 +347,9 @@ async function refresh(){
   if(inFlight.has(view)){$('refresh').disabled=true;return;}
   const gen=generation;inFlight.set(view,gen);$('refresh').disabled=true;
   try{
-    if(view==='overview'){const result=await api(`/api/summary/${encodeURIComponent(siteId())}?window=${encodeURIComponent($('window').value==='date'?'date:'+$('summary-date').value:$('window').value)}`);if(gen===generation)renderSummary(result);}
-    else if(view==='load')await refreshLoads(gen);
-    else if(view==='growth')await refreshGrowth(gen);
+    if(view==='growth')await refreshGrowth(gen);
     else if(view==='tasks')await refreshNodes(gen);
+    else if(view==='server')await Promise.all([refreshNodes(gen), refreshServerNotices(gen)]);
     else if(view==='notices')await notices.load();
     else{settings();status('配置仅在后端维护 · 页面不显示密钥');}
   }catch(error){if(gen===generation)status(error.message,true);}
@@ -297,18 +359,51 @@ async function refresh(){
   }
 }
 
-function navigate(){
-  const key=location.hash.slice(1);currentView=['overview','load','growth','tasks','settings','notices'].includes(key)?key:'overview';generation++;
-  const titles={overview:['访问与下载','了解内容如何被访问，以及资源如何被使用。'],load:['并发与带宽','观察服务器负载，保留来源和采样缺口。'],growth:['登录诊断','查看 BHK 登录请求的状态、阶段与错误码。'],tasks:['内容发布','运行内容更新，查看服务器已交付的版本。'],settings:['节点与配置','站点、统计和资源节点可以独立部署。']};
-  titles.notices=['公告管理','编辑网站提示、维护与故障通知，独立于游戏资料发布。'];
-  for(const view of document.querySelectorAll('.view'))view.hidden=view.id!==`view-${currentView}`;
-  for(const a of document.querySelectorAll('[data-view]')){if(a.dataset.view===currentView)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
-  status('正在读取对应数据…');$('updated').textContent='等待更新';
-  $('title').textContent=titles[currentView][0];$('subtitle').textContent=titles[currentView][1];$('breadcrumb').textContent='网站运行 / '+titles[currentView][0];$('refresh').disabled=inFlight.has(currentView);refresh();
+async function refreshServerNotices(gen) {
+  const enabled = config.sites.find(site => site.id === siteId()).noticesEnabled;
+  $('server-notices').hidden = !enabled;
+  if (!enabled) return;
+  const list = $('server-notice-list');
+  try {
+    const result = await api('/api/notices/' + encodeURIComponent(siteId()));
+    if (gen === generation) notices.showOnServer(list, result);
+  } catch (error) {
+    if (gen === generation) empty(list, '无法读取网站公告', error.message);
+  }
 }
-$('refresh').addEventListener('click',()=>refresh());for(const id of ['site','window','load-window','summary-date','load-date'])$(id).addEventListener('change',()=>{$('summary-date').hidden=$('window').value!=='date';$('load-date').hidden=$('load-window').value!=='date';generation++;refresh();});
-$('load-source').addEventListener('change',renderLoads);addEventListener('hashchange',navigate);
-const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});for(const id of ['summary-date','load-date']){$(id).value=today;$(id).max=today;$(id).min=new Date(Date.now()-29*86400000).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});}
-try{config=await api('/api/config');$('preview').hidden=!config.preview;$('site').replaceChildren(...config.sites.map(s=>new Option(s.name||s.id,s.id)));navigate();if(!config.sites.length)status('尚未配置站点');}
+
+function navigate(){
+  const links = [...document.querySelectorAll('[data-view]')];
+  const active = links.find(link => link.hash === location.hash) || links[0];
+  if (location.hash && location.hash !== active.hash) history.replaceState(null,'',active.hash);
+  currentView = active.dataset.view;
+  generation++;
+  for(const view of document.querySelectorAll('.view'))view.hidden=view.id!==`view-${currentView}`;
+  for(const link of links) {
+    if(link === active)link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+  status('正在读取数据…');$('updated').textContent='';
+  $('title').textContent=active.textContent;
+  $('refresh').disabled=inFlight.has(currentView);
+  if (!siteId() && currentView !== 'settings') status('尚未配置站点');
+  else refresh();
+}
+$('refresh').addEventListener('click',()=>refresh());
+$('site').addEventListener('change',()=>{
+  for (const id of ['nodes', 'server-nodes', 'server-notice-list']) $(id).replaceChildren();
+  navigate();
+});
+addEventListener('hashchange',navigate);
+try{
+  config=await api('/api/config');
+  $('preview').hidden=!config.preview;
+  $('site').replaceChildren(...config.sites.map(s=>new Option(s.name||s.id,s.id)));
+  navigate();
+}
 catch(error){status(error.message,true);}
-let tick=0;setInterval(()=>{tick++;if(!document.hidden&&currentView!=='notices'&&(currentView!=='overview'||tick%12===0))refresh();},5000);
+setInterval(()=>{
+  if(document.hidden || !['tasks','server','growth'].includes(currentView)) return;
+  if($('publish-confirm').open || document.activeElement?.matches('.content-review input, .content-review select:focus-visible:not([size])')) return;
+  refresh();
+},30000);

@@ -123,6 +123,25 @@ class EventCatalogTest(unittest.TestCase):
         self.assertEqual(event["ranking"]["liveDataStatus"], "not_collected")
         self.assertTrue(archive["instanceRoutesEnabled"])
 
+    def test_challenge_start_aliases_resolve_only_missing_or_identical_values(self):
+        from tools.content_master import MasterSchemaError
+        first, second, third = self.tables["MasterChallengeMusic"]
+        self.assertEqual([r["_stratAt"] for r in (first, second, third)], ["", "", ""])
+        for edition, day in (("jp", "01"), ("global", "12")):
+            start = f"2026/10/{day} 12:00:00"
+            first.update(_startAt=start, _stratAt="")
+            second.update(_startAt=None, _stratAt=start)
+            third.update(_startAt=start, _stratAt=start)
+            self.write()
+            songs = self.build(edition=edition)["records"][0]["challengeSongs"]
+            self.assertEqual([s["startAt"] for s in songs], [start] * 3)
+            first["_stratAt"] = "2026/10/23 12:00:00"
+            self.write()
+            with self.assertRaises(MasterSchemaError) as error:
+                self.build(edition=edition)
+            self.assertEqual(error.exception.detail_code, "events")
+            self.assertNotIn(start, str(error.exception))
+
     def test_challenge_rules_use_event_song_overrides_and_consumption_rates(self):
         # Normal-song missions must never replace the challenge variant's zeros.
         self.tables["MasterLiveMusic"][0]["_gekisouMission1"] = 3

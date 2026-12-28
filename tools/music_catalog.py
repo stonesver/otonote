@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+from tools.content_master import GEKISOU_MISSIONS, adapt_rows
 from tools.resource_pipeline.localization import resolve_localized_text
 from tools.music_score_runtime import (
     RuntimeScoreCompileError,
@@ -58,7 +59,7 @@ def _load_table(root: Path, name: str) -> list[dict[str, Any]]:
     rows = value.get("_allData") if isinstance(value, dict) else None
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise MusicCatalogError(f"{name} must contain an _allData array")
-    return rows
+    return adapt_rows(name, rows)
 
 
 def _index(
@@ -278,12 +279,6 @@ def build_music_catalog(
             "resourceCount": int(reward["_resourceCount"]),
         }
 
-    gekisou_mission_types = {
-        1: {"type": "combo", "label": "COMBO"},
-        2: {"type": "luck", "label": "LUCK"},
-        3: {"type": "just", "label": "JUST"},
-    }
-
     def gekisou_missions(
         music: Mapping[str, Any],
         music_id: int,
@@ -292,7 +287,7 @@ def build_music_catalog(
         for index in range(1, 4):
             field = f"_gekisouMission{index}"
             type_code = music.get(field)
-            mission_type = gekisou_mission_types.get(type_code)
+            mission_type = GEKISOU_MISSIONS.get(type_code)
             if mission_type is None:
                 raise MusicCatalogError(
                     f"music {music_id} has unknown Gekisou mission "

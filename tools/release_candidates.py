@@ -254,8 +254,15 @@ def main() -> int:
     try:
         result = build_candidates(args.plan, args.output,
                                   locales=tuple(args.locale or ['zh-CN', 'en']), keep_failed=args.keep_failed)
-    except (PreflightError, OSError, ValueError) as exc:
-        parser.exit(1, f'Candidate generation failed: {exc}\n')
+    except Exception as exc:
+        if path := os.environ.get('OURNOTES_R2_COMPILE_RESULT'):
+            # The producer captures or discards this subprocess's console output.
+            from tools.client_compatibility import blocked_result
+            write_json(Path(path), blocked_result(os.environ['REGION'], exc))
+            return 1
+        if isinstance(exc, (PreflightError, OSError, ValueError)):
+            parser.exit(1, f'Candidate generation failed: {exc}\n')
+        raise
     print(json.dumps({key: value for key, value in result.items() if key != 'files'}, ensure_ascii=False, indent=2))
     return 0
 

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from tools.content_master import adapt_rows
 from tools.master_catalog import MasterData
 from tools.resource_pipeline.localization import resolve_localized_text
 
@@ -75,7 +76,7 @@ def _load_table(root: Path, name: str) -> list[dict[str, Any]]:
         isinstance(row, dict) for row in rows
     ):
         raise StoryCatalogError(f"{name} must contain an _allData array")
-    return rows
+    return adapt_rows(name, rows)
 
 
 def _index(rows: Iterable[dict[str, Any]], field_name: str, label: str) -> dict[int, dict[str, Any]]:

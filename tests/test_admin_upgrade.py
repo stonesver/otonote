@@ -213,17 +213,15 @@ class PermissionTests(unittest.TestCase):
                 self.assertEqual(calls[0][2]['actor'],'owner')
 
 
-class ExportTests(unittest.TestCase):
-    def test_export_filters_series_and_time_range(self):
+class DashboardTests(unittest.TestCase):
+    def test_dashboard_no_longer_proxies_analytics_or_serves_charts(self):
         from fastapi.testclient import TestClient
         from backend.admin.app import create_admin
         config={'schemaVersion':1,'role':'admin','port':18080,'origin':'http://127.0.0.1:18080','auth':{'mode':'preview'},'sites':[{'id':'site','source':'stats','timezone':'Asia/Shanghai'}],'sources':[{'id':'stats','url':'http://127.0.0.1:18081'}]}
-        with TestClient(create_admin(config,transport=lambda *args:{'timeline':[{'ts':100,'views':3,'downloads':2},{'ts':200,'views':8,'downloads':5}]}),base_url=config['origin']) as client:
-            response=client.get('/api/export/site?kind=visits&fields=views&start=90&end=110')
-            self.assertEqual(response.status_code,200)
-            self.assertIn('attachment',response.headers['content-disposition'])
-            self.assertIn('浏览量',response.text)
-            self.assertNotIn('下载点击',response.text)
-            self.assertEqual(len(response.text.splitlines()),2)
-            self.assertEqual(client.get('/api/export/site?kind=visits&fields=arbitrary').status_code,400)
-            self.assertEqual(client.get('/api/export/site?kind=visits&start=nan').status_code,400)
+        transport = Mock(return_value={'timeline': [], 'sources': []})
+        with TestClient(create_admin(config, transport), base_url=config['origin']) as client:
+            for path in ('/api/summary/site', '/api/loads/site', '/api/export/site?kind=visits',
+                         '/api/export/site?kind=loads', '/assets/charts.mjs'):
+                with self.subTest(path=path):
+                    self.assertEqual(client.get(path).status_code, 404)
+            transport.assert_not_called()

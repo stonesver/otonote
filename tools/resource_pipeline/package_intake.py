@@ -15,7 +15,11 @@ from .client_profile import CRITICAL_TYPE_ADAPTERS, ClientProfile, ClientProfile
 
 
 class PackageIntakeError(RuntimeError):
-    pass
+    reason_code = "package_identity_mismatch"
+
+
+class PackageSplitError(PackageIntakeError):
+    reason_code = "package_layout_changed"
 
 
 def _canonical_sha(value: object) -> str:
@@ -119,19 +123,19 @@ def build_package_set_manifest(
 ) -> dict[str, Any]:
     paths = sorted(apk_root.glob("*.apk"), key=lambda path: path.name)
     if not paths:
-        raise PackageIntakeError("package set contains no APKs")
+        raise PackageSplitError("package set contains no APKs")
     inspected = [(path, inspector(path)) for path in paths]
     bases = [(path, facts) for path, facts in inspected if facts.get("splitName") in (None, "")]
     if len(bases) != 1:
-        raise PackageIntakeError("package set must contain exactly one base APK")
+        raise PackageSplitError("package set must contain exactly one base APK")
     base = bases[0][1]
     split_names = [facts.get("splitName") or "base" for _, facts in inspected]
     if len(set(split_names)) != len(split_names):
-        raise PackageIntakeError("package set contains duplicate split names")
+        raise PackageSplitError("package set contains duplicate split names")
     if "UnityDataAssetPack" not in split_names:
-        raise PackageIntakeError("package set is missing UnityDataAssetPack Asset Pack")
+        raise PackageSplitError("package set is missing UnityDataAssetPack Asset Pack")
     if "config.arm64_v8a" not in split_names:
-        raise PackageIntakeError("package set is missing arm64 native split")
+        raise PackageSplitError("package set is missing arm64 native split")
     for path, facts in inspected:
         for key in ("packageName", "versionCode", "certificateSha256"):
             if facts.get(key) != base.get(key):

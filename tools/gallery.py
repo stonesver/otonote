@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from tools.content_master import adapt_rows
 from tools.resource_pipeline.localization import resolve_localized_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,7 +43,7 @@ def project_gallery(master: Path, release_id: str, locale: str, asset_root: Path
                     raise ValueError('Gallery file missing or digest mismatch')
         bindings[key] = asset
     def rows(name):
-        return json.loads((master / f'{name}.json').read_text())['_allData']
+        return adapt_rows(name, json.loads((master / f'{name}.json').read_text())['_allData'])
     texts = {row['_id']: row for row in rows('MasterText')}
     def label(key, fallback):
         return resolve_localized_text(texts.get(key), locale, fallback).text

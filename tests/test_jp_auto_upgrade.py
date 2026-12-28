@@ -1,5 +1,6 @@
 """JP upgrade behavior across the official probe and verified private seed."""
 import base64
+import json
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -21,13 +22,33 @@ class UpgradeSignalTests(unittest.TestCase):
             with self.assertRaises(jp_public.JpClientUpdateRequired) as caught:
                 client.discover()
         self.assertEqual(caught.exception.version, '1.0.6')
+        self.assertTrue(caught.exception.forced)
+        self.assertEqual(caught.exception.reason_code, 'client_update_required')
         self.assertNotIn('http', str(caught.exception))
 
     def test_success_response_signals_upgrade_before_parsing_old_assets(self):
         client = jp_public.JpPublicClient('1.0.5', 'Basic '+base64.b64encode(b'client:fixture').decode())
         with patch.object(client, 'rpc', return_value=({'x-client-recommended-version':'1.0.6'}, b'')):
-            with self.assertRaises(jp_public.JpClientUpdateRequired):
+            with self.assertRaises(jp_public.JpClientUpdateRequired) as caught:
                 client.discover()
+        self.assertFalse(caught.exception.forced)
+
+    def test_success_with_stale_hint_keeps_current_client_and_parses_live_version(self):
+        from tools import jp_client_upgrade as upgrade
+        client = jp_public.JpPublicClient('1.10.0', 'Basic '+base64.b64encode(b'client:fixture').decode())
+        master = b'1.0.0.123/' + b'a'*32
+        payload = b'\x0a' + bytes([len(master)]) + master
+        for hint in ('1.9.9', '1.10.0.0'):
+            headers = {'x-client-recommended-version': hint,
+                       'x-asset-version': json.dumps({'version': '1.0.0.123', 'Android': 'b'*32})}
+            with self.subTest(hint=hint), patch.object(client, 'rpc', return_value=(headers, payload)), \
+                 patch.object(upgrade, 'validate_package', return_value=({'versionCode': 11000}, {})), \
+                 patch.object(upgrade, 'client_from_metadata', return_value=client), \
+                 patch.object(upgrade, 'download_file') as download:
+                observation = upgrade.ensure_current(Path('seed'))
+                self.assertEqual(observation['clientVersion'], '1.10.0')
+                self.assertEqual(observation['masterVersion'], master.decode())
+                download.assert_not_called()
 
 class ClientBindingTests(unittest.TestCase):
     def test_unknown_metadata_is_not_accepted_without_verified_binding(self):
@@ -100,6 +121,9 @@ class RelocatedBindingTests(unittest.TestCase):
         self.metadata=self.root/'metadata.v39.dat'
         self.metadata.write_bytes(metadata_fixture(relocated=True))
         self.patches=[patch.object(pins,'JP_METADATA_SHA256',hashlib.sha256(self.anchor.read_bytes()).hexdigest()),
+                      patch('analysis.parse_ournotes_apk.parse_axml', side_effect=lambda path: json.loads(path.read_bytes())),
+                      patch('tools.resource_pipeline.package_intake.certificate_sha256_from_apk',
+                            return_value=pins.JP_CERTIFICATE_SHA256),
                       patch.object(profile,'NETWORK_INDICES',(1,2))]
         for p in self.patches:p.start();self.addCleanup(p.stop)
 
@@ -182,19 +206,23 @@ class RelocatedBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'anchor mismatch'):
             derive_binding(self.anchor,self.metadata,'1.0.6')
 
-    def make_archive(self, *, samples=3, corrupt=False):
+    def make_archive(self, *, samples=3, corrupt=False, version='1.0.6', code=10060, names=None,
+                     roles=(None, 'UnityDataAssetPack', 'config.arm64_v8a'), package='com.bushiroad.sirius'):
         import io,struct,zipfile
-        from tools.jp_client_upgrade import XAPK_APKS
+        from tools.jp_client_refresh import XAPK_APKS
         import hashlib, subprocess
         archive=self.root/'client.xapk'
         with zipfile.ZipFile(archive,'w') as xapk:
-            for source,target in XAPK_APKS.items():
+            for source, role in zip(names or XAPK_APKS, roles):
                 buffer=io.BytesIO()
                 with zipfile.ZipFile(buffer,'w') as apk:
-                    if target=='base.apk':
+                    manifest = {'package': package, 'android:versionName': version,
+                                'android:versionCode': code, 'split': role}
+                    apk.writestr('AndroidManifest.xml', json.dumps({'manifest': manifest}))
+                    if role is None:
                         apk.writestr('assets/bin/Data/Managed/Metadata/global-metadata.dat',self.metadata.read_bytes())
                         apk.writestr('assets/bin/Data/data.unity3d',b'UnityFS\0'+struct.pack('>I',6)+b'5.x.x\0' + b'6000.3.12f1\0'+bytes(128))
-                    elif target=='split_UnityDataAssetPack.apk':
+                    elif role=='UnityDataAssetPack':
                         for i in range(samples):
                             name=f'sample{i}.bundle'
                             clear=b'UnityFS\0'+bytes([i])*120
@@ -209,15 +237,10 @@ class RelocatedBindingTests(unittest.TestCase):
 
     def test_new_client_intake_verifies_all_splits_and_three_actual_ciphertexts(self):
         from tools import jp_client_upgrade as upgrade
-        from tools.jp_phone_inputs import JP_CERTIFICATE_SHA256
         archive=self.make_archive();stage=self.root/'stage';stage.mkdir()
         jar=self.root/'apksig.jar';jar.write_bytes(b'fixture verifier')
-        package={'packageName':'com.bushiroad.sirius','certificateSha256':JP_CERTIFICATE_SHA256,
-                 'versionName':'1.0.6','versionCode':10060,'packageSetSha256':'a'*64,
-                 'splits':[{'logicalName':name,'sha256':'b'*64} for name in ('base','UnityDataAssetPack','config.arm64_v8a')]}
         with patch.object(upgrade,'JP_METADATA_SHA256',upgrade.file_hash(self.anchor)), \
              patch.object(upgrade,'JP_APKSIG_SHA256',upgrade.file_hash(jar)), \
-             patch.object(upgrade,'build_package_set_manifest',return_value=package), \
              patch.object(upgrade,'verify_apk_signature') as signature:
             result=upgrade.prepare_client(archive,jar,stage,anchor=self.anchor,expected_version='1.0.6',previous_code=10059)
         self.assertEqual(signature.call_count,3)
@@ -227,28 +250,24 @@ class RelocatedBindingTests(unittest.TestCase):
     def test_forced_upgrade_with_stale_recommendation_still_requires_verified_new_client(self):
         import json, shutil
         from tools import jp_client_upgrade as upgrade
-        from tools.jp_phone_inputs import JP_CERTIFICATE_SHA256
-        archive = self.make_archive()
         jar = self.root/'apksig.jar'; jar.write_bytes(b'fixture verifier')
         cases = (
-            ('1.0.5', 10060, None),
-            ('1.0.4', 10060, None),
-            ('1.0.5', 10059, 'version'),
-            ('1.0.5', 10060, 'signature'),
-            ('1.0.5', 10060, 'probe'),
-            ('1.0.5', 10060, 'identity'),
+            ('1.0.5', '1.0.6', 10060, None),
+            ('1.0.4', '1.10.0', 11000, None),
+            ('1.0.5', '1.0.6', 10059, 'version'),
+            ('1.0.5', '1.0.6', 10060, 'signature'),
+            ('1.0.5', '1.0.6', 10060, 'probe'),
+            ('1.0.5', '1.0.6', 10060, 'identity'),
         )
-        for index, (hint, code, failure) in enumerate(cases):
+        for index, (hint, version, code, failure) in enumerate(cases):
             with self.subTest(hint=hint, failure=failure):
+                archive = self.make_archive(version=version, code=code,
+                    names=(f'v{version}/client-{code}.apk', f'packs/{index}.apk', 'base.apk'))
                 seed = self.root/f'seed-{index}'; seed.mkdir()
                 original = self.anchor.read_bytes()
                 (seed/'metadata.v39.dat').write_bytes(original)
                 (seed/'workspace').mkdir()
                 (seed/'workspace/state.json').write_bytes(b'keep')
-                package = {'packageName':'com.bushiroad.sirius',
-                           'certificateSha256':JP_CERTIFICATE_SHA256,
-                           'versionName':'1.0.6', 'versionCode':code,
-                           'packageSetSha256':'a'*64, 'splits':[]}
                 def download(url, target, **kwargs):
                     shutil.copyfile(archive if url == upgrade.LATEST_XAPK else jar, target)
                 def discover(client):
@@ -261,7 +280,6 @@ class RelocatedBindingTests(unittest.TestCase):
                      patch.object(upgrade,'JP_APKSIG_SHA256',upgrade.file_hash(jar)), \
                      patch.object(upgrade,'validate_package',return_value=({'versionCode':10059}, {})), \
                      patch.object(upgrade,'download_file',side_effect=download), \
-                     patch.object(upgrade,'build_package_set_manifest',return_value=package), \
                      patch.object(upgrade,'verify_apk_signature',
                                   side_effect=ValueError('signature failed') if failure == 'signature' else None), \
                      patch.object(jp_public.JpPublicClient,'discover',discover):
@@ -271,24 +289,24 @@ class RelocatedBindingTests(unittest.TestCase):
                         self.assertEqual((seed/'metadata.v39.dat').read_bytes(), original)
                         self.assertFalse((seed/'seed-manifest.json').exists())
                     else:
-                        self.assertEqual(upgrade.ensure_current(seed), {'clientVersion':'1.0.6'})
+                        self.assertEqual(upgrade.ensure_current(seed), {'clientVersion':version})
                         receipt = json.loads((seed/'seed-manifest.json').read_text())
                         self.assertTrue(receipt['signatureVerified'])
-                        self.assertEqual(receipt['clientVersion'], '1.0.6')
+                        self.assertEqual(receipt['clientVersion'], version)
+                        self.assertEqual(receipt['versionCode'], code)
+                        self.assertEqual(set(receipt['apks']), {'base','UnityDataAssetPack','config.arm64_v8a'})
+                        self.assertEqual({p.name for p in (seed/'apks').iterdir()},
+                                         {'base.apk','split_UnityDataAssetPack.apk','split_config.arm64_v8a.apk'})
                         self.assertEqual(len(receipt['verifiedBundleSamples']), 3)
                 self.assertEqual((seed/'workspace/state.json').read_bytes(), b'keep')
 
     def test_corrupt_or_insufficient_packaged_samples_reject_intake(self):
         from tools import jp_client_upgrade as upgrade
-        from tools.jp_phone_inputs import JP_CERTIFICATE_SHA256
         jar=self.root/'verifier';jar.write_bytes(b'fixture')
-        package={'packageName':'com.bushiroad.sirius','certificateSha256':JP_CERTIFICATE_SHA256,
-                 'versionName':'1.0.6','versionCode':10060,'packageSetSha256':'a'*64,'splits':[]}
         for i,options in enumerate(({'samples':2},{'corrupt':True})):
             archive=self.make_archive(**options);stage=self.root/str(i);stage.mkdir()
             with patch.object(upgrade,'JP_METADATA_SHA256',upgrade.file_hash(self.anchor)), \
                  patch.object(upgrade,'JP_APKSIG_SHA256',upgrade.file_hash(jar)), \
-                 patch.object(upgrade,'build_package_set_manifest',return_value=package), \
                  patch.object(upgrade,'verify_apk_signature'):
                 with self.assertRaisesRegex(ValueError,'fewer than three|validation failed'):
                     upgrade.prepare_client(archive,jar,stage,anchor=self.anchor,expected_version='1.0.6',previous_code=10059)
@@ -310,20 +328,46 @@ class RelocatedBindingTests(unittest.TestCase):
     def test_intake_wrong_version_signer_and_failed_crypto_signature_leave_current_untouched(self):
         from tools import jp_client_upgrade as upgrade
         from tools.jp_phone_inputs import JP_CERTIFICATE_SHA256
-        archive=self.make_archive();jar=self.root/'verifier';jar.write_bytes(b'fixture')
-        package={'packageName':'com.bushiroad.sirius','certificateSha256':JP_CERTIFICATE_SHA256,
-                 'versionName':'1.0.6','versionCode':10060,'packageSetSha256':'a'*64,'splits':[]}
+        jar=self.root/'verifier';jar.write_bytes(b'fixture')
         original=self.metadata.read_bytes()
-        for i,changes in enumerate(({'versionName':'1.0.5'},{'versionName':'1.0.7'},
-                                     {'versionCode':10059},{'certificateSha256':'0'*64},{})):
+        cases = [({'version':'1.0.5'}, 'package_mirror_lagging'),
+                 ({'version':'1.0.7'}, 'package_version_mismatch'),
+                 ({'code':10059}, 'package_mirror_lagging'),
+                 ({'version':'1.0.5', 'package':'wrong.app'}, 'package_identity_mismatch'),
+                 ({'version':'1.0.5', 'certificate':'0'*64}, 'package_identity_mismatch'),
+                 ({'signature':False}, 'package_identity_mismatch'),
+                 ({'version':'1.0.5', 'signature':False}, 'package_identity_mismatch')]
+        for i,(changes, reason) in enumerate(cases):
+            certificate = changes.pop('certificate', JP_CERTIFICATE_SHA256)
+            verifier = Mock(returncode=0 if changes.pop('signature', True) else 1,
+                            stdout=f'verified=true\ncertificateSha256={JP_CERTIFICATE_SHA256}\n')
+            archive=self.make_archive(**changes)
             stage=self.root/str(i);stage.mkdir()
-            with patch.object(upgrade,'JP_METADATA_SHA256',upgrade.file_hash(self.anchor)), \
+            with self.subTest(i=i), patch.object(upgrade,'JP_METADATA_SHA256',upgrade.file_hash(self.anchor)), \
                  patch.object(upgrade,'JP_APKSIG_SHA256',upgrade.file_hash(jar)), \
-                 patch.object(upgrade,'build_package_set_manifest',return_value=dict(package,**changes)), \
-                 patch.object(upgrade,'verify_apk_signature',side_effect=ValueError('signature failed')):
-                with self.assertRaises(ValueError):
+                 patch('tools.resource_pipeline.package_intake.certificate_sha256_from_apk', return_value=certificate), \
+                 patch('tools.global_remote_sync.subprocess.run', return_value=verifier):
+                with self.assertRaises(ValueError) as caught:
                     upgrade.prepare_client(archive,jar,stage,anchor=self.anchor,expected_version='1.0.6',previous_code=10059)
+                self.assertEqual(caught.exception.reason_code, reason)
             self.assertEqual(self.metadata.read_bytes(),original)
+
+    def test_missing_duplicate_and_unknown_manifest_roles_fail_closed(self):
+        from tools import jp_client_upgrade as upgrade
+        from tools.resource_pipeline.package_intake import PackageIntakeError
+        jar=self.root/'verifier';jar.write_bytes(b'fixture')
+        for i, roles in enumerate(((None, 'UnityDataAssetPack'), (None, None, 'config.arm64_v8a'),
+                                    (None, 'UnityDataAssetPack', 'UnityDataAssetPack'),
+                                    (None, 'config.unknown', 'config.arm64_v8a'))):
+            archive = self.make_archive(roles=roles)
+            stage=self.root/str(i);stage.mkdir()
+            with self.subTest(roles=roles), patch.object(upgrade,'JP_METADATA_SHA256',upgrade.file_hash(self.anchor)), \
+                 patch.object(upgrade,'JP_APKSIG_SHA256',upgrade.file_hash(jar)), \
+                 patch.object(upgrade,'verify_apk_signature') as signature:
+                with self.assertRaises((PackageIntakeError, ValueError)) as caught:
+                    upgrade.prepare_client(archive,jar,stage,anchor=self.anchor,expected_version='1.0.6',previous_code=10059)
+                self.assertEqual(caught.exception.reason_code, 'package_layout_changed')
+                signature.assert_not_called()
 
 
 class ReplacementTests(unittest.TestCase):

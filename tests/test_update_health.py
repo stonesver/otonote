@@ -1,4 +1,6 @@
 import datetime as dt
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,7 +10,9 @@ from unittest.mock import patch
 from tools import update_health as health
 from deploy.admin.export_ranking_health import export as export_ranking
 from tools import r2_run_record as records
-from backend.admin.update_health import read_health
+from tools.client_compatibility import DETAIL_CODES, REASONS, diagnostic_fields
+from backend.admin.node import profile_state
+from backend.admin.update_health import CLIENT_DETAILS, CLIENT_REASONS, read_health
 from tests.test_r2_content import MemoryBucket
 
 class HealthTests(unittest.TestCase):
@@ -165,6 +169,104 @@ class HealthTests(unittest.TestCase):
         export_ranking(source, target)
         self.assertEqual(json.loads(target.read_text()), {'status': 'unavailable'})
 
+    def test_public_site_receipt_is_opt_in_and_separate_from_origin_and_alerts(self):
+        def sample(origin=None):
+            return health.sample(MemoryBucket(), self.root/'absent', self.root/'absent', self.root,
+                                 4000, self.now, site_origin=origin)
+
+        with patch.object(health, 'HTTPSConnection') as connect:
+            previous = sample()
+            self.assertNotIn('siteDelivery', health.advance(previous, {}, self.now)[0])
+            for invalid in ('http://site.test', 'https://user@site.test', 'https://site.test/path',
+                            'https://site.test?query', 'https://site.test#fragment', 'https://site.test:bad'):
+                self.assertEqual(sample(invalid)['siteDelivery'], {})
+            connect.assert_not_called()
+
+            other = {'schemaVersion': 1, 'manifest': '/content/releases/' + 'b'*24 + '/manifest.json',
+                     'sha256': 'd'*64}
+            pointer = {'schemaVersion': 1, 'manifest': '/content/releases/' + 'a'*24 + '/manifest.json',
+                       'sha256': 'c'*64, 'libraryPointers': {'jp': other}}
+            vector = json.dumps(pointer['libraryPointers'], separators=(',', ':'))
+            pair = 'e'*24 + '-' + health.digest(('a'*24 + vector).encode())[:24]
+            response = io.BytesIO(json.dumps({'schemaVersion': 1, 'region': 'global', 'codeId': 'e'*24,
+                                              'pair': pair, 'pointer': pointer, 'extra': 'private'}).encode())
+            response.headers = {'X-OurNotes-Delivery': 'static-assets'}
+            response.status = 200
+            connection = connect.return_value
+            connection.getresponse.side_effect = [response, TimeoutError('private')]
+            observed = sample('https://site.test')
+            self.assertEqual([call.args for call in connection.request.call_args_list],
+                             [('GET', '/site-status/global.json'), ('GET', '/site-status/jp.json')])
+            self.assertEqual(observed['conditions'], previous['conditions'])
+            self.assertEqual(observed['delivery'], previous['delivery'])
+            report, _ = health.advance(observed, {}, self.now)
+            self.assertNotIn('private', json.dumps(report))
+            report['siteDelivery']['global']['extra'] = 'private'
+            report['siteDelivery']['jp'] = {'releaseId': 'private'}
+            health.write_atomic(self.root/'update-health.json', report)
+            with patch('backend.admin.update_health.time.time', return_value=self.now):
+                self.assertEqual(read_health(self.root)['siteDelivery'], {
+                    'global': {'releaseId': 'a'*24, 'manifestSha256': 'c'*64, 'renderPair': pair,
+                               'library': {'releaseId': 'b'*24, 'manifestSha256': 'd'*64}}})
+
+    def test_public_site_rejects_redirect_origin_fallback_oversize_and_invalid_receipt(self):
+        pointer = {'schemaVersion': 1, 'manifest': '/content/releases/' + 'a'*24 + '/manifest.json',
+                   'sha256': 'b'*64}
+        receipt = {'schemaVersion': 1, 'region': 'global', 'codeId': 'c'*24,
+                   'pair': 'c'*24 + '-' + 'a'*24, 'pointer': pointer}
+        for change in ({'schemaVersion': 2}, {'region': 'jp'}, {'codeId': 'e'*24},
+                       {'pair': 'c'*24 + '-' + 'd'*24}, {'pointer': {**pointer, 'sha256': 'bad'}},
+                       {'pointer': {**pointer, 'manifest': '/private/manifest.json'}}):
+            with self.assertRaises(ValueError):
+                health.site_receipt({**receipt, **change}, 'global')
+        for status, header, padding in ((302, 'static-assets', 0), (200, None, 0), (200, 'static-assets', 300000)):
+            with patch.object(health, 'HTTPSConnection') as connect:
+                response = io.BytesIO(json.dumps(receipt).encode() + b' ' * padding)
+                response.status = status
+                response.headers = {'X-OurNotes-Delivery': header, 'Location': 'https://elsewhere.test/'}
+                connect.return_value.getresponse.side_effect = [response, OSError()]
+                self.assertEqual(health.site_delivery('https://site.test'), {})
+                self.assertEqual(connect.call_count, 2)
+
+    def test_ranking_and_disk_summary_track_the_sample_without_exposing_raw_rows(self):
+        path = self.root / 'ranking.json'
+        for status, paused, expected, alert in (
+                ('complete', False, 'complete', None), ('waiting', False, 'waiting', None),
+                ('running', False, 'running', 'ranking_stale'), ('failed', False, 'failed', 'ranking_stale'),
+                ('waiting', True, 'paused', 'ranking_paused')):
+            with self.subTest(status=status, paused=paused):
+                stamp = self.now - 880
+                health.write_atomic(path, {'status': status, 'paused': paused, 'account': 'private',
+                                           'observedAt': dt.datetime.fromtimestamp(stamp, dt.timezone.utc).isoformat()})
+                os.utime(path, (self.now, self.now))
+                observed = health.sample(MemoryBucket(), self.root / 'absent', path, self.root, 4000, self.now)
+                report, _ = health.advance(observed, {}, self.now)
+                self.assertNotIn('private', json.dumps(report))
+                health.write_atomic(self.root / 'update-health.json', report)
+                with patch('backend.admin.update_health.time.time', return_value=self.now):
+                    view = read_health(self.root)
+                self.assertEqual(view['ranking'], {'status': expected, 'observedAt': stamp})
+                self.assertEqual(view['diskFreeBytes'], observed['diskFreeBytes'])
+                self.assertEqual(view['diskRequiredBytes'], 4000)
+                self.assertEqual([a['code'] for a in view['alerts'] if a['code'].startswith('ranking_')],
+                                 [alert] if alert else [])
+                with patch('backend.admin.update_health.time.time', return_value=self.now + 21):
+                    self.assertEqual(read_health(self.root)['ranking'], {'status': 'unavailable'})
+
+    def test_missing_or_invalid_optional_summaries_do_not_hide_other_health(self):
+        report, _ = health.advance(self.observed, {}, self.now)
+        for key in ('ranking', 'diskFreeBytes', 'diskRequiredBytes'):
+            report.pop(key, None)
+        for extra in ({}, {'ranking': {'status': 'private', 'observedAt': self.now},
+                            'diskFreeBytes': 'private', 'diskRequiredBytes': 1}):
+            health.write_atomic(self.root / 'update-health.json', {**report, **extra})
+            with patch('backend.admin.update_health.time.time', return_value=self.now):
+                view = read_health(self.root)
+            self.assertEqual(view['status'], 'healthy')
+            self.assertEqual(view['ranking'], {'status': 'unavailable'})
+            self.assertNotIn('diskFreeBytes', view)
+            self.assertNotIn('diskRequiredBytes', view)
+
     def test_sampling_cannot_wait_for_long_running_publication_units(self):
         unit = Path(__file__).resolve().parents[1] / 'deploy/admin/ournotes-update-health.service'
         relationships = [line for line in unit.read_text().splitlines() if line.startswith(('After=', 'Requires=', 'Wants='))]
@@ -202,6 +304,147 @@ class HealthTests(unittest.TestCase):
                 codes = {item['id'] for item in result['conditions']}
                 self.assertEqual('jp:schedule_stale' in codes, stale)
                 self.assertEqual('jp:poll_stale' in codes, stale)
+
+
+class ClientHealthTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.now = dt.datetime(2026, 10, 19, 7, 5, tzinfo=dt.timezone.utc)
+        self.profile = {'id': 'content', 'productionSource': 'github-actions-r2', 'stateWorkspace': self.root}
+        self.previous = {}
+
+    def receipt(self, region, run_id, reason=None, detail=None, status='failure', attempt=1, **extra):
+        stage, name = {
+            'resource_layout_changed': ('produce', 'production.json'),
+            'arena_review_required': ('arena', 'arena.json'),
+        }.get(reason, ('production_gate', 'gate-check.json'))
+        if reason:
+            result = {'status': 'blocked', **diagnostic_fields(region, reason, detail), **extra}
+            (self.root/name).write_text(json.dumps(result))
+        return records.build(region, run_id, attempt, 'a'*40, status, {stage: {'outcome': status}},
+                             now=self.now, event='schedule', directory=self.root if reason else None)
+
+    def sample(self, *receipts):
+        bucket = MemoryBucket()
+        for row in receipts:
+            bucket.put_new(records.key(row['region']), json.dumps(row).encode())
+        now = self.now.timestamp()
+        observed = health.sample(bucket, self.root/'absent', self.root/'absent', self.root, 1, now)
+        self.previous, log = health.advance(observed, self.previous, now)
+        self.assertNotRegex(json.dumps([self.previous, log]), 'private[-_]fixture')
+        return self.view()
+
+    def view(self):
+        health.write_atomic(self.root/'update-health.json', self.previous)
+        with patch('backend.admin.update_health.time.time', return_value=self.now.timestamp()):
+            result = profile_state(self.profile)['health']
+        self.assertNotRegex(json.dumps(result), 'private[-_]fixture')
+        return result
+
+    def test_independent_admin_labels_cover_the_producer_contract(self):
+        self.assertEqual({key: row[:2] for key, row in CLIENT_REASONS.items()}, REASONS)
+        self.assertEqual(set(CLIENT_DETAILS), DETAIL_CODES)
+
+    def test_blocked_global_download_and_stale_jp_recommendation_across_versions(self):
+        # #226 HEAD succeeds but GET is blocked. #217 a forced update still recommends the old version.
+        for run_id, version, hint in ((101, '1.3.1', '1.0.5'), (203, '2.4.0', '2.1.9')):
+            rows = (self.receipt('global', run_id, 'package_source_unavailable',
+                                 download=f'private-fixture/{version}/client.apk'),
+                    self.receipt('jp', run_id, 'package_mirror_lagging',
+                                 recommendation=f'private-fixture/{hint}'))
+            first = self.sample(*rows)
+            self.assertEqual(self.sample(*rows)['clientIssues'], first['clientIssues'])
+        self.assertEqual(first['clientIssues']['global']['global:client:package_source_unavailable']['count'], 2)
+        self.assertEqual(first['clientIssues']['jp']['jp:client:package_mirror_lagging']['count'], 2)
+        self.assertEqual(first['runs']['global']['action'], 'retry_next_run')
+        # A different APK or an untrusted replacement cannot be presented as a successful adaptation.
+        rejected = self.sample(self.receipt('global', 204, 'package_version_mismatch', 'version'),
+                               self.receipt('jp', 204, 'package_identity_mismatch', 'signer'))
+        for region in ('global', 'jp'):
+            self.assertEqual(rejected['runs'][region]['action'], 'review')
+            self.assertEqual(len(rejected['clientIssues'][region]), 2)
+
+    def test_only_a_confirmed_new_package_reports_an_adaptation(self):
+        # #217 stale hints are not evidence of an upgrade. Only the recorded replacement counts.
+        def package(version):
+            return hashlib.sha256(version.encode()).hexdigest()
+
+        for run_id, (old, new) in enumerate((('1.0.5', '1.0.6'), ('2.1.9', '2.2.0'), ('2.2.0', '2.2.0')), 1):
+            light = {'status': 'needs_full', 'region': 'jp', **diagnostic_fields('jp', 'client_update_required'),
+                     'clientSha256': package(old), 'recommendation': old}
+            receipt = {'status': 'recorded', 'region': 'jp', 'clientSha256': package(new)}
+            (self.root/'light-check.json').write_text(json.dumps(light))
+            (self.root/'gate-record.json').write_text(json.dumps(receipt))
+            row = records.build('jp', run_id, 1, 'a'*40, 'success', {'receipt': {'outcome': 'success'}},
+                                now=self.now, event='schedule', directory=self.root)
+            view = self.sample(row)
+            self.assertEqual(view['runs']['jp'].get('action'), 'auto_adapted' if old != new else None)
+            self.assertNotIn(package(new), json.dumps(view))
+        self.assertEqual(view['clientIssues']['jp']['jp:client:client_update_required']['count'], 2)
+
+    def test_dedicated_item_bundles_and_ambiguous_catalog_in_both_regions(self):
+        # #119 changed texture addresses and bundle IDs can share a diagnosis across releases.
+        for run_id, version, item in ((301, '1.2.0', 31), (402, '1.4.0', 57)):
+            view = self.sample(*(self.receipt(region, run_id, 'resource_layout_changed', 'bundle',
+                                              path=f'private-fixture/{version}/Image/Campaign/{item}')
+                                 for region in ('global', 'jp')))
+        for region in ('global', 'jp'):
+            self.assertEqual(view['runs'][region]['action'], 'review')
+            key = f'{region}:resource:resource_layout_changed:bundle'
+            self.assertEqual(view['runs'][region]['issueKey'], key)
+            self.assertEqual(view['clientIssues'][region][key]['count'], 2)
+        ambiguous = self.sample(self.receipt('global', 402, 'resource_layout_changed', 'catalog', attempt=2),
+                                self.receipt('jp', 403, 'client_update_required'))
+        self.assertEqual(ambiguous['runs']['global']['action'], 'review')
+        self.assertEqual(ambiguous['clientIssues']['global']['global:resource:resource_layout_changed:catalog']['count'], 1)
+        self.assertEqual(len(ambiguous['clientIssues']['global']), 2)
+        self.assertEqual(ambiguous['runs']['jp']['action'], 'upgrade')
+
+    def test_running_retry_keeps_the_last_arena_failure_without_counting_it_again(self):
+        failure = self.receipt('global', 1, 'arena_review_required', 'table_digest')
+        self.sample(failure)
+        retry = records.build('global', 2, 1, 'a'*40, 'running', {}, previous=failure, now=self.now)
+        view = self.sample(retry)
+        self.assertEqual(view['runs']['global']['failedStage'], 'arena')
+        self.assertEqual(view['runs']['global']['action'], 'review')
+        self.assertEqual(view['clientIssues']['global']['global:arena:arena_review_required:table_digest']['count'], 1)
+
+    def test_old_unknown_and_unconfirmed_diagnoses_never_reuse_success(self):
+        view = self.sample(self.receipt('global', 1, status='success'),
+                           self.receipt('jp', 1, 'unknown_client_contract'))
+        self.assertNotIn('reasonCode', view['runs']['global'])
+        self.assertEqual(view['runs']['jp']['action'], 'review')
+        for status in ('failure', 'running', 'cancelled', 'skipped', 'success'):
+            with self.subTest(status=status):
+                self.previous['runs']['global'].update(status=status, reasonCode='client_update_required',
+                                                       action='auto_adapted', issueKey='global:client:client_update_required')
+                self.assertNotIn('action', self.view()['runs']['global'])
+        self.assertNotIn('action', self.sample(self.receipt('jp', 2, status='success'))['runs']['jp'])
+
+    def test_malformed_diagnostics_are_filtered_on_both_sides_of_the_health_file(self):
+        for extra in ({'reasonCode': 'private-fixture'}, {'action': 'private-fixture'},
+                      {'detailCode': 'private_fixture', 'issueKey': 'jp:client:package_layout_changed:private_fixture'},
+                      {'issueKey': 'global:client:package_layout_changed'}, {'issueKey': 'private-fixture'},
+                      {'reasonCode': ['private-fixture']}):
+            with self.subTest(extra=extra):
+                row = self.receipt('jp', 1, 'package_layout_changed') | extra
+                self.sample(row)
+                self.previous['runs']['jp'] = row
+                self.previous['clientSamples'] = {'jp': [{'runId': 1, 'attempt': 1, 'issueKey': 'private-fixture'}]}
+                view = self.view()
+                self.assertEqual(view['runs']['jp']['status'], 'failure')
+                self.assertNotIn('action', view['runs']['jp'])
+                self.assertFalse(view['clientIssues']['jp'])
+                self.assertNotIn('global:client:', json.dumps(view))
+
+    def test_diagnostic_window_is_bounded_and_expires_with_the_sample(self):
+        for run_id in range(1, 23):
+            view = self.sample(self.receipt('jp', run_id, 'master_schema_changed', 'cards'))
+        self.assertEqual(view['clientIssues']['jp']['jp:master:master_schema_changed:cards']['count'], 20)
+        self.now += dt.timedelta(seconds=361)
+        self.assertEqual(self.view(), {'status': 'unavailable'})
 
 
 class WorkerHealthTests(unittest.TestCase):

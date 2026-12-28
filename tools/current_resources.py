@@ -8,8 +8,17 @@ import shutil
 import tempfile
 import zipfile
 
+from tools.content_master import MasterSchemaError, current_rows
 from tools.global_remote_sync import acquire, file_hash, read_json, write_json, remote_path
 from tools.resource_pipeline.catalog_adapter import CatalogAdapter
+
+
+class ResourceLayoutError(ValueError):
+    reason_code = 'resource_layout_changed'
+
+    def __init__(self, problem, feature='catalog'):
+        self.detail_code = feature
+        super().__init__(f'{feature}: {problem}')
 
 
 class CurrentResources:
@@ -55,7 +64,19 @@ class CurrentResources:
             self.index_source(root)
 
     def rows(self, name):
-        return read_json(self.master / (name + '.json'))['_allData']
+        try:
+            document = read_json(self.master / (name + '.json'))
+        except FileNotFoundError as exc:
+            raise MasterSchemaError(name, '_allData', 'is missing') from exc
+        return current_rows(name, document)
+
+    def check_projection_tables(self):
+        # These tables are consumed only in the candidate compiler subprocess.
+        # Report their schema errors to the producer while the cause is available.
+        for name in ('MasterEventEffect', 'MasterChallengeMusic',
+                     'MasterStoryHomeSpotTapTalkEpisode', 'MasterStoryLiveResultEpisode'):
+            if (self.master / (name + '.json')).is_file():
+                self.rows(name)
 
     def index_source(self, root):
         if (root / 'capture.json').is_file():
@@ -90,21 +111,27 @@ class CurrentResources:
     def locate(self, key, resource_type=None):
         rows = self.by_key.get(key, [])
         if resource_type: rows = [r for r in rows if r.resource_type == resource_type]
-        unique = {(r.internal_id, r.dependencies, r.provider_id): r for r in rows}
-        if len(unique) != 1: raise ValueError('missing or ambiguous current catalog entry: ' + key)
+        unique = {(r.internal_id, r.dependencies, r.provider_id, r.resource_type): r for r in rows}
+        if len(unique) != 1: raise ResourceLayoutError('missing or ambiguous current catalog entry')
         return next(iter(unique.values()))
 
     def prefix(self, prefix):
         found = [loc for name, loc in self.locations.items() if name.startswith(prefix)
                  and re.fullmatch('[a-f0-9]{32}\\.bundle', name[len(prefix):])]
-        if len(found) != 1: raise ValueError('no unique resource for ' + prefix)
+        if len(found) != 1: raise ResourceLayoutError('no unique resource for legacy prefix')
         return found[0]
 
-    def bundle_for(self, key):
-        loc = self.locate(key)
-        found = [self.locate(name) for name in loc.dependencies if name.endswith('.bundle')]
-        if len(found) != 1: raise ValueError('no unique resource dependency for ' + key)
-        return found[0]
+    def bundle_for(self, loc):
+        if isinstance(loc, str):
+            loc = self.locate(loc)
+        names = [name for name in loc.dependencies if name.endswith('.bundle')]
+        if len(names) != 1:
+            raise ResourceLayoutError('missing or ambiguous texture dependency' if loc.resource_type == 'UnityEngine.Texture2D'
+                                      else 'missing or ambiguous asset dependency')
+        bundle = self.locate(names[0])
+        if bundle.resource_type.rsplit('.', 1)[-1] not in ('IAssetBundleResource', 'AssetBundle', 'Bundle', 'bundle'):
+            raise ResourceLayoutError('resource dependency is not an asset bundle')
+        return bundle
 
     def get(self, loc):
         name = loc.primary_key
@@ -182,15 +209,13 @@ class CurrentResources:
     def texture(self, loc, container):
         env = self.environment(loc.primary_key)
         matches = [obj for path, obj in env.container.items() if path == container and obj.type.name == 'Texture2D']
-        if len(matches) != 1: raise ValueError('missing unique image object: ' + container)
+        if len(matches) != 1: raise ResourceLayoutError('missing unique image object', 'images')
         obj = matches[0]
         return obj, obj.read()
 
     def image(self, reference):
         loc = self.locate(reference, 'UnityEngine.Texture2D')
-        bundles = [self.locate(n) for n in loc.dependencies if n.endswith('.bundle')]
-        if len(bundles) != 1: raise ValueError('ambiguous texture dependency: ' + reference)
-        return self.texture(bundles[0], loc.internal_id)
+        return self.texture(self.bundle_for(loc), loc.internal_id)
 
     def save_receipts(self, path):
         write_json(path, {'catalogSha256': self.report['catalogSha256'], 'downloadedBytes': self.downloaded,

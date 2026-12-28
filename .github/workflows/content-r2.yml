@@ -97,7 +97,7 @@ jobs:
       OURNOTES_MASTER_KEY_HEX: ${{ secrets.OURNOTES_MASTER_KEY_HEX }}
       OURNOTES_MASTER_IV_HEX: ${{ secrets.OURNOTES_MASTER_IV_HEX }}
       OURNOTES_UPDATE_IMAGE: ${{ vars.OURNOTES_UPDATE_IMAGE }}
-      OURNOTES_ARENA_REVIEW_BUNDLE_SHA256: ${{ matrix.region == 'global' && vars.OURNOTES_ARENA_REVIEW_BUNDLE_SHA256 || '' }}
+      OURNOTES_ARENA_REVIEW_BUNDLE_SHA256: ${{ (matrix.region == 'global' && vars.OURNOTES_ARENA_REVIEW_BUNDLE_SHA256) || (matrix.region == 'jp' && vars.OURNOTES_JP_ARENA_REVIEW_BUNDLE_SHA256) || '' }}
       GLOBAL_STATE_PATHS: ${{ vars.R2_GLOBAL_STATE_PATHS }}
       GLOBAL_CONFIG_PATH: ${{ vars.R2_GLOBAL_CONFIG_PATH }}
       GLOBAL_DECODER_PROFILE_PATH: ${{ vars.R2_GLOBAL_DECODER_PROFILE_PATH }}
@@ -437,10 +437,13 @@ jobs:
               output.write('publicStatus=' + result['status'] + '\n')
           PY
       - name: Load optional digest-pinned Arena review
-        if: matrix.region == 'global' && steps.light_gate.outputs.skip != 'true' && steps.production_gate.outputs.skip != 'true' && env.OURNOTES_ARENA_REVIEW_BUNDLE_SHA256 != ''
+        id: arena
+        if: steps.light_gate.outputs.skip != 'true' && steps.production_gate.outputs.skip != 'true' && env.OURNOTES_ARENA_REVIEW_BUNDLE_SHA256 != ''
         run: |
-          python -m tools.arena_review_inputs --root "$STABLE_ROOT" \
-            --bundle-sha256 "$OURNOTES_ARENA_REVIEW_BUNDLE_SHA256" --github-env "$GITHUB_ENV" --renew-unchanged
+          args=()
+          if [[ "$REGION" == global ]]; then args+=(--renew-unchanged); fi
+          python -m tools.arena_review_inputs --root "$STABLE_ROOT" --region "$REGION" \
+            --bundle-sha256 "$OURNOTES_ARENA_REVIEW_BUNDLE_SHA256" --github-env "$GITHUB_ENV" "${args[@]}" > "$RUNNER_TEMP/arena.json"
       - name: Produce and seal local content
         id: produce
         if: steps.light_gate.outputs.skip != 'true' && steps.production_gate.outputs.skip != 'true'
@@ -453,10 +456,13 @@ jobs:
           set -euo pipefail
           cd "$STABLE_ROOT"
           store="$(cat "$RUNNER_TEMP/content-store")"
+          # Pass only the compiler's bounded failure report back to the parent producer.
+          compile_result="$(mktemp "$STABLE_ROOT/output/tmp/compile-result.XXXXXX")"
           # The image and the private inputs are provisioned separately; neither is fabricated in CI.
           common=(--rm --user "$(id -u):$(id -g)" --workdir "$STABLE_ROOT"
                   --mount "type=bind,source=$STABLE_ROOT,target=$STABLE_ROOT"
                   --env "TMPDIR=$STABLE_ROOT/output/tmp" --env HOME=/tmp --env OURNOTES_ARENA_REVIEW_BUNDLE_SHA256 --env OURNOTES_ARENA_REVIEW_PATH --env OURNOTES_ARENA_REVIEW_SHA256 --env GITHUB_SHA
+                  --env REGION --env "OURNOTES_R2_COMPILE_RESULT=$compile_result"
                   --env OURNOTES_CRI_KEY
                   --env OURNOTES_MASTER_SALT_HEX --env OURNOTES_MASTER_KEY_HEX
                   --env OURNOTES_MASTER_IV_HEX)
@@ -540,7 +546,7 @@ jobs:
           store="$(cat "$RUNNER_TEMP/content-store")"
           python -m tools.r2_production_gate record --root "$STABLE_ROOT" --region "$REGION" \
             --probe "$RUNNER_TEMP/gate-probe.json" --production "$RUNNER_TEMP/production.json" \
-            --upload "$RUNNER_TEMP/upload.json" --store "$store"
+            --upload "$RUNNER_TEMP/upload.json" --store "$store" > "$RUNNER_TEMP/gate-record.json"
       - name: Retain the successful JP working set
         id: retention
         if: env.REGION == 'jp' && steps.light_gate.outputs.skip != 'true' && steps.production_gate.outputs.skip != 'true'
@@ -619,4 +625,4 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
           RUN_STEPS: ${{ toJSON(steps) }}
-        run: python -m tools.r2_run_record --status "$JOB_STATUS"
+        run: python -m tools.r2_run_record --status "$JOB_STATUS" --directory "$RUNNER_TEMP"

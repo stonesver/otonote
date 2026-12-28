@@ -67,7 +67,7 @@ def load_plan(path: Path) -> list[dict]:
     return entries
 
 
-def check_environment(entry: dict, root: Path = ROOT) -> dict:
+def check_environment(entry: dict, root: Path = ROOT, *, require_production=False) -> dict:
     report = {'environment': entry['id'], 'status': 'passed', 'checks': [], 'tableRows': {}}
 
     def check(name, status, detail):
@@ -114,12 +114,19 @@ def check_environment(entry: dict, root: Path = ROOT) -> dict:
             except (OSError, ValueError, TypeError, AttributeError, GoldenError) as exc:
                 check('input_parse', 'failed', str(exc))
     statuses = {check['status'] for check in report['checks']}
-    if entry.get('arenaReview') and not ({'failed', 'external_gate'} & statuses):
-        from tools.arena_content import read_arena_review
+    if (entry.get('arenaReview') or require_production) and not ({'failed', 'external_gate'} & statuses):
+        from tools.arena_content import ReviewRenewalRequired, read_arena_review
+        # Run in the producer before launching the compiler subprocess. Its
+        # exit code alone cannot preserve the review reason for operations.
         try:
-            read_arena_review(entry, root)
-            check('arena_review', 'passed', 'review identity and bytes verified')
+            detail = {}
+            if read_arena_review(entry, root, report=detail) is not None:
+                check('arena_review', 'passed', detail or 'review identity and bytes verified')
         except (OSError, ValueError, KeyError, TypeError) as exc:
+            if require_production and not entry.get("arenaReview"):
+                if isinstance(exc, ReviewRenewalRequired):
+                    raise
+                raise ReviewRenewalRequired('invalid pinned Arena input', 'review_binding') from None
             check('arena_review', 'failed', str(exc))
         statuses = {check['status'] for check in report['checks']}
     if entry.get('musicAudioInputs') and not ({'failed', 'external_gate'} & statuses):
@@ -151,7 +158,8 @@ def inspect_plan(path: Path, *, root: Path = ROOT, environments: list[str] | Non
     if require_production:
         if any(entry['channel'] != 'production' for entry in entries if entry['id'] in selected):
             raise PreflightError('production readiness requires production inputs')
-    results = [check_environment(entry, root) for entry in entries if entry['id'] in selected]
+    results = [check_environment(entry, root, require_production=require_production)
+               for entry in entries if entry['id'] in selected]
     statuses = {result['status'] for result in results}
     return {'schemaVersion': 1, 'status': 'failed' if 'failed' in statuses else 'external_gate' if 'external_gate' in statuses else 'passed',
             'environments': results, 'scope': 'offline_input_integrity', 'publicationReady': False,

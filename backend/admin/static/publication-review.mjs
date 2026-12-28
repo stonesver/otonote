@@ -9,17 +9,21 @@ const kinds = {bands:'乐队', characters:'角色', memberCards:'成员卡', sup
 const scopes = {'global-hmt':'港澳台', 'global-kr':'韩服', 'global-en':'EN', jp:'日服'};
 const displayTime = stamp => new Date(stamp * 1000).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai', hour12:false});
 
-function reviewStatusText(row) {
+export function reviewStatusText(row) {
+  if (!row) return '暂无批次';
   if (!row.summary.items || row.status === 'stale') return statuses[row.status] || '状态未知';
   if (row.summary.processing) return '审核决定处理中';
   const rows = Object.values(row.summary.items);
   const count = state => rows.filter(item => item.state === state).length;
-  const parts = [`待审核 ${count('pending')} 项`];
+  const parts = [];
+  const pending = count('pending');
+  if (pending) parts.push(`待审核 ${pending} 项`);
+  if (row.remaining === 'pending') parts.push('通用资料待审');
   for (const [state, label] of [['held','已暂缓'], ['scheduled','已定时'], ['withdrawing','撤回中']]) {
     const total = count(state);
     if (total) parts.push(`${label} ${total} 项`);
   }
-  return parts.join(' · ');
+  return parts.join(' · ') || '暂无待处理内容';
 }
 
 const reviewStates = {new:'新增待审', update:'更新待审', published:'已公开', held:'已暂缓', scheduled:'已定时', withdrawing:'撤回中'};
@@ -72,6 +76,13 @@ export function releaseSelection(items, selected, action = 'publish') {
   return {updates, releasing, closure:[...closure], held:updates.filter(item => item.state === 'held')};
 }
 
+export function showPublished(nodeId, profileId, region) {
+  const key = `${nodeId}:${profileId}:${region}`;
+  filters.set(key, {kind:'', state:'published', query:''});
+  const batch = batches.get(key);
+  if (batch) batch.enabled = false;
+}
+
 function itemPicker(items, identity, viewKey, el, remaining, allowlist) {
   const wrapper = el('div', null, 'review-finder');
   const entries = Object.keys(items).sort().map(key => items[key]);
@@ -84,7 +95,8 @@ function itemPicker(items, identity, viewKey, el, remaining, allowlist) {
   categories.setAttribute('role', 'group');
   categories.setAttribute('aria-label', '内容分类');
   const categoryButtons = new Map();
-  for (const [kind, name] of [['','全部'], ['events','活动'], ['memberCards','成员卡'], ['supportCards','留影'], ['musicTracks','歌曲'], ['stories','剧情']]) {
+  for (const [kind, name] of [['','全部'], ['events','活动'], ['memberCards','成员卡'], ['supportCards','留影'], ['musicTracks','歌曲'], ['stories','剧情'], ['bands','乐队'], ['characters','角色']]) {
+    if (kind && kind !== filter.kind && !entries.some(item => item.kind === kind)) continue;
     const button = el('button', name); button.type = 'button';
     button.addEventListener('click', () => { filter.kind = kind; render(); });
     categoryButtons.set(kind, button); categories.append(button);
@@ -122,6 +134,7 @@ function itemPicker(items, identity, viewKey, el, remaining, allowlist) {
     const query = normalize([item.id, item.name, ...groupNames].join(' '));
     const members = item.kind === 'events' ? entries.filter(entry => entry.groups.includes(item.id)) : [];
     const states = members.length ? members.map(reviewState) : [stateKey];
+    if (item.visible && !states.includes('published')) states.push('published');
     const pendingChildren = members.filter(entry => entry.id !== item.id && entry.state !== 'published').length;
     const suffix = pendingChildren ? ` · 组内待处理 ${pendingChildren} 项` : '';
     const value = 'item-' + index;
@@ -226,7 +239,9 @@ function itemPicker(items, identity, viewKey, el, remaining, allowlist) {
     syncSelection();
   });
   clear.addEventListener('click', () => { batch.selected.clear(); syncSelection(); });
-  wrapper.append(categories, fields, batchControls, count, picker, batchResults, selection); render();
+  const tools = el('div', null, 'review-tools');
+  tools.append(count, batchControls);
+  wrapper.append(categories, fields, tools, picker, batchResults, selection); render();
   return {wrapper, picker, batch, selectedItems};
 }
 
@@ -254,42 +269,43 @@ function renderOpening(host, item, group, items, el) {
   if (!group && item.state === 'scheduled' && item.at) fact('已定时发布', displayTime(item.at) + '（北京时间）');
 }
 
-export function renderPublicationReview({node, profile, enabled, el, api, status, refresh, confirm}) {
+export function renderPublicationReview({node, profile, region, enabled, el, api, status, refresh, confirm}) {
   const section = el('section', null, 'content-review');
-  section.append(el('h4', '公开前审核'));
+  const title = el('div', null, 'review-title');
+  title.append(el('h3', `${region === 'global' ? '国际服' : '日服'} · 公开前审核`));
+  section.append(title);
   const reviews = profile.health?.status === 'unavailable' ? null : profile.health?.publicationReviews;
   if (!reviews || reviews.status !== 'ready') {
     section.append(el('p', reviews?.status === 'disabled' ? '尚未启用发布审核。' : '审核状态暂不可用，请刷新或检查健康采样。', 'caption'));
     return section;
   }
-  section.append(el('p', '活动整组和独立条目均可多选。正式公开时间须覆盖下列区服，按北京时间填写。', 'caption'));
-  for (const region of ['global', 'jp']) {
-    const row = reviews.regions?.[region];
-    const card = el('section', null, 'delivery-region');
-    card.append(el('h4', region === 'global' ? 'Global 国际服' : 'JP 日服'));
-    if (!row) { card.append(el('p', '暂无待审批次。')); section.append(card); continue; }
-    card.append(el('strong', reviewStatusText(row)), el('p', row.contentReleaseId));
-    card.append(el('p', `适用区服：${row.serverScopes.map(scope => scopes[scope] || scope).join('、')}`, 'caption'));
+  const row = reviews.regions?.[region];
+  if (row) {
+    title.append(el('span', `适用区服 · ${row.serverScopes.map(scope => scopes[scope] || scope).join('、')}`));
+    const card = el('div', null, 'review-body');
+    section.append(card);
     if (row.publishAt !== null) card.append(el('p', `已确认公开时间：${displayTime(row.publishAt)}（北京时间）`));
-    const summary = el('details'); summary.dataset.disclosure = `${node.id}:review:${region}`;
-    summary.append(el('summary', `批次变更（对比上一版本）· ${row.summary.changedProjectionCount} 份资料变化`));
+    const summary = el('details', null, 'review-summary'); summary.dataset.disclosure = `${node.id}:review:${region}`;
+    summary.append(el('summary', `批次变更 · ${row.summary.changedProjectionCount} 份资料`),
+      el('p', row.contentReleaseId, 'delivery-version'));
     for (const item of row.summary.entities) {
       summary.append(el('p', `${kinds[item.kind] || item.kind}：新增 ${item.added} 项${item.names.length ? ' · ' + item.names.join('、') : ''}${item.added > item.names.length ? ' 等' : ''}`));
     }
     summary.append(el('p', '新增数按批次生成时统计，包含随后已公开的条目。', 'caption'));
     const files = el('ul');
     for (const name of row.summary.changedProjections) files.append(el('li', name));
-    summary.append(files, el('small', `批次 ${row.publication} · ${row.releaseId}`)); card.append(summary);
+    summary.append(files, el('small', `批次 ${row.publication} · ${row.releaseId}`)); section.append(summary);
     if (row.status === 'stale') card.append(el('p', '请基于当前线上版本重新准备候选后审核。', 'caption'));
     const items = row.summary.items;
-    if (items && row.remaining === 'pending') card.append(el('p', '本批其余通用资料尚未放行。', 'caption'));
     if (['pending', 'scheduled', 'held'].includes(row.status) || (items && row.status === 'published')) {
       const identity = `${node.id}:${region}:${row.publication}:${row.revision}`;
       const controls = items ? itemPicker(items, identity, `${node.id}:${profile.id}:${region}`, el, row.remaining, row.summary.allowlist) : null;
       const picker = controls?.picker;
-      if (controls) card.append(controls.wrapper);
+      const workspace = el('div', null, controls ? 'review-workspace' : '');
+      card.append(workspace);
+      if (controls) workspace.append(controls.wrapper);
       const panel = el('section', null, 'review-publish-panel');
-      const heading = el('h5'), badge = el('span', '', 'review-selected-state');
+      const heading = el('h4'), badge = el('span', '', 'review-selected-state');
       const header = el('div', null, 'review-selected-heading'); header.append(heading, badge);
       const facts = el('dl', null, 'review-opening');
       const label = el('label', '网站定时发布时间（北京时间）');
@@ -312,7 +328,7 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
       const message = el('p', '', 'caption'); message.setAttribute('role', 'status');
       actions.append(immediate);
       const canWrite = enabled && node.canPublish;
-      if (!canWrite) message.textContent = '当前账号或工作台尚未开放发布审核操作。';
+      if (!canWrite) message.textContent = '当前为只读模式，审核操作未开放。';
       else if (submitted.has(identity)) message.textContent = submitted.get(identity);
       const ordered = items ? Object.keys(items).sort() : [];
       function releaseDetails(action) {
@@ -391,7 +407,11 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
       if (row.summary.allowlist) choices.push(['withdraw-cover', '撤回曲封贴纸'], ['allow-cover', '恢复曲封贴纸']);
       for (const [action, text] of row.summary.processing ? [['process','重试已保存的审核决定'], ['cancel','取消未生效的决定']] : choices) {
         const button = el('button', text); button.type = 'button';
-        const update = () => { button.disabled = !canWrite || submitted.has(identity) || !applicable(action); };
+        const update = () => {
+          const available = applicable(action);
+          button.disabled = !canWrite || submitted.has(identity) || !available;
+          if (action === 'withdraw' || coverAction(action)) button.hidden = !available;
+        };
         update();
         picker?.addEventListener('change', update);
         controls?.wrapper.addEventListener('input', update);
@@ -449,9 +469,8 @@ export function renderPublicationReview({node, profile, enabled, el, api, status
         button.dataset.action = action;
       }
       panel.append(header, scopeLabel, facts, updateNotice, actions, message);
-      card.append(panel);
+      workspace.append(panel);
     }
-    section.append(card);
-  }
+  } else section.append(el('p', '暂无待审批次。', 'caption'));
   return section;
 }

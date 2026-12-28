@@ -1,8 +1,10 @@
 """Summarize bounded public fields even when a failed step left empty JSON."""
 import argparse
-import json
 import math
+import os
 from pathlib import Path
+
+from tools.client_compatibility import confirmed_upgrade, read_result, result_fields
 
 
 FILES = (
@@ -11,13 +13,18 @@ FILES = (
     ('light-check.json', 'Light unchanged gate'),
     ('gate-probe.json', 'Full source probe'),
     ('gate-check.json', 'Verified unchanged gate'),
+    ('arena.json', 'Arena review'),
+    ('production.json', 'Content production'),
+    ('functional.json', 'Functional checks'),
+    ('gate-record.json', 'Production receipt'),
     ('state-restore.json', 'Private state restore'),
     ('state-after.json', 'Private state checkpoint'),
     ('promotion.json', 'Public promotion'),
     ('jp-retention.json', 'JP working set'),
 )
 STATUSES = {'ready', 'needs_full', 'needs_production', 'probed', 'blocked', 'unchanged', 'checkpointed', 'promoted', 'published', 'pruned',
-            'failed', 'skipped', 'uploaded', 'verified', 'complete', 'restored', 'awaiting_review'}
+            'failed', 'skipped', 'uploaded', 'verified', 'complete', 'restored', 'awaiting_review',
+            'verified_private_arena_input', 'content_published', 'built', 'passed', 'recorded'}
 # Never copy arbitrary upstream reason strings into a public Actions summary.
 REASONS = frozenset({
     'private_state_missing', 'private_pointer_changed', 'producer_state_not_seeded',
@@ -45,24 +52,54 @@ METRIC_FIELDS = {
          'sourceVerifySeconds', 'commitSeconds', 'totalSeconds')),
 }
 
-def summarize(directory: Path, job_status: str) -> str:
+
+NEXT_STEPS = {
+    'client_update_required': 'Verify the recommended client through full production.',
+    'package_source_unavailable': 'Retry the package source on the next run.',
+    'package_mirror_lagging': 'Wait for the package mirror to sync and retry on the next run.',
+    'package_version_mismatch': 'Review the package version against the client recommendation.',
+    'package_identity_mismatch': 'Review package identity and signing evidence before use.',
+    'package_layout_changed': 'Have an Agent review the package layout and intake checks.',
+    'resource_layout_changed': 'Have an Agent review the resource layout and extraction rules.',
+    'master_schema_changed': 'Have an Agent review the Master schema and its consumers.',
+    'arena_review_required': 'Review the Arena bindings and approved data scope.',
+    'unknown_client_contract': 'Agent review required to identify the new client contract.',
+}
+
+
+def arena_changes(changes):
+    if not isinstance(changes, dict):
+        return
+    from tools.arena_content import TABLES
+    for key in (*TABLES, 'client', 'probeSha256', 'conditions', 'ranks', 'basePoints', 'rewards'):
+        value = changes.get(key)
+        if value in ('unreferenced_text', 'encoding_only', 'structure_changed', 'references_changed',
+                     'rules_changed', 'reviewed_data_changed', 'referenced_text_changed',
+                     'regional_mismatch', 'client_changed', 'behavior_changed', 'table_digest'):
+            yield f'Arena `{key}` · `{value}`'
+
+
+def summarize(directory: Path, job_status: str, region=None) -> str:
     status = job_status if job_status in {'success', 'failure', 'cancelled', 'skipped'} else 'unknown'
     lines = [f'Workflow result: `{status}`. The Actions run is the last-attempt record.']
+    diagnostic = {}
     for name, label in FILES:
         path = directory/name
         if not path.exists():
             continue
         try:
-            if path.stat().st_size > 1024 * 1024:
-                raise ValueError('oversized result')
-            value = json.loads(path.read_bytes())
-            if not isinstance(value, dict):
-                raise ValueError('invalid result')
+            value = read_result(path)
         except (OSError, ValueError):
             lines.append(f'{label}: `result unavailable`; consult the failing step log.')
             continue
         stage_status = value.get('status')
         lines.append(f'{label}: `{stage_status if isinstance(stage_status, str) and stage_status in STATUSES else "unknown"}`.')
+        if stage_status == 'blocked' and status == 'failure':
+            diagnostic = result_fields(region or value.get('region'), value)
+        elif name == 'gate-record.json' and status == 'success':
+            diagnostic = confirmed_upgrade(directory, region or value.get('region'))
+        if name == 'arena.json' or value.get('reasonCode') == 'arena_review_required':
+            lines.extend(arena_changes(value.get('changes')))
         reason = value.get('reason')
         if isinstance(reason, str) and reason in REASONS:
             lines.append(f'Reason: `{reason}`.')
@@ -82,6 +119,12 @@ def summarize(directory: Path, job_status: str) -> str:
                 number = metrics.get(key)
                 if type(number) in (int, float) and 0 <= number <= 604800 and math.isfinite(number):
                     lines.append(f'{key}: `{number:.3f}`.')
+    if diagnostic:
+        lines.append(' '.join(f'{key}=`{value}`' for key, value in diagnostic.items()))
+        if diagnostic['action'] == 'auto_adapted':
+            lines.append('Full production verified the replacement client.')
+        else:
+            lines.append(NEXT_STEPS[diagnostic['reasonCode']])
     return '\n\n'.join(lines) + '\n'
 
 
@@ -90,7 +133,7 @@ def main():
     parser.add_argument('--directory', type=Path, required=True)
     parser.add_argument('--job-status', required=True)
     args = parser.parse_args()
-    print(summarize(args.directory, args.job_status), end='')
+    print(summarize(args.directory, args.job_status, os.environ.get('REGION')), end='')
 
 
 if __name__ == '__main__':

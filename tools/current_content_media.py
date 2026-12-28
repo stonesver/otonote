@@ -27,9 +27,7 @@ def gallery(resources, output):
                 assets.append({'kind': kind, 'id': row['_id'], 'asset': ref, 'status': 'missing', 'reason': 'not_in_resource_catalog'})
                 continue
             loc = resources.locate(ref, 'UnityEngine.Texture2D')
-            bundles = [resources.locate(n) for n in loc.dependencies if n.endswith('.bundle')]
-            if len(bundles) != 1: raise ValueError('ambiguous gallery dependency')
-            bundle = bundles[0]
+            bundle = resources.bundle_for(loc)
             previous = prior.get((kind, row['_id']))
             if previous and previous.get('bundle') == bundle.primary_key and previous.get('container') == loc.internal_id:
                 for key, sha in [('image', 'sha256'), ('thumbnail', 'thumbnailSha256')]:

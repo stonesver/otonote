@@ -173,7 +173,7 @@ class GlobalRemoteTest(unittest.TestCase):
             def rpc(self, root, method):
                 raise ClientUpdateRequired("1.0.3", None)
 
-            def get(self, address, limit, *, method="GET"):
+            def get(self, address, limit, *, method="GET", headers=None):
                 if method == "HEAD":
                     return HttpResponse(200, {"content-length": "1234", "etag": '"etag"',
                                               "last-modified": "date"}, b"")
@@ -223,6 +223,21 @@ class GlobalRemoteTest(unittest.TestCase):
         for link in links:
             with self.subTest(link=link), self.assertRaises(ProtocolError):
                 website_config_package(Website(link), '1.0.3')
+
+    def test_upgrade_rejects_older_newer_and_untrusted_website_hints_before_download(self):
+        for host, version, reason in (
+                ('l14-pkg-download.biligames.com', '1.9.9', 'package_mirror_lagging'),
+                ('l12-pkg-download.biligames.com', '1.11.0', 'package_version_mismatch'),
+                ('example.invalid', '1.9.9', 'package_identity_mismatch')):
+            url = f'https://{host}/sirius/apk/BanGDreamOurNotes_{version}_1.apk'
+            config = {'code':0, 'data':{'data':{'apklink.link':url}}}
+            client = Mock()
+            client.rpc.side_effect = ClientUpdateRequired('1.10.0', None)
+            client.get.return_value = HttpResponse(200, {}, json.dumps(config).encode())
+            with self.subTest(reason=reason), self.assertRaises(ProtocolError) as caught:
+                discover_package(client)
+            self.assertEqual(caught.exception.reason_code, reason)
+            client.get.assert_called_once_with(KV_CONFIG_URL, 4096)
 
     def test_protobuf_rejects_truncation_and_repeated_identity(self):
         for payload in (b"\x0a\x10a", b"\x80", b"\x00", b"\x08" + b"\xff" * 10):
@@ -311,6 +326,32 @@ class GlobalRemoteTest(unittest.TestCase):
             self.assertEqual((request.url, request.headers["User-Agent"]), (url, APK_USER_AGENT))
             self.assertEqual(transport.call_args.kwargs["allowed_hosts"], APK_HOSTS)
             self.assertEqual((result["reused"], path.read_bytes()), (False, b"apk"))
+
+    def test_package_command_downloads_from_direct_apk_host_and_rejects_wrong_version(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        import io
+        from tools import current_client, global_remote_sync
+        url = 'https://pkg.biligame.com/games/BanGDreamOurNotes_1.3.1_1.apk'
+        package = {'url':url, 'byteSize':3, 'etag':'"expected"', 'clientVersion':'1.3.1'}
+        identity = {'packageName':'com.bilibili.sirius', 'certificateSha256':current_client.CERTIFICATE,
+                    'versionName':'1.3.1'}
+        def download(request, stream):
+            self.assertEqual(request.headers['User-Agent'], APK_USER_AGENT)
+            stream.write(b'apk')
+            return DownloadReceipt(200, {'etag':'expected'}, 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for version in ('1.3.0', '1.3.1'):
+                output = root/f'{version}.json'
+                with self.subTest(version=version), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                     patch('sys.argv', ['sync','package','--output',str(output),'--download-dir',tmp]), \
+                     patch.object(global_remote_sync,'discover_package',return_value=package.copy()), \
+                     patch.object(global_remote_sync.HttpTransport,'download',side_effect=download), \
+                     patch('tools.resource_pipeline.package_intake.inspect_apk',return_value=dict(identity,versionName=version)):
+                    self.assertEqual(global_remote_sync.main(), 0 if version == '1.3.1' else 2)
+                    self.assertEqual(output.exists(), version == '1.3.1')
+            self.assertEqual(json.loads(output.read_bytes())['download']['url'], url)
+            self.assertFalse((root/'last-package.json').exists())
 
     def test_unchanged_update_does_not_download_or_build(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -444,20 +485,42 @@ class GlobalRemoteTest(unittest.TestCase):
             self.assertEqual(state_path.read_bytes(), original)
 
     def test_package_url_comes_from_current_official_scripts(self):
+        from tools.current_client import save_verified_package
         url = "https://l12-pkg-download.biligames.com/sirius/apk/BanGDreamOurNotes_1.0.1.apk"
         class Website:
+            client_version = '1.0.1'
+            metadata = {'content-length':'1234', 'etag':'"script"', 'last-modified':'date'}
+
             def rpc(self, root, method):
                 return {}, b""
 
-            def get(self, address, limit, *, method="GET"):
+            def get(self, address, limit, *, method="GET", headers=None):
                 if method == "HEAD":
-                    return HttpResponse(200, {"content-length": "1234"}, b"")
+                    return HttpResponse(200, self.metadata, b"")
                 if address.endswith(".js"):
                     return HttpResponse(200, {}, ('var apk="' + url + '"').encode())
                 return HttpResponse(200, {}, b'<script src="//s1.biligames.com/fe-static/game-global-bangdreamon/gw/js/chunk-common.abc123.js"></script>')
         result = discover_package(Website())
         self.assertEqual(result["url"], url)
         self.assertFalse(result["packageIdentityVerified"])
+        version = {'clientVersion':'1.0.1'}
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            saved = save_verified_package(workspace, result, version, version)
+            baseline = workspace/'last-package.json'
+            original = baseline.read_bytes()
+            client = Website()
+            with patch.object(client, 'get', side_effect=AssertionError('must reuse verified package')):
+                self.assertEqual(discover_package(client, previous=json.loads(original)), saved)
+            for key, header in (('etag', 'etag'), ('lastModified', 'last-modified')):
+                with self.subTest(header=header):
+                    client.metadata = {k:v for k,v in Website.metadata.items() if k != header}
+                    with self.assertRaises(ProtocolError) as caught:
+                        discover_package(client)
+                    self.assertEqual(caught.exception.reason_code, 'package_source_unavailable')
+                    with self.assertRaises(ProtocolError):
+                        save_verified_package(workspace, {**result, key:None}, version, version)
+                    self.assertEqual(baseline.read_bytes(), original)
 
 
 if __name__ == "__main__":

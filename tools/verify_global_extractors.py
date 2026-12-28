@@ -2,12 +2,11 @@
 from pathlib import Path
 import argparse
 import gc
-import gzip
 import json
 import tempfile
 from tools.global_remote_sync import read_json,write_json,file_hash
 from tools.current_resources import CurrentResources
-from tools.current_content_inputs import core_image_targets
+from tools.current_content_inputs import CatalogAssets, core_image_targets, score_payload
 
 
 def verify(snapshot, profile, cache, output):
@@ -21,12 +20,8 @@ def verify(snapshot, profile, cache, output):
         _,data=resources.texture(loc,container);data.image.save(output/'image.png')
         return {'source':container,'sha256':file_hash(output/'image.png')}
     def score():
-        from analysis.crypto.decrypt_global_formal_scores import text_payload
-        row=resources.rows('MasterLiveMusicScore')[0];name=row['_musicScoreTextFileName']
-        loc=resources.prefix('live_assets_live_musicscore_'+name.lower().replace('/','_')+'_')
-        env=resources.environment(loc.primary_key)
-        values=[json.loads(gzip.decompress(text_payload(o.read().m_Script))) for o in env.objects if o.type.name=='TextAsset']
-        if len(values)!=1 or not isinstance(values[0].get('score'),dict):raise ValueError('score decode failed')
+        name = resources.rows('MasterLiveMusicScore')[0]['_musicScoreTextFileName']
+        loc, _ = score_payload(resources, CatalogAssets(resources), name)
         return {'source':loc.primary_key,'status':'passed'}
     def audio():
         from tools.import_global_music_audio import song_bundles,find_executable,discover_split_acb,process_split_acb,process_acb,CURRENT_USM_KEY

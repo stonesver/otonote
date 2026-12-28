@@ -46,6 +46,28 @@ class WorkflowTests(unittest.TestCase):
                 with workflow.locked(self.workspace):
                     pass
 
+    def test_package_observation_failed_verification_and_failed_probe_preserve_baseline(self):
+        self.config.update(intakePackages=True, apksigJar='verifier.jar')
+        baseline = self.workspace/'last-package.json'
+        write_json(baseline, {'url':'previous', 'byteSize':3, 'etag':'old'})
+        original = baseline.read_bytes()
+        candidate = {'url':'candidate', 'byteSize':4, 'etag':'new', 'clientVersion':'1.2.0'}
+        with patch.object(workflow, 'discover_package', return_value=candidate):
+            self.assertTrue(workflow.package_check(self.config, Mock())['packageChanged'])
+            self.assertEqual(baseline.read_bytes(), original)
+            for failure in ('verification', 'refused', 'different_version'):
+                journal = workflow.Journal(self.workspace, 'run')
+                with self.subTest(failure=failure), patch.object(workflow, 'doctor'), \
+                     patch('tools.current_client.intake', return_value={'clientVersion':'1.2.0'},
+                           side_effect=ValueError('signer') if failure == 'verification' else None), \
+                     patch.object(workflow, 'update', return_value={'observation':{'clientVersion':'1.1.0'}},
+                                  side_effect=ValueError('refused') if failure == 'refused' else None) as sync:
+                    with self.assertRaises(ValueError):
+                        workflow.run_update(self.config, journal, Mock())
+                    self.assertEqual(sync.call_count, 0 if failure == 'verification' else 1)
+                    self.assertEqual(baseline.read_bytes(), original)
+                    self.assertFalse((self.workspace/'state.json').exists())
+
     def test_content_mode_never_builds_or_seals_frontend(self):
         self.config['contentPublication']={'root':str(self.root/'content')}
         write_json(self.plan, {'environments':[{'masterRoot':str(self.root/'missing-master'),'contentReleaseId':'current'}]})
@@ -306,6 +328,37 @@ class WorkflowTests(unittest.TestCase):
         client.discover.side_effect = ValueError('HTTP 429')
         with self.assertRaisesRegex(ValueError, '429'):
             workflow.observation_check(self.config, client)
+
+    def test_check_uses_probed_client_over_bootstrap_but_not_an_unverified_observation(self):
+        from tools.current_client import save_verified_package
+        from tools.resource_pipeline.adapters.global_public import ClientUpdateRequired, GlobalPublicClient
+        from tests.test_global_remote_sync import FakeClient
+        self.config.update(clientVersion='1.0.1', initialObservation=self.root/'observation.json')
+        write_json(self.config['initialObservation'], FakeClient('1.0.1').discover())
+        package = {'url':'https://pkg.biligame.com/games/BanGDreamOurNotes_1.4.0_1.apk',
+                   'byteSize':10, 'etag':'"verified"', 'lastModified':'date', 'clientVersion':'1.4.0'}
+        baseline = self.workspace/'last-package.json'
+        versions = []
+        def rpc(client, root, method):
+            versions.append(client.client_version)
+            if client.client_version == '1.0.1':
+                raise ClientUpdateRequired('1.4.0', package['url'])
+            return FakeClient.rpc(client, root, method)
+        with patch.object(workflow, 'load_config', return_value=self.config), patch.object(workflow, 'doctor'), \
+             patch.object(GlobalPublicClient, 'rpc', rpc), patch.object(GlobalPublicClient, 'get', FakeClient.get), \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            for legacy in (package, dict(package, packageIdentityVerified=True)):
+                write_json(baseline, legacy)
+                self.assertEqual(workflow.main(['check']), 1)
+                self.assertEqual(json.loads(baseline.read_bytes()), legacy)
+            saved = save_verified_package(self.workspace, package, package, FakeClient('1.4.0').discover())
+            versions.clear()
+            self.assertEqual(workflow.main(['check']), 0)
+        self.assertEqual(versions, ['1.4.0']*3)
+        result = json.loads((self.workspace/'last-check.json').read_bytes())
+        self.assertEqual(result['observation']['clientVersion'], '1.4.0')
+        self.assertEqual(result['package'], saved)
+        self.assertEqual(json.loads(baseline.read_bytes()), saved)
 
 
 if __name__ == '__main__':

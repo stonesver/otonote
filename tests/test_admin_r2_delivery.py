@@ -19,18 +19,28 @@ def encoded(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
 
 
-class ArchiveRetirementTests(unittest.TestCase):
-    def test_dashboard_keeps_content_delivery_and_removes_archive_routes(self):
+class DashboardRetirementTests(unittest.TestCase):
+    def test_dashboard_keeps_content_delivery_without_archive_or_private_preview(self):
         config = {'schemaVersion': 1, 'role': 'admin', 'port': 18080,
                   'origin': 'http://127.0.0.1:18080', 'auth': {'mode': 'preview'},
                   'sites': [], 'sources': [], 'nodes': []}
         with TestClient(create_admin(config), base_url=config['origin']) as client:
-            self.assertEqual(client.get('/api/config').status_code, 200)
-            self.assertNotIn('archive', client.get('/api/config').json())
-            self.assertNotIn('view-archive', client.get('/').text)
-            self.assertIn('view-tasks', client.get('/').text)
+            response = client.get('/api/config')
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn('archive', response.json())
+            self.assertNotIn('publicationPreview', response.json())
+            page = client.get('/').text
+            for retired in ('view-archive', 'view-overview', 'view-load', '访问与下载', '并发与带宽'):
+                self.assertNotIn(retired, page)
+            self.assertIn('data-view="tasks" aria-current="page"', page)
+            self.assertIn('view-server', page)
+            self.assertEqual(client.get('/assets/delivery.mjs').status_code, 200)
             self.assertEqual(client.get('/api/archive/summary').status_code, 404)
             self.assertEqual(client.get('/assets/archive.mjs').status_code, 404)
+            self.assertEqual(client.get('/assets/publication-preview.mjs').status_code, 404)
+            preview = '/api/nodes/resources/publication-preview/global/batch/1'
+            self.assertEqual(client.get(preview).status_code, 404)
+            self.assertEqual(client.get(preview + '/image/memberCards/1/after/0').status_code, 404)
 
 
 class DeliveryExportTests(unittest.TestCase):

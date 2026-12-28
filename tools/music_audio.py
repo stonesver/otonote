@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from tools.content_master import adapt_rows
+
 
 class MusicAudioError(ValueError):
     """Raised when the music audio mapping violates an invariant."""
@@ -102,7 +104,7 @@ def _load_master_json(master_root: Path, table: str) -> list[dict[str, Any]]:
     rows = payload.get("_allData") if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
         raise MusicAudioError(f"{table} must contain an _allData array")
-    return rows
+    return adapt_rows(table, rows)
 
 
 def _load_report(report_path: Path) -> dict[str, Any]:

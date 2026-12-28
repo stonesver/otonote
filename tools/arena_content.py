@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from tools.resource_pipeline.localization import resolve_localized_text
 from tools.arena_trends import validate_public_trends
 from tools.arena_assets import project_rank_icons, validate_rank_icons
+from tools.arena_public import arena_master_version
 
 TABLES = ("MasterArenaSeason", "MasterArenaLeague", "MasterArenaLeagueRegulation",
           "MasterArenaRank", "MasterBattleLivePlace", "MasterLiveArenaReward",
@@ -23,11 +24,66 @@ SERVERS = {"global": {"global-hmt", "global-kr", "global-en"}, "jp": {"jp"}}
 GLOBAL_REVIEW_RELEASE = re.compile(r'global-prod-remote-[A-Za-z0-9-]+-([a-f0-9]{32})-c([a-f0-9]{12})')
 
 
-from tools.arena_public import arena_master_version
+class ReviewRenewalRequired(ValueError):
+    reason_code = "arena_review_required"
+
+    def __init__(self, reason, detail_code="review_binding", *, changes=None):
+        super().__init__("arena review renewal required: " + reason)
+        self.detail_code = detail_code
+        self.changes = changes or {}
+
+    def report(self):
+        return dict(reasonCode=self.reason_code, detailCode=self.detail_code, action="review",
+                    changes=self.changes, pending=sorted({self.detail_code, *self.changes.values()}))
+
+
+def table_change(previous, current):
+    """Classify for human review. Only byte-identical decoded files can pass here."""
+    if previous == current:
+        return 'encoding_only'
+    try:
+        old = json.loads(previous)['_allData']
+        new = json.loads(current)['_allData']
+        if not isinstance(new, list):
+            return 'structure_changed'
+        def by_id(rows):
+            return {json.dumps(r['_id'], sort_keys=True): r for r in rows}
+        before, after = by_id(old), by_id(new)
+        if len(before) != len(old) or len(after) != len(new) or before.keys() != after.keys():
+            return 'references_changed'
+        changed = set()
+        for key, row in before.items():
+            other = after[key]
+            if row.keys() != other.keys() or any(type(v) is not type(other[k]) for k,v in row.items()):
+                return 'structure_changed'
+            changed.update(k for k,v in row.items() if v != other[k])
+    except (KeyError, ValueError, TypeError):
+        return 'structure_changed'
+    if changed & {'_leagueId', '_bandId', '_nameTextId', '_rankMatchId', '_resourceType', '_resourceId'}:
+        return 'references_changed'
+    if changed & {'_startAt', '_endAt', '_rankingCountEndAt', '_liveMusicType',
+                  '_gekisouMission1', '_gekisouMission2', '_gekisouMission3', '_rank',
+                  '_division', '_lp', '_matchRank', '_matchPlayers', '_place',
+                  '_basePoint', '_count', '_resourceCount'}:
+        return 'rules_changed'
+    return 'reviewed_data_changed'
+
+
+def _master_digest(region, version):
+    """Preserve the native JP identity while keeping the public 32-hex contract."""
+    if isinstance(version, str) and re.fullmatch(r"[a-f0-9]{32}", version):
+        return version
+    if region == "jp":
+        from tools.resource_pipeline.adapters.jp_public import version_parts
+        try:
+            return version_parts(version)[1]
+        except ValueError:
+            pass
+    raise ReviewRenewalRequired("invalid arena master version", "master_identity")
 
 
 def build_arena_content(master_root, release_id, region, locale="zh-CN", review=None, *,
-                        referenced_texts=None):
+                        referenced_texts=None, reviewed_root=None):
     """Only an explicit per-release review can admit rows into public content.
 
     Review is a private build input, never copied into the projection. Time v1
@@ -48,9 +104,9 @@ def build_arena_content(master_root, release_id, region, locale="zh-CN", review=
         raise ValueError("arena review identity mismatch")
     master_version = review.get('masterVersion')
     if master_version is not None:
-        if not isinstance(master_version,str) or not re.fullmatch(r'[a-f0-9]{32}',master_version):
-            raise ValueError('invalid arena master version')
-        out['sourceMasterVersion'] = master_version
+        out['sourceMasterVersion'] = _master_digest(region, master_version)
+        if out['sourceMasterVersion'] != master_version:
+            out['sourceMasterIdentity'] = master_version
     scopes = review.get("serverScopes", [])
     if not isinstance(scopes, list) or not set(scopes) <= SERVERS[region]:
         raise ValueError("arena review server mismatch")
@@ -67,7 +123,14 @@ def build_arena_content(master_root, release_id, region, locale="zh-CN", review=
         raw = (Path(master_root) / (name + ".json")).read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
         if digest != spec.get("sha256"):
-            raise ValueError("arena reviewed table changed: " + name)
+            detail = "table_digest"
+            if reviewed_root is not None:
+                previous = reviewed_root / (name + ".json")
+                if previous.is_file():
+                    original = previous.read_bytes()
+                    if hashlib.sha256(original).hexdigest() == spec.get("sha256"):
+                        detail = table_change(original, raw)
+            raise ReviewRenewalRequired("arena reviewed table changed: " + name, detail, changes={name: detail})
         rows = json.loads(raw).get("_allData")
         ids = spec.get("publishedIds")
         if not isinstance(rows, list) or not isinstance(ids, list):
@@ -88,10 +151,10 @@ def build_arena_content(master_root, release_id, region, locale="zh-CN", review=
         versions={}
         for server,binding in bindings.items():
             if (not isinstance(binding,dict) or set(binding)!={'version','tables'}
-                    or not isinstance(binding['version'],str) or not re.fullmatch(r'[a-f0-9]{32}',binding['version'])
                     or binding['tables']!=hashes):raise ValueError('arena server Master tables differ')
-            versions[server]=binding['version']
-        if master_version not in versions.values():raise ValueError('arena primary Master missing')
+            versions[server] = _master_digest(region, binding['version'])
+        if not any(b['version'] == master_version for b in bindings.values()):
+            raise ValueError('arena primary Master missing')
         out['sourceMasterVersions']=versions
     texts = {r["_id"]: r for r in tables["MasterText"]}
     def name(row):
@@ -221,6 +284,9 @@ def validate_arena_publication(value, release_id, region):
     if value.get('sourceMasterVersion') is not None and (not isinstance(value['sourceMasterVersion'],str)
             or not re.fullmatch(r'[a-f0-9]{32}',value['sourceMasterVersion'])):
         raise ValueError('invalid arena master version')
+    if 'sourceMasterIdentity' in value and (region != 'jp' or
+            _master_digest(region, value['sourceMasterIdentity']) != value.get('sourceMasterVersion')):
+        raise ReviewRenewalRequired('invalid JP Master binding', 'master_identity')
     for key in ("seasons", "leagues", "regulations", "ranks", "basePoints", "rewards", "serverScopes"):
         if not isinstance(value.get(key), list):
             raise ValueError("arena projection list missing: " + key)
@@ -260,7 +326,110 @@ def validate_arena_publication(value, release_id, region):
         validate_rank_icons(value['rankIcons'])
 
 
-def read_arena_review(source, root):
+def _require_behavior(review, source):
+    """Compare private, reviewed native results for the same probe suite."""
+    evidence = review.get("behaviorEvidence", {})
+    prior_id = review.get("renewedFrom", review["sourceReleaseId"])
+    target_id = source["contentReleaseId"]
+    prior = evidence.get(prior_id) if isinstance(evidence, dict) else None
+    target = evidence.get(target_id) if isinstance(evidence, dict) else None
+    checks = ["probeSha256", "conditions", "ranks", "basePoints"]
+    if review.get("rewardGroups") or review.get("dailyReward"):
+        checks.append("rewards")
+    if (not isinstance(prior, dict) or not isinstance(target, dict)
+            or not source.get("manifest")
+            or target.get("manifestSha256") != source["manifestSha256"]
+            or any(not isinstance(report.get(k), str) or not re.fullmatch("[a-f0-9]{64}", report[k])
+                   for report in (prior, target) for k in checks)):
+        raise ReviewRenewalRequired("new client behavior evidence required", "behavior_missing",
+                                    changes={"client": "client_changed"})
+    if prior_id == target_id:
+        # A fresh review pinned to this exact hotfix manifest, not a comparison
+        # of two versions. An old record cannot match the new manifest digest.
+        return "reviewed"
+    differences = {k: "behavior_changed" for k in checks if target[k] != prior[k]}
+    if differences:
+        raise ReviewRenewalRequired("client behavior changed", "behavior_changed", changes=differences)
+    return "matched"
+
+
+def _candidate_provenance(root, source):
+    if not source.get("manifest"):
+        return {}
+    raw = (root / source["manifest"]).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != source.get("manifestSha256"):
+        raise ReviewRenewalRequired("candidate manifest changed", "client_identity")
+    manifest = json.loads(raw)
+    if any(manifest["identity"][k] != source[k] for k in ("region", "contentReleaseId")):
+        raise ReviewRenewalRequired("candidate manifest identity mismatch", "client_identity")
+    return manifest.get("provenance", {})
+
+
+def _registry_review(source, root, review, report):
+    region, release = source["region"], source["contentReleaseId"]
+    prior = review["sourceReleaseId"]
+    original = review.get("renewedFrom", prior)
+    provenance = _candidate_provenance(root, source)
+    hotfix = provenance.get("remoteCodeChanged") is True
+    if region == "global" and source.get("manifest"):
+        after = GLOBAL_REVIEW_RELEASE.fullmatch(release)
+        apk = provenance.get("apkSha256", {}).get("base.apk")
+        if (not after or not isinstance(apk, str) or not re.fullmatch("[a-f0-9]{64}", apk)
+                or not apk.startswith(after[2])):
+            raise ReviewRenewalRequired("candidate APK identity mismatch", "client_identity")
+    if original == prior == release and not hotfix:
+        if region == "jp":
+            native = provenance.get("observation", {}).get("masterVersion")
+            if native is not None and review.get("masterVersion"):
+                if review["masterVersion"] not in (native, _master_digest(region, native)):
+                    raise ReviewRenewalRequired("JP Master identity changed", "master_identity")
+                # An exact-release legacy review can carry only the suffix.
+                # Retain the full native identity for the publication check.
+                if "serverMasters" in review:
+                    binding = review["serverMasters"].get("jp", {})
+                    if binding.get("version") != review["masterVersion"]:
+                        raise ReviewRenewalRequired("JP Master binding changed", "master_identity")
+                    binding["version"] = native
+                review["masterVersion"] = native
+        report.update(client="pinned", behavior="not_checked")
+        return review
+
+    if region == "global":
+        before = GLOBAL_REVIEW_RELEASE.fullmatch(prior)
+        after = GLOBAL_REVIEW_RELEASE.fullmatch(release)
+        if not before or not after or before[1] != after[1] or after[1] != review.get("masterVersion"):
+            raise ReviewRenewalRequired("release identity changed", "master_identity")
+        # Temporary Global renewal can change only the Master segment.
+        anchor = GLOBAL_REVIEW_RELEASE.fullmatch(original)
+        if not anchor or original[:anchor.start(1)] != prior[:before.start(1)] or anchor[2] != before[2]:
+            raise ReviewRenewalRequired("reviewed client changed during renewal", "client_identity")
+        changed = before[2] != after[2] or hotfix
+    else:
+        # JP release IDs include the entire intake fingerprint. A version name
+        # alone cannot establish package equality or observed Master identity.
+        master = provenance.get("observation", {}).get("masterVersion")
+        if prior != original or not all(re.fullmatch(r"jp-prod-[0-9-]+-[a-f0-9]{12}", r) for r in (prior, release)):
+            raise ReviewRenewalRequired("JP release identity changed", "client_identity")
+        _master_digest(region, master)
+        changed = True
+    behavior = "not_checked"
+    if changed:
+        behavior = _require_behavior(review, source)
+        scopes = SERVERS[region]
+        bindings = review.get("serverMasters", {})
+        primary = "global-hmt" if region == "global" else "jp"
+        if (set(review.get("serverScopes", [])) != scopes or set(bindings) != scopes
+                or bindings[primary].get("version") != review.get("masterVersion")):
+            raise ReviewRenewalRequired("complete regional bindings required", "regional_bindings")
+        if region == "jp":
+            _master_digest(region, review.get("masterVersion"))
+            review = dict(review, masterVersion=master, observedAt=None,
+                          serverMasters={"jp": dict(bindings["jp"], version=master)})
+    report.update(client="changed" if changed else "same", behavior=behavior)
+    return dict(review, sourceReleaseId=release)
+
+
+def read_arena_review(source, root, *, report=None):
     """Read a pinned private review once, without copying it into public outputs."""
     binding = source.get("arenaReview")
     registry=False
@@ -277,23 +446,26 @@ def read_arena_review(source, root):
         raise ValueError("arena review escapes input root")
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != binding.get("sha256"):
-        raise ValueError("arena review digest mismatch")
+        raise ReviewRenewalRequired("arena review digest mismatch", "review_binding")
     value = json.loads(raw)
-    if registry and isinstance(value,dict) and value.get('schemaVersion')==1 and value.get('region')==source['region'] and value.get('sourceReleaseId')!=source['contentReleaseId']:
-        # A resource-only update may reuse the exact reviewed Master and client.
-        # New Master versions need renewed native server bindings. Never
-        # turn a configured but outdated review into an empty successful release.
-        before = GLOBAL_REVIEW_RELEASE.fullmatch(str(value.get('sourceReleaseId', '')))
-        after = GLOBAL_REVIEW_RELEASE.fullmatch(source['contentReleaseId'])
-        if (source['region'] != 'global' or not before or not after
-                or before.groups() != after.groups() or after[1] != value.get('masterVersion')):
-            raise ValueError('arena review renewal required: release identity changed')
-        master = (root / source.get('masterRoot', '')).resolve()
-        if master != root and root not in master.parents:
-            raise ValueError('arena master escapes input root')
-        value = dict(value, sourceReleaseId=source['contentReleaseId'])
-        build_arena_content(master, source['contentReleaseId'], source['region'], review=value)
-    if not isinstance(value, dict) or value.get("schemaVersion") != 1 or value.get("region") != source["region"] or value.get("sourceReleaseId") != source["contentReleaseId"]:
-        raise ValueError("arena review identity mismatch")
-    if registry:value['rankIcons']=project_rank_icons(path.parent,value.get('rankIcons',[]))
+    if (not isinstance(value, dict) or value.get("schemaVersion") != 1
+            or value.get("region") != source["region"] or not isinstance(value.get("sourceReleaseId"), str)):
+        raise ReviewRenewalRequired("arena review identity mismatch", "review_binding")
+    if registry:
+        result = {}
+        value = _registry_review(source, root, value, result)
+        value["rankIcons"] = project_rank_icons(path.parent, value.get("rankIcons", []))
+        if source.get("masterRoot") or result["client"] != "pinned":
+            directory = (root / source.get("masterRoot", "")).resolve()
+            if directory != root and root not in directory.parents:
+                raise ValueError("arena master escapes input root")
+            projection = build_arena_content(directory, source["contentReleaseId"], source["region"],
+                                             review=value, reviewed_root=path.parent)
+            if result["client"] == "changed" and not all(
+                    projection["capabilities"][k] for k in ("conditions", "ranks", "basePoints")):
+                raise ReviewRenewalRequired("incomplete Arena rules", "required_capabilities")
+        if report is not None:
+            report.update(result)
+    elif value["sourceReleaseId"] != source["contentReleaseId"]:
+        raise ReviewRenewalRequired("arena review identity mismatch", "review_binding")
     return value

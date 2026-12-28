@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from tools.global_remote_sync import file_hash, read_json, write_json, update
 from tools.resource_pipeline.adapters.global_public import (
-    GlobalPublicClient, discover_package, utc_now, version_identity,
+    GlobalPublicClient, client_for_package, discover_package, utc_now, version_identity,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -161,21 +161,44 @@ def observation_check(config, client):
     workspace = config['workspace']
     state = workspace / 'state.json'
     previous = read_json(state)['observation'] if state.exists() else read_json(config['initialObservation'])
-    observation = client.discover()
+    observation = client_for_package(client, _previous_package(config)).discover()
     return {'observation': observation, 'resourceChanged': version_identity(previous) != version_identity(observation),
             'changes': [k for k in ('clientVersion', 'cdnRoot', 'masterVersion', 'resourceVersion', 'catalogHash')
                         if previous.get(k) != observation.get(k)]}
 
 
-def package_check(config, client):
+def _previous_package(config):
     path = config['workspace'] / 'last-package.json'
-    previous_path = path if path.exists() else config['initialPackage']
-    previous = read_json(previous_path) if previous_path.exists() else None
-    package = discover_package(client, previous=previous)
+    previous_path = path if path.exists() else config.get('initialPackage')
+    return read_json(previous_path) if previous_path and previous_path.exists() else None
+
+
+def _package_result(package, previous):
     changed = None if previous is None else any(previous.get(k) != package.get(k) for k in ('url', 'byteSize', 'etag'))
-    # This is the last successful observation, not proof of APK verification.
-    write_json(path, package)
     return {'package': package, 'packageChanged': changed}
+
+
+def package_check(config, client):
+    previous = _previous_package(config)
+    return _package_result(discover_package(client, previous=previous), previous)
+
+
+def sync_client_inputs(config, journal, client):
+    workspace = config['workspace']
+    package = journal.step('official-package', lambda: package_check(config, client))
+    decoder = None
+    if config.get('intakePackages'):
+        from tools.current_client import intake, save_verified_package
+        decoder = journal.step('verify-client', lambda: intake(package['package'], workspace / 'clients', ROOT / config['apksigJar']))
+        client = GlobalPublicClient(decoder['clientVersion'])
+    complete = config.get('completeContent', False)
+    synced = journal.step('sync-inputs', lambda: update(client, workspace / ('sync-complete' if complete else 'sync'),
+        config['baseline'], config['inputPlan'], False, complete_content=complete, decoder=decoder))
+    if decoder is not None:
+        previous = _previous_package(config)
+        verified = save_verified_package(workspace, package['package'], decoder, synced['observation'])
+        package = _package_result(verified, previous)
+    return package, synced
 
 
 def tree_hashes(site: Path):
@@ -275,16 +298,7 @@ def run_update(config, journal, client, *, rebuild=False):
     if minimum and shutil.disk_usage(workspace).free < minimum:
         raise ValueError('insufficient free disk space; current website preserved')
     journal.step('dependencies', lambda: doctor(config, build=True))
-    package = journal.step('official-package', lambda: package_check(config, client))
-    decoder = None
-    if config.get('intakePackages'):
-        from tools.current_client import intake
-        decoder = journal.step('verify-client', lambda: intake(package['package'], workspace / 'clients', ROOT / config['apksigJar']))
-        client = GlobalPublicClient(decoder['clientVersion'])
-    # Its state commits only verified inputs. Website success is tracked separately.
-    complete = config.get('completeContent', False)
-    synced = journal.step('sync-inputs', lambda: update(client, workspace / ('sync-complete' if complete else 'sync'),
-        config['baseline'], config['inputPlan'], False, complete_content=complete, decoder=decoder))
+    package, synced = sync_client_inputs(config, journal, client)
     plan = Path(synced.get('inputPlan') or synced['candidate'])
     from tools.release_preflight import inspect_plan
     def preflight():
@@ -442,7 +456,11 @@ def main(argv=None):
         if journal:
             journal.report.update(status='failed', error=f'{type(exc).__name__}: {exc}', finishedAt=utc_now())
             journal.save()
-        print(f'更新流程失败：{exc}', file=sys.stderr)
+        if os.environ.get('OURNOTES_R2_COMPILE_RESULT'):
+            from tools.client_compatibility import producer_failure
+            print(json.dumps(producer_failure('global', exc)))
+        else:
+            print(f'更新流程失败：{exc}', file=sys.stderr)
         return 130 if isinstance(exc, KeyboardInterrupt) else 75 if str(exc) == 'another workflow is running' else 1
 
 

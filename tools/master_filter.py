@@ -5,6 +5,7 @@ import shutil
 from collections import defaultdict
 from pathlib import Path
 
+from tools.content_master import adapt_rows
 from tools.event_catalog import EventSource
 from tools.event_relations import normalized
 from tools.music_catalog import DIFFICULTIES
@@ -97,6 +98,11 @@ def filter_master(raw_master_dir, out_master_dir, allowlist):
         if name not in documents:
             path = source / f'Master{name}.json'
             documents[name] = json.loads(path.read_bytes()) if path.is_file() else {'_allData': []}
+            raw = documents[name]['_allData']
+            adapted = adapt_rows('Master' + name, raw)
+            if adapted != raw:
+                changed.add(name)
+                documents[name]['_allData'] = adapted
         return documents[name]['_allData']
 
     def keep(name, predicate):

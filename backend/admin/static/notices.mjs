@@ -38,19 +38,29 @@ export function noticeManager({api,status,siteId}) {
     buttons();showPreview();
   }
   function discard(){return !dirty||window.confirm('当前公告有未保存的修改，放弃这些修改？');}
-  function render(rows){
-    list.replaceChildren(...rows.map(row=>{
+  function render(rows, target=list, writable=canWrite){
+    target.replaceChildren(...rows.map(row=>{
       const item=make('article','');item.className='notice-management-row';
       const content=make('div','');const published=row.published;
       let state=!published?'草稿':published.endsAt!==null&&published.endsAt<=Date.now()/1000?'已结束':published.startsAt!==null&&published.startsAt>Date.now()/1000?'待生效':'已发布';
       if(published&&published.revision!==row.revision)state+=' · 有未发布修改';
       const scopes=row.paths??[row.path];
       content.append(make('strong',row.title),make('small',`${state} · ${row.region==='all'?'全部区服':row.region.toUpperCase()} · ${scopes.includes('/')?'全站':scopes.join('、')}`));
-      const button=make('button','编辑');button.type='button';button.addEventListener('click',()=>{if(discard())edit(row);});
+      const button=make('button',writable?'编辑':'查看');button.type='button';
+      button.addEventListener('click',()=>{
+        if(busy||!discard())return;
+        if(target!==list){
+          site=siteId();canWrite=false;
+          list.replaceChildren();
+          location.hash='notices';
+        }
+        edit(row);
+        requestAnimationFrame(()=>form.scrollIntoView({block:'start'}));
+      });
       item.append(content,button);return item;
     }));
-    if(!rows.length)list.append(make('p','还没有公告。'));
-    buttons();
+    if(!rows.length)target.append(make('p','还没有公告。'));
+    if(target===list)buttons();
   }
   async function load(){
     const target=siteId(), attempt=++serial;
@@ -93,5 +103,5 @@ export function noticeManager({api,status,siteId}) {
     if((busy||!discard())&&site){event.target.value=site;event.stopImmediatePropagation();}
   },true);
   window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});
-  return {load};
+  return {load,showOnServer:(target,result)=>render(result.notices,target,result.canWrite)};
 }

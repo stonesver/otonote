@@ -11,17 +11,49 @@ import tempfile
 
 from tools.global_remote_sync import file_hash, read_json, write_json
 from tools.build_remote_global_inputs import ROOT, APK, METADATA, contained, release_id
-from tools.current_resources import CurrentResources
+from tools.current_resources import CurrentResources, ResourceLayoutError
+from tools.content_master import MasterSchemaError, require_fields
 from tools.current_input_cache import verified_link as verified_copy
+
+
+class CatalogAssets:
+    """Match an exact address or Unity container. Only unindexed assets use the legacy name."""
+    def __init__(self, resources):
+        self.resources = resources
+        self.entries = {}
+        for loc in resources.catalog.locations:
+            self.entries.setdefault(loc.primary_key, []).append(loc)
+            self.entries.setdefault(loc.internal_id, []).append(loc)
+
+    def find(self, reference, container, kind):
+        entries = self.entries.get(reference, []) + self.entries.get(container, [])
+        if not entries:
+            return None
+        matches = {(loc.internal_id, loc.dependencies, loc.provider_id): loc for loc in entries
+                   if loc.resource_type == kind}
+        if len(matches) != 1:
+            raise ResourceLayoutError('missing or ambiguous typed catalog entry')
+        loc = next(iter(matches.values()))
+        # Public attribution and the review filter bind the exact Master path.
+        if loc.internal_id != container:
+            raise ResourceLayoutError('catalog address conflicts with the Master container')
+        return self.resources.bundle_for(loc)
 
 
 def core_image_targets(resources):
     """Discover current records; never derive coverage from the old ID set."""
+    assets = CatalogAssets(resources)
     targets = {}
+
+    def bind(container, bundle):
+        if targets.setdefault(container, bundle) != bundle:
+            raise ResourceLayoutError('conflicting image dependencies', 'images')
+
     def add(prefix, reference):
-        loc = resources.prefix(prefix)
         container = 'Assets/AddressableResources/' + reference + '.png'
-        targets[container] = loc
+        bundle = assets.find(reference, container, 'UnityEngine.Texture2D')
+        bind(container, bundle if bundle is not None else resources.prefix(prefix))
+
     for row in resources.rows('MasterCharacter'):
         # Non-playable story characters do not ship the playable portrait set.
         if row.get('_isNonPlayable') is True:
@@ -47,9 +79,7 @@ def core_image_targets(resources):
         # Items may reference campaign art in separate bundles. The typed
         # catalog entry owns both the container path and its bundle dependency.
         texture = resources.locate(reference, 'UnityEngine.Texture2D')
-        bundles = [resources.locate(name) for name in texture.dependencies if name.endswith('.bundle')]
-        if len(bundles) != 1: raise ValueError('ambiguous texture dependency: ' + reference)
-        targets[texture.internal_id] = bundles[0]
+        bind(texture.internal_id, resources.bundle_for(texture))
     for row in resources.rows('MasterBandItem'):
         band, item = row['_bandId'], row['_id']
         add(f'band_assets_band_{band}_banditem_{item}_band_item_', f'Band/{band}/BandItem/{item}/band_item')
@@ -57,9 +87,7 @@ def core_image_targets(resources):
     for loc in resources.catalog.locations:
         if loc.resource_type != 'UnityEngine.Texture2D': continue
         if re.match(r'Assets/AddressableResources/(Character/Skill/|Band/\d+/band_logo)', loc.internal_id):
-            bundles = [resources.locate(n) for n in loc.dependencies if n.endswith('.bundle')]
-            if len(bundles) != 1: raise ValueError('ambiguous UI icon dependency')
-            targets[loc.internal_id] = bundles[0]
+            bind(loc.internal_id, resources.bundle_for(loc))
     return targets
 
 
@@ -94,10 +122,10 @@ def extract_images(resources, previous, output, *, same_apk=True):
                 from tools.build_remote_global_inputs import bundle_stem
                 with zipfile.ZipFile(resources.apk) as archive:
                     names = [Path(n).name for n in archive.namelist() if n.endswith('.bundle') and bundle_stem(Path(n).name) == bundle_stem(row['bundle'])]
-                if len(names) != 1: raise ValueError('packaged taxonomy bundle changed structure')
+                if len(names) != 1: raise ResourceLayoutError('packaged taxonomy bundle changed structure', 'images')
                 env = resources.environment(names[0])
                 objects = [o for o in env.objects if o.type.name == row['type'] and o.read().m_Name == row['name']]
-                if len(objects) != 1: raise ValueError('packaged taxonomy sprite changed structure')
+                if len(objects) != 1: raise ResourceLayoutError('packaged taxonomy sprite changed structure', 'images')
                 obj = objects[0]; image = obj.read().image
                 target = contained(output, row['exported_file']); target.parent.mkdir(parents=True, exist_ok=True)
                 image.save(target, 'PNG')
@@ -106,22 +134,41 @@ def extract_images(resources, previous, output, *, same_apk=True):
     return len(assets)
 
 
+def score_payload(resources, assets, logical):
+    from analysis.crypto.decrypt_global_formal_scores import text_payload
+    reference = 'Live/MusicScore/' + logical
+    container = 'Assets/AddressableResources/' + reference + '.bytes'
+    bundle = assets.find(reference, container, 'UnityEngine.TextAsset')
+    if bundle is None:
+        stem = 'live_assets_live_musicscore_' + logical.lower().replace('/', '_') + '_'
+        bundle = resources.prefix(stem)
+        objects = resources.environment(bundle.primary_key).objects
+    else:
+        env = resources.environment(bundle.primary_key)
+        objects = [obj for path, obj in env.container.items() if path == container]
+    matches = [obj for obj in objects if obj.type.name == 'TextAsset']
+    if len(matches) != 1:
+        raise ResourceLayoutError('missing or ambiguous score object', 'music')
+    payload = text_payload(matches[0].read().m_Script)
+    if not isinstance(json.loads(gzip.decompress(payload)).get('score'), dict):
+        raise ValueError('invalid current score')
+    return bundle, payload
+
+
 def extract_scores(resources, source, output):
     from tools.music_catalog import DIFFICULTIES
     from tools.score_inputs import write_score_inputs
-    from analysis.crypto.decrypt_global_formal_scores import text_payload
+    assets = CatalogAssets(resources)
     rows = {r['_id']: r for r in resources.rows('MasterLiveMusicScore')}
     scores = {}
     for song in resources.rows('MasterLiveMusic'):
         for _, field in DIFFICULTIES:
-            logical = rows[song[field]]['_musicScoreTextFileName']
-            stem = 'live_assets_live_musicscore_' + logical.lower().replace('/', '_') + '_'
-            loc = resources.prefix(stem)
-            env = resources.environment(loc.primary_key)
-            payloads = [text_payload(o.read().m_Script) for o in env.objects if o.type.name == 'TextAsset']
-            if len(payloads) != 1 or not isinstance(json.loads(gzip.decompress(payloads[0])).get('score'), dict):
-                raise ValueError('invalid current score: ' + logical)
-            scores[logical + '.bytes'] = payloads[0]
+            score = rows.get(song[field])
+            if score is None:
+                raise MasterSchemaError('MasterLiveMusic', field, 'references a missing score')
+            require_fields('MasterLiveMusicScore', score, '_musicScoreTextFileName', '_fullComboCount')
+            logical = score['_musicScoreTextFileName']
+            _, scores[logical + '.bytes'] = score_payload(resources, assets, logical)
     write_score_inputs(source, scores, output)
     return len(scores)
 
@@ -134,11 +181,20 @@ def extract_stories(resources, source, output):
     advs = {r['_id']: r for r in resources.rows('MasterAdv')}
     ids = sorted({r['_advId'] for table in ('MasterStoryEpisode', 'MasterStoryFriendshipEpisode') for r in resources.rows(table)})
     documents, receipts = [], []
+    assets = CatalogAssets(resources)
     for identifier in ids:
+        if identifier not in advs:
+            raise MasterSchemaError('MasterAdv', '_id', 'is missing for a story episode')
+        require_fields('MasterAdv', advs[identifier], '_advEpisodeAsset')
         name = advs[identifier]['_advEpisodeAsset']
         payload = {'name': name}
         for suffix in ('', '-text'):
-            loc = resources.prefix(f'adv_assets_adv_episode_{name}_{name}{suffix}_')
+            loc = None
+            if suffix:
+                ref = f'Adv/Episode/{name}/{name}-Text'
+                loc = assets.find(ref, 'Assets/AddressableResources/' + ref + '.txt', 'UnityEngine.TextAsset')
+            if loc is None:
+                loc = resources.prefix(f'adv_assets_adv_episode_{name}_{name}{suffix}_')
             env = resources.environment(loc.primary_key)
             found = []
             for obj in env.objects:
@@ -148,7 +204,7 @@ def extract_stories(resources, source, output):
                 elif not suffix and obj.type.name == 'MonoBehaviour':
                     tree = obj.read_typetree()
                     if tree.get('m_Name') == name and isinstance(tree.get('Collection'), list): found.append({'Collection': tree['Collection']})
-            if len(found) != 1: raise ValueError('no unique current ADV object: ' + name)
+            if len(found) != 1: raise ResourceLayoutError('no unique current ADV object', 'stories')
             payload['texts' if suffix else 'root'] = found[0]
             receipts.append({'bundle': loc.primary_key, 'sha256': resources.used[loc.primary_key]['sha256']})
         for locale in LOCALE_FIELDS:
@@ -230,6 +286,7 @@ def refresh_current(snapshot, baseline_catalog, plan, output, *, decoder=None):
     resources = CurrentResources(snapshot, ROOT / 'output/global-update-workflow/cache', metadata, apk,
         sources=[ROOT / 'input/global/device-files/2026-09-24-v1.0.1-25', ROOT / 'output/verification/gallery-supplement-104',
                  ROOT / 'input/global/remote-immersive/2026-09-27-catalog-39b5d81f'], decoder=decoder)
+    resources.check_projection_tables()
     resources.prior_supplemental = read_supplemental(previous, ROOT)
     resources.prior_catalog = baseline_catalog
     release = release_id(report['observation'], report['catalogSha256']) + '-c' + file_hash(apk)[:12]
@@ -238,7 +295,7 @@ def refresh_current(snapshot, baseline_catalog, plan, output, *, decoder=None):
     stage.mkdir(parents=True, exist_ok=True)
     fingerprint = {'report': file_hash(snapshot / 'report.json'), 'plan': file_hash(plan), 'decoder': file_hash(apk),
         'bundleDecoderBindingSha256': decoder.get('bundleDecoderBindingSha256') if decoder else None,
-        'code': {name: file_hash(ROOT / 'tools' / name) for name in ('bundle_decoder.py','current_resources.py','current_content_inputs.py','current_content_media.py','export_immersive_scenes.py','prepare_auto_stage.py','current_bgm_inputs.py','current_input_cache.py','current_growth_inputs.py','costume_assets.py','costume_catalog.py')}}
+        'code': {name: file_hash(ROOT / 'tools' / name) for name in ('bundle_decoder.py','content_master.py','card_taxonomy.py','import_global_music_audio.py','current_resources.py','current_content_inputs.py','current_content_media.py','export_immersive_scenes.py','prepare_auto_stage.py','current_bgm_inputs.py','current_input_cache.py','current_growth_inputs.py','costume_assets.py','costume_catalog.py')}}
     identity = stage / '.identity.json'
     if identity.exists() and read_json(identity) != fingerprint:
         raise ValueError('partial inputs belong to another source/compiler; use a new output directory')

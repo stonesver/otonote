@@ -12,6 +12,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from tools.content_master import BONUS_TYPES, EVENT_MODES, adapt_rows
 from tools.resource_pipeline.localization import resolve_localized_text
 from tools.event_relations import build_event_relations
 
@@ -25,8 +26,6 @@ EVENT_TABLES = (
 )
 RESOURCE_TABLES = {1: "MasterItem", 2: "MasterMemberCard", 3: "MasterSupportCard",
                    8: "MasterLiveMusic", 9: "MasterStamp", 17: "MasterDegree"}
-BONUS_TYPES = {0: "EventPoint", 1: "EventItem", 2: "ParameterAll",
-               3: "ParameterPfm", 4: "ParameterTec", 5: "ParameterVis"}
 SCORE_RANKS = {0: "None", 1: "E", 2: "D", 3: "C", 4: "B", 5: "A", 6: "S", 7: "SS"}
 
 
@@ -63,7 +62,7 @@ class EventSource:
                 ids = [row.get("_id") for row in rows]
                 if any(type(i) not in (int, str) for i in ids) or len(set(ids)) != len(ids):
                     raise EventCatalogError(f"invalid or duplicate IDs: {table}")
-                self.tables[table] = rows
+                self.tables[table] = adapt_rows(table, rows)
                 self.evidence[table] = {"table": table, "rowCount": len(rows), "status": "available",
                                         "sha256": hashlib.sha256(raw).hexdigest()}
             self.indexes[table] = {row["_id"]: row for row in self.tables[table]}
@@ -161,8 +160,7 @@ def build_event_archive(root: Path, release_id: str, *, edition: str | None, loc
                               "name": source.name("MasterLiveMusic", r.get("_liveMusicId")),
                               "attributeCode": r.get("_musicType"),
                               "gekisouMissionTypes": [r.get(f"_gekisouMission{i}") for i in range(1, 4)],
-                              # The source schema really spells this field _stratAt.
-                              "startAt": configured_time(r.get("_startAt") or r.get("_stratAt")),
+                              "startAt": configured_time(r.get("_startAt")),
                               "endAt": configured_time(r.get("_endAt")), "rankingRewardGroup": group,
                               "rankingRewards": ranking_rewards([a for a in tables["MasterChallengeMusicRankingReward"]
                                                                   if group and a.get("_group") == group])})
@@ -213,7 +211,7 @@ def build_event_archive(root: Path, release_id: str, *, edition: str | None, loc
         records.append({"id": identity, "edition": edition, "sourceReleaseId": release_id,
                         "name": title.text, "nameLocale": title.actual_locale,
                         "eventType": row.get("_eventType"),
-                        "mode": {1: "challenge_live", 2: "trial_live"}.get(row.get("_eventType"), "unknown"),
+                        "mode": EVENT_MODES.get(row.get("_eventType"), "unknown"),
                         "schedule": {"startAt": configured_time(row.get("_startAt")), "endAt": configured_time(row.get("_endAt")),
                                      "displayEndAt": configured_time(row.get("_displayEndAt")),
                                      "timeZone": "Asia/Tokyo", "status": "master_configuration"},

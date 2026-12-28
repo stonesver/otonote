@@ -50,12 +50,12 @@ def verify(snapshot, profile, cache, output):
         report=export_model(resources.environment(loc.primary_key),output/'model',item['modelPath'].rsplit('/',1)[-1])
         return {'model':item['id'],'files':len(report['resources']),'status':'passed'}
     def scene():
+        from tools.current_content_media import scene_inputs
         from tools.export_immersive_scenes import export_scene
         spot=resources.rows('MasterHomeSpot')[0]
-        names={n for key in ('_backgroundAssetPath','_situationAssetPath') for n in resources.locate(spot[key]).dependencies if n.startswith('spot_')}
-        sources={n:{'bundle':n,'sha256':file_hash(resources.get(resources.locate(n)))} for n in names}
+        locations,sources=scene_inputs(resources,spot)
         (output/'scenes').mkdir()
-        export_scene(spot,resources.locations,sources,resources.clear,public=output/'scenes',release='runtime-smoke')
+        export_scene(spot,locations,sources,resources.clear,public=output/'scenes',release='runtime-smoke')
         return {'scene':spot['_id'],'status':'passed'}
     for name,operation in [('image',image),('score',score),('audio',audio),('live2d',model),('scene',scene)]:
         print('Verifying extractor:',name,flush=True)

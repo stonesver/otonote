@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from tools.content_master import MasterSchemaError
 from tools.current_content_inputs import core_image_targets, extract_images, extract_scores, extract_stories
+from tools.current_content_media import immersive, scene_inputs
 from tools.current_resources import CurrentResources, ResourceLayoutError
 from tools.gallery import project_gallery
 from tools.gallery_sources import TABLES
@@ -66,6 +67,37 @@ def member(i):
 
 
 class CurrentContentTests(unittest.TestCase):
+    def test_scene_prefab_and_mesh_can_share_an_address_in_both_editions(self):
+        spot = dict(_id=7, _bandId=1, _nameTextId='label', _thumbnailAssetPath='Spot/thumbnail',
+                    _backgroundAssetPath='Spot/bg', _situationAssetPath='Spot/scene')
+        name = 'spot_scene.bundle'
+        background = asset('Spot/bg', name, 'UnityEngine.GameObject', '.prefab')
+        scene = asset('Spot/scene', name, 'UnityEngine.GameObject', '.prefab')
+        mesh = dict(scene, resourceType='UnityEngine.Mesh')
+        for region, cls in EDITIONS:
+            with self.subTest(region=region), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / name).write_bytes(b'spot')
+                base = [bundle(name, region), background, mesh]
+                tables = dict(HomeSpot=[spot], Text=[dict(_id='label', _japanese='spot')], Band=[])
+                resource = inputs(root, cls, tables, base + [scene])
+                resource.get = lambda loc: root / loc.primary_key
+                resource.report = {'catalogSha256': 'a' * 64}
+                resource.prior_supplemental = root / 'previous'
+                resource.image = lambda _: (None, unittest.mock.MagicMock())
+
+                def export(row, locations, sources, load, *, public, release):
+                    self.assertEqual(locations['Spot/scene'].resource_type, 'UnityEngine.GameObject')
+                    self.assertEqual(sources, {name: {'bundle': name, 'sha256': file_hash(root / name)}})
+                    write_json(public / 'scene-7-v1/manifest.json', {'durationSeconds': 1, 'files': []})
+
+                with patch.dict('sys.modules', {'tools.export_immersive_scenes': SimpleNamespace(export_scene=export)}):
+                    self.assertEqual(immersive(resource, 'test', root / 'public', root), 1)
+                self.assertEqual(read_json(root / 'immersive-scenes.json')['scenes'][0]['totalBundles'], 1)
+                for records in ([], [scene, dict(scene, dependencies=['spot_other.bundle'])]):
+                    with self.assertRaises(ResourceLayoutError):
+                        scene_inputs(inputs(root, cls, {}, base + records), spot)
+
     def test_relocated_images_bind_master_ids_and_keep_nonplayable_characters(self):
         for edition, cls in EDITIONS:
             for i in (121, 367):

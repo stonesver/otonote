@@ -54,7 +54,7 @@ jobs:
       - name: R2 publication and JP transport gates
         run: >-
           python3 -m unittest tests.test_r2_state tests.test_global_state_retention tests.test_r2_run_summary tests.test_r2_run_record tests.test_update_health tests.test_r2_functional_check tests.test_r2_state_reuse tests.test_r2_checkpoint_hashing tests.test_r2_content tests.test_r2_shared_media
-          tests.test_r2_verified_release tests.test_r2_publication tests.test_publication_review tests.test_legacy_media tests.test_item_publication tests.test_r2_delivery_probe tests.test_recompute_published_rankings tests.test_scoring_content
+          tests.test_r2_verified_release tests.test_r2_publication tests.test_publication_review tests.test_legacy_media tests.test_item_publication tests.test_r2_delivery_probe tests.test_recompute_published_rankings tests.test_scoring_content tests.test_formal_scoring_rules
           tests.test_skill_projection tests.test_skill_semantics_inventory tests.test_skill_description_templates tests.test_database_shards tests.test_light_compile
           tests.test_r2_upload_layout tests.test_prerender_cache_retention tests.test_static_site
           tests.test_r2_legacy_bootstrap tests.test_r2_prerender_promotion
@@ -80,6 +80,10 @@ jobs:
         run: >-
           node --test site/tests/skill-semantics-runtime.test.mjs site/tests/formal-performance-replay.test.mjs
           site/tests/scoring-candidate-coverage.test.mjs site/tests/inventory-optimizer.test.mjs
+          site/tests/gekisou-trial-combo.test.mjs site/tests/gekisou-support-lifetime.test.mjs site/tests/gekisou-kernel.test.mjs
+          site/tests/performance-scenarios.test.mjs
+          site/tests/production-power.test.mjs site/tests/workbench-account.test.mjs
+          site/tests/account-growth-import.test.mjs site/tests/personal-growth-store.test.mjs
       - name: Admin content delivery gates
         run: |
           python3 -m pip install -r requirements-admin.txt

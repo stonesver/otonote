@@ -20,6 +20,7 @@ class Control extends EventTarget {
     this.dataset = {}; this.children = []; this.value = ''; this.attrs = {};
   }
   append(...children) { this.children.push(...children); }
+  focus() {}
   add(option) { this.append(option); }
   replaceChildren(...children) { this.children = children; }
   setAttribute(key, value) { this.attrs[key] = value; }
@@ -65,9 +66,10 @@ test('bulk selection skips future items and early group publication requires bot
   click(button('多选')); click(button('全选当前结果'));
   assert.ok(section.querySelectorAll('p').some(node => node.textContent.includes('已自动排除 1 项')));
   assert.ok(!section.querySelectorAll('input').find(node => node.value === 'item-0').checked);
-  click(button('清空')); click(button('多选'));
-  const picker = section.querySelectorAll('select').find(node => node.attrs['aria-label'] === '审核对象');
-  picker.value = 'item-0'; picker.dispatchEvent(new Event('change'));
+  click(button('清空')); click(button('退出多选'));
+  const first = section.querySelectorAll('button').find(node => node.value === 'item-0');
+  click(first);
+  assert.equal(first.attrs['aria-pressed'],'true');
   const scope = section.querySelectorAll('select').find(node => node.attrs['aria-label'] === '操作范围');
   scope.value = 'group'; scope.dispatchEvent(new Event('change'));
   assert.equal(section.querySelectorAll('input').find(node => node.type === 'datetime-local').value, '2030-01-03T11:00:00');
@@ -96,15 +98,14 @@ for (const [action, label] of [['withdraw', '撤回已公开内容'], ['withdraw
       profile:{id:'work', health:{publicationReviews:{status:'ready', regions:{jp:row}}}},
       confirm:async text => { prompts.push(text); return !text.includes('一并同步') || accept; },
       api:async (_, options) => requests.push(JSON.parse(options.body)), status:() => {}, refresh:async () => {}});
-    const picker = section.querySelectorAll('select').find(node => node.attrs['aria-label'] === '审核对象');
     const target = action === 'publish' ? 'remaining' : 'item-1';
-    assert.ok(picker.options.some(option => option.value === target));
-    picker.value = target;
-    picker.dispatchEvent(new Event('change'));
+    const picker = section.querySelectorAll('button').find(node=>node.value===target);
+    assert.ok(picker);
+    picker.dispatchEvent(new Event('click'));
     const button = section.querySelectorAll('button').find(node => node.textContent === label);
     assert.equal(button.disabled, true);
     card.state = 'pending';
-    picker.dispatchEvent(new Event('change'));
+    picker.dispatchEvent(new Event('click'));
     assert.equal(button.disabled, false);
     const click = async () => { button.dispatchEvent(new Event('click')); await new Promise(resolve => setImmediate(resolve)); };
     await click();
@@ -126,6 +127,62 @@ test('an otherwise published batch still surfaces its pending common changes', (
   assert.equal(reviewStatusText(row),'审核决定处理中');
 });
 
+test('a processing batch offers recovery without picking a row and confirms the batch before cancelling', async t => {
+  const el = installControls(t);
+  const row = {serverScopes:['jp'], publication:'5_1', revision:1, status:'pending',
+    summary:{processing:true, items:{}, entities:[], changedProjections:[], changedProjectionCount:0}};
+  const prompts = [], requests = [];
+  const section = renderPublicationReview({region:'jp', el, enabled:true, node:{id:'processing',canPublish:true},
+    profile:{id:'work',health:{publicationReviews:{status:'ready',regions:{jp:row}}}},
+    confirm:async (message, action) => { prompts.push([message,action]); return prompts.length === 2; },
+    api:async (_, options) => requests.push(JSON.parse(options.body)), status:() => {}, refresh:async () => {}});
+  const buttons = section.querySelectorAll('button');
+  assert.deepEqual(buttons.map(b => b.dataset.action), ['process','cancel']);
+  for (const button of buttons) {
+    button.dispatchEvent(new Event('click'));
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.match(prompts[0][0], /日服批次 5_1/);
+  assert.equal(prompts[1][1],'取消未生效的决定');
+  assert.deepEqual(requests,[{region:'jp',publication:'5_1',revision:1,action:'cancel',publishAt:null}]);
+});
+
+test('a large review searches every row, keeps its selection on refresh and resets on a new revision', t => {
+  const el = installControls(t);
+  const items = {};
+  for (let i = 0; i < 662; i++) {
+    const id = 'music-' + String(i).padStart(3,'0');
+    items[id] = {id, kind:'musicTracks', name:'歌曲 ' + i, groups:[], state:'published', visible:true};
+  }
+  const row = {serverScopes:['global-hmt'], publication:'9_1', revision:1, status:'pending', remaining:'pending',
+    summary:{items, entities:[], changedProjections:[], changedProjectionCount:0, allowlist:true}};
+  const render = () => renderPublicationReview({region:'global', el, enabled:false, node:{id:'large'},
+    profile:{id:'work', health:{publicationReviews:{status:'ready', regions:{global:row}}}}});
+  let section = render();
+  const rows = () => section.querySelectorAll('button').filter(btn => btn.styleClass === 'review-row');
+  const click = label => section.querySelectorAll('button').find(btn => btn.textContent === label).dispatchEvent(new Event('click'));
+  const selected = () => rows().find(btn => btn.attrs['aria-pressed'] === 'true')?.value;
+  assert.equal(selected(), 'remaining');
+  click('查看已公开');
+  assert.equal(rows().length, 40);
+  click('显示更多');
+  assert.equal(rows().length, 80);
+  rows()[70].dispatchEvent(new Event('click'));
+  section = render();
+  assert.equal(selected(), 'item-70');
+  assert.equal(rows().length, 80);
+  row.revision++;
+  section = render();
+  assert.equal(selected(), 'item-0');
+  const search = section.querySelectorAll('input').find(input => input.type === 'search');
+  search.value = '歌曲 661';
+  search.dispatchEvent(new Event('input'));
+  assert.equal(rows().length, 1);
+  assert.equal(selected(), 'item-661');
+  click('返回待处理');
+  assert.deepEqual(rows().map(btn => btn.value), ['remaining']);
+});
+
 test('the editor renders only the selected region and retains its own filters', t => {
   const el = installControls(t);
   const batch = name => ({status:'pending', publication:'1_1', revision:1, serverScopes:['jp'],publishAt:null,
@@ -136,9 +193,9 @@ test('the editor renders only the selected region and retains its own filters', 
     profile:{id:'work',health:{publicationReviews:{status:'ready',regions}}}});
   const jp = render('jp');
   const search = section => section.querySelectorAll('input').find(input=>input.type==='search');
-  const options = section => section.querySelectorAll('select').find(select=>select.attrs['aria-label']==='审核对象').options;
+  const options = section => section.querySelectorAll('button').filter(btn=>btn.styleClass==='review-row');
   assert.equal(options(jp).length,1);
-  assert.match(options(jp)[0].textContent,/日服角色/);
+  assert.match(options(jp)[0].querySelectorAll('strong')[0].textContent,/日服角色/);
   search(jp).value='角色';search(jp).dispatchEvent(new Event('input'));
   assert.equal(search(render('global')).value,'');
   assert.equal(search(render('jp')).value,'角色');
@@ -147,6 +204,6 @@ test('the editor renders only the selected region and retains its own filters', 
   const published = render('jp');
   assert.equal(search(published).value,'');
   assert.equal(published.querySelectorAll('select').find(s=>s.attrs['aria-label']==='审核状态').value,'published');
-  assert.match(options(published)[0].textContent,/旧版公开中/);
+  assert.ok(options(published)[0].querySelectorAll('small').some(span => span.textContent.includes('旧版公开中')));
   assert.equal(render('global').querySelectorAll('select').find(s=>s.attrs['aria-label']==='审核状态').value,'work');
 });

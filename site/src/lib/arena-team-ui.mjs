@@ -6,6 +6,7 @@ import {arenaMissionFields,singleSectionResults} from './arena-section-target.mj
 import { createPersonalGrowthStore } from './personal-growth-store.mjs';
 import { createTeamWorkspaceStore } from './team-workspace-store.mjs';
 import { buildArenaTeamSkills, arenaMissionNames } from './arena-team-skills.mjs';
+import { createArenaResultCache } from './arena-team-transfer.mjs';
 import { calculationParallelism } from './calculation-worker-pool.mjs';
 import { createBoundedChartLoader } from './bounded-chart-loader.mjs';
 import { arenaCandidateScore, arenaSongPreview } from './arena-team-preview.mjs';
@@ -33,6 +34,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     this.store = createPersonalGrowthStore({ rules: this.rules, vipRanks: this.data.vipRanks });
     this.teams = createTeamWorkspaceStore({ rules: this.rules });
     this.songs = []; this.generation = 0;
+    this.resultCache = createArenaResultCache();
     this.cards = new Map([...this.data.memberCards, ...this.data.supportCards].map(card => [card.id, card]));
     this.events = new AbortController();
     const listen = (target, type, fn) => target.addEventListener(type, fn, { signal: this.events.signal });
@@ -185,7 +187,7 @@ class ArenaTeamWorkbench extends HTMLElement {
     this.refreshProfile();
     this.updateSetupSummary();
   }
-  disconnectedCallback() { this.generation++; this.distribution?.destroy(); this.replayView?.destroy(); this.worker?.terminate(); this.resumeWorker?.terminate(); this.loading?.abort(); this.events?.abort(); this.stageOptions?.destroy(); this.songPicker?.element.remove(); this.songOptions?.destroy(); clearInterval(this.stageTimer); destroySkillPopover(this); }
+  disconnectedCallback() { this.generation++; this.resultCache = null; this.distribution?.destroy(); this.replayView?.destroy(); this.worker?.terminate(); this.resumeWorker?.terminate(); this.loading?.abort(); this.events?.abort(); this.stageOptions?.destroy(); this.songPicker?.element.remove(); this.songOptions?.destroy(); clearInterval(this.stageTimer); destroySkillPopover(this); }
   get missionType() {
     if (this.report?.candidates.length) return this.report.candidates[0].songs[0].samples[0].sections[0].missionType;
     if (this.stageMode === 'manual') return Number(this.q('form').elements.missionType.value);
@@ -595,11 +597,12 @@ class ArenaTeamWorkbench extends HTMLElement {
       if (requestId !== this.generation) return;
       this.replayInput = { rules: this.rules, stage, songs, performanceScenario };
       if (this.luckRunning) this.distributionInput = { rules: this.rules, stage, songs, performanceScenario };
-      this.worker = new Worker(new URL('./arena-team-worker.mjs', import.meta.url), { type: 'module' });
+      const payload = { rules: this.rules, profile, stage, songs, performanceScenario, cardScope, skillPreferences, comparisonTeam, fixedTeam };
+      const request = this.resultCache(payload);
       this.q('progress').hidden = false;
       this.status('正在生成候选队伍…');
       this.updateLoadingState('正在生成候选队伍…', '按当前舞台与养成条件筛选候选编成');
-      this.worker.onmessage = ({ data }) => {
+      const receive = ({ data }) => {
         if (data.requestId !== this.generation) return;
         if (data.type === 'progress') {
           const p = data.progress; this.q('progress').value = p.completed / p.total;
@@ -620,18 +623,17 @@ class ArenaTeamWorkbench extends HTMLElement {
             } catch { this.invalidate('舞台条件已更新，请重新推荐。'); this.syncStage(); return; }
           }
           if (data.type === 'result') this.finish({ retain: Boolean(data.result.search?.canContinue) });
-          this.report = data.result;
+          this.report = data.type === 'snapshot' || request.cached ? data.result : request.complete(data.result);
           if (this.report.candidates.length) { this.renderResults(); this.q('settings').open = false; }
           if (data.type === 'result') {
             this.q('continue').hidden = !this.resumeWorker;
             this.q('results').scrollIntoView({ block: 'start' });
-            const seconds = (data.result.search?.elapsedMs ?? performance.now() - started) / 1000;
+            const seconds = (request.cached ? performance.now() - started : data.result.search?.elapsedMs ?? performance.now() - started) / 1000;
             const completion = data.result.fixedTeam?'固定队伍评估完成':{ stable: '已完成 · 多批抽样推荐一致', close: '已完成 · 前列方案接近', unresolved: '已完成 · 抽样尚无法分清前列方案' }[data.result.search?.completion?.status];
-            this.status(`${data.result.search?.stopped ? '已停止 · ' : completion ? `${completion} · ` : ''}${data.result.evaluated ?? data.result.candidates.length} 队 · ${seconds.toFixed(1)} 秒${this.resumeWorker ? ' · 可继续计算' : ''}`);
+            this.status(`${request.cached ? '已复用相同设置的结果 · ' : ''}${data.result.search?.stopped ? '已停止 · ' : completion ? `${completion} · ` : ''}${data.result.evaluated ?? data.result.candidates.length} 队 · ${seconds.toFixed(1)} 秒${this.resumeWorker ? ' · 可继续计算' : ''}`);
           }
         } else { this.finish(); this.report = null; this.q('results').replaceChildren(); this.status(data.error, true); }
       };
-      this.worker.onerror = event => { if (requestId === this.generation) { this.finish(); this.status(event.message || '计算未完成，请重新尝试。', true); } };
       const sourceLabel = this.stageMode === 'manual' ? '手动试配' : this.resolvedStage.status === 'current' ? '当前舞台' : this.resolvedStage.status === 'past' ? '历史试配' : '预告试配';
       const bandOpt = this.q('form').elements.bandId.selectedOptions[0];
       const bandIcon = bandOpt?.dataset.icon || this.data.filterVisualOptions?.band?.find(b => String(b.value) === String(stage.bandId))?.icon;
@@ -642,7 +644,14 @@ class ArenaTeamWorkbench extends HTMLElement {
         { text: `${cardScope === 'reference' ? '全卡库满养成' : '我的养成'} · ${stage.participantCount} 人` },
         { text: `${songs.length} 首歌` },
       ]);
-      this.worker.postMessage({ requestId, workers: calculationParallelism(), payload: { rules: this.rules, profile, stage, songs, performanceScenario, cardScope, skillPreferences, comparisonTeam, fixedTeam } });
+      if (request.cached) {
+        receive({ data: { type: 'result', requestId, result: request.cached } });
+        return;
+      }
+      this.worker = new Worker(new URL('./arena-team-worker.mjs', import.meta.url), { type: 'module' });
+      this.worker.onmessage = receive;
+      this.worker.onerror = event => { if (requestId === this.generation) { this.finish(); this.status(event.message || '计算未完成，请重新尝试。', true); } };
+      this.worker.postMessage({ requestId, workers: calculationParallelism(), compactResult: true, payload });
     } catch (error) { if (requestId === this.generation) { this.loading?.abort(); this.finish(); this.status(error.message, true); } }
   }
   skillBadges(skill) {

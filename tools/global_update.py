@@ -31,7 +31,8 @@ CHART_PROJECTION_SOURCES = (
     'tools/arena_content.py', 'tools/arena_review_inputs.py', 'tools/ranking_regions.py',
     'tools/arena_assets.py', 'tools/arena_trends.py',
     'analysis/build_skill_semantics_inventory.py', 'tools/skill_semantics.py', 'tools/scoring_content.py',
-    'tools/game_database.py', 'tools/database_shards.py', 'packages/scoring/data/formal-scoring-rules.json',
+    'tools/build_formal_scoring_rules.py', 'packages/scoring/data/formal-scoring-rules.json',
+    'tools/game_database.py', 'tools/database_shards.py',
     'tools/conversion_cache.py', 'tools/media_parallel.py', 'tools/media_derivatives.py',
 )
 

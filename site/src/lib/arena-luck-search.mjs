@@ -51,7 +51,7 @@ function stability(discovery, validation, songs, playerCount, tolerance) {
  * only completed full-pool, balanced-player blocks enter a recommendation. */
 export function createArenaLuckSearch(input, {
   onProgress, onSnapshot, yieldControl = async () => {}, now = () => performance.now(),
-  candidateLimit = 32, neighbourLimit = 16,
+  candidateLimit = 32, neighbourLimit = 16, snapshotIntervalMs = 0,
   comparisonMode = 'reference',
   createEvaluator = data => {
     const run = createLuckEvaluator(data);
@@ -120,25 +120,35 @@ export function createArenaLuckSearch(input, {
     const queued = ids.filter(id => count(id, which) < needed);
     const done = (ids.length - queued.length) * needed * songs.length;
     const pending = [], assigned = new Map();
+    // With one song each task is already a complete player-balanced block.
+    // Reserve subsequent blocks up front when fewer teams than workers remain.
+    // Only the ordered commit below advances the resumable sample count.
+    const single = songs.length === 1 && width > 1;
+    const next = new Map();
+    const cursor = id => next.get(id) ?? count(id, which);
     let active = 0, completedJobs = 0, lastProgress = -Infinity;
     while (!stopped || pending.length) {
-      const waiting = queued.filter(id => !omitted.has(id) && count(id, which) < needed)
-        .sort((a, b) => count(a, which) - count(b, which) || a.localeCompare(b));
+      const waiting = queued.filter(id => !omitted.has(id) && cursor(id) < needed)
+        .sort((a, b) => cursor(a) - cursor(b) || a.localeCompare(b));
       for (const id of waiting) {
         if (stopped || active >= width || pending.length >= width * 2) break;
         let block = blocks[which].get(id);
         if (!block) {
-          block = { candidate: scoringCandidate(byId.get(id)), start: count(id, which),
-            end: Math.min(needed, count(id, which) + target(6)), rows: Array(songs.length).fill(null) };
-          blocks[which].set(id, block);
+          const start = cursor(id);
+          block = { candidate: scoringCandidate(byId.get(id)), start,
+            end: Math.min(needed, start + target(6)), rows: Array(songs.length).fill(null) };
+          if (single) {
+            next.set(id, block.end);
+            if (block.end < needed) waiting.push(id);
+          } else blocks[which].set(id, block);
         }
-        if (!assigned.has(id)) assigned.set(id, new Set());
+        if (!single && !assigned.has(id)) assigned.set(id, new Set());
         const reserved = assigned.get(id);
         for (let songIndex = 0; songIndex < songs.length && active < width && pending.length < width * 2; songIndex++) {
-          if (block.rows[songIndex] || reserved.has(songIndex)) continue;
+          if (block.rows[songIndex] || reserved?.has(songIndex)) continue;
           const task = { candidate: block.candidate, phase: which >= 2 ? 2 + (which - 2) * referenceIds.length + referenceIds.indexOf(id) : which, start: block.start, end: block.end, songIndex };
-          const job = { task, done: false, result: null, promise: null };
-          reserved.add(songIndex); active++; pending.push(job);
+          const job = { task, block, done: false, result: null, promise: null };
+          reserved?.add(songIndex); active++; pending.push(job);
           job.promise = evaluator.run(task).then(result => { job.result = result; job.done = true; active--; });
         }
       }
@@ -147,14 +157,13 @@ export function createArenaLuckSearch(input, {
       // before waiting; Promise.race([]) would otherwise never resolve.
       if (!pending[0].done) await Promise.race(pending.filter(job => !job.done).map(job => job.promise));
       while (pending[0]?.done) {
-        const { task, result } = pending.shift(); completedJobs++;
+        const { task, result, block } = pending.shift(); completedJobs++;
         assigned.get(result.id)?.delete(task.songIndex);
         if (result.omitted) {
           if (which >= 2) throw Error(`参考对手暂不能计算：${result.omitted.reason}`);
           omitted.set(result.id, result.omitted); archives.forEach(a => a.delete(result.id)); blocks.forEach(a => a.delete(result.id)); rankingCache.fill(null); continue;
         }
         if (omitted.has(result.id)) continue;
-        const block = blocks[which].get(result.id);
         block.rows[task.songIndex] = result.rows[0];
         if (block.rows.some(row => row === null)) continue;
         let row = archives[which].get(result.id);
@@ -183,7 +192,17 @@ export function createArenaLuckSearch(input, {
     }
     return false;
   }
-  const snapshot = () => { if (onSnapshot && ranked(0).length) onSnapshot(report()); };
+  let lastSnapshot = -Infinity;
+  function snapshot() {
+    if (!onSnapshot) return;
+    // While draining one neighbourhood, the next batch is already queued.
+    // Defer ranking and unpacking until a preview is due or the batch queue ends.
+    const time = now();
+    if (phase === 'luck-neighbours' && source.pending && time - lastSnapshot < snapshotIntervalMs) return;
+    if (!ranked(0).length) return;
+    lastSnapshot = time;
+    onSnapshot(report());
+  }
   const leaders = () => {
     const rows = ranked(0), selected = reference ? luckReferenceLeaders(rows) : rows.slice(0, 3);
     return [...new Map([...selected, ...rows.filter(row => protectedIds().includes(row.id))].map(row => [row.id, row])).values()];
@@ -206,9 +225,14 @@ export function createArenaLuckSearch(input, {
     }));
     referenceVersions[bank] = target(referencePrecision); rankingCache.fill(null); return true;
   }
+  // A pause can leave contenders with different sample counts. Finish the
+  // original shortlist before another ranking may replace any of its teams.
+  let refining;
   async function refine(limit, samples, label = 'luck-refine') {
     do {
-      if (!await advance(contenders(ranked(0), limit, protectedIds()), samples, 0, label)) return false;
+      refining ??= contenders(ranked(0), limit, protectedIds());
+      if (!await advance(refining, samples, 0, label)) return false;
+      refining = null;
     } while (contenders(ranked(0), limit, protectedIds()).some(id => count(id, 0) < target(samples)));
     return true;
   }
@@ -243,7 +267,11 @@ export function createArenaLuckSearch(input, {
             step = source.pending ? 'expand' : 'refine';
           }
           if (step === 'refine') {
-            if (!await refine(12, 36) || !await refine(6, precision)) return report();
+            if (!await refine(12, 36)) return report();
+            step = 'refine-finalists';
+          }
+          if (step === 'refine-finalists') {
+            if (!await refine(6, precision)) return report();
             step = 'expand';
           }
           if (step === 'expand') {

@@ -1,3 +1,4 @@
+import {rankableCharacters} from './scoring-rules/formation-power.mjs';
 import {bandItemGroups} from '../../../packages/scoring/scoring-rules/band-item-totals.mjs';
 import {maximizeAccount,tgwBonusRanges} from './workbench-account-model.mjs';
 import {createWorkbenchDialog,showWorkbenchToast,enhanceNumericInputs} from './workbench-dialog.mjs';
@@ -81,7 +82,8 @@ export function createAccountEditor(host,apply) {
       const controls=el('div',null,'acc-char-controls');
       const pills=el('div',null,'acc-filter-pills');
       const filterDefs=[['all','全部'],...(selectedCharacters.size?[['team','当前队伍']]:[])];
-      for(const bandId of new Set(rules.tables.Character.map(c=>c._bandID))){
+      const characters=rankableCharacters(rules.tables);
+      for(const bandId of new Set(characters.map(c=>c._bandID))){
         const band=host.data.bands?.find(b=>Number(b.masterId??String(b.id).replace('band-',''))===bandId);
         filterDefs.push([`band:${bandId}`,band?.name??`乐队 ${bandId}`]);
       }
@@ -95,7 +97,7 @@ export function createAccountEditor(host,apply) {
 
       const rankGrid=el('div',null,'acc-char-grid'),rows=[];
       const maxRank=Math.max(...rules.tables.CharacterRank.map(r=>r._rank));
-      for(const c of rules.tables.Character){
+      for(const c of characters){
         const row=el('div',null,'acc-char-item'),name=host.data.characters?.find(n=>Number(String(n.masterId??n.id).replace('character-',''))===c._id)?.name??`角色 ${c._id}`;
         row.dataset.characterId=String(c._id);
         number(row,name,draft.characterRanks?.[c._id]??1,1,maxRank,v=>(draft.characterRanks??={})[c._id]=v);

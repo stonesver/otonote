@@ -1,3 +1,4 @@
+import {rankableCharacters} from './scoring-rules/formation-power.mjs';
 import {bandItemGroups} from '../../../packages/scoring/scoring-rules/band-item-totals.mjs';
 
 /** Only type 7 affects formation power; other VIP perks must not split these ranges. */
@@ -21,8 +22,8 @@ export function maximizeAccount(modifiers,rules,ranks=[],part='all') {
     for(const group of bandItemGroups(rules))for(const item of group.items)next.bandItems[item.id]=item.maxLevel;
   }
   if(['all','characters'].includes(part)) {
-    const max=Math.max(...rules.tables.CharacterRank.map(r=>r._rank));next.characterRanks={...next.characterRanks};
-    for(const character of rules.tables.Character)next.characterRanks[character._id]=max;
+    const max=Math.max(...rules.tables.CharacterRank.map(r=>r._rank));
+    next.characterRanks=Object.fromEntries(rankableCharacters(rules.tables).map(c=>[c._id,max]));
   }
   if(['all','tgw'].includes(part)&&ranks.length)next.tgwCardRank=Math.max(...ranks.map(r=>r.rank));
   return next;

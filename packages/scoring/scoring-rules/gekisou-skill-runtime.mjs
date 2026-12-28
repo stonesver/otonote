@@ -27,12 +27,21 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
       if (![1, 2].includes(definition._skillTriggerType)) unsupported('trigger type', definition._skillTriggerType);
       if (effect.phase !== 2) unsupported('phase', effect.phase);
       const programs = Object.fromEntries(Object.entries(effect.conditions).map(([key, sets]) =>
-        [key, compileSkillConditions(sets, rules.tables, unsupported)]));
+        [key, compileSkillConditions(sets, rules.tables, unsupported, key === '_effectExecuteLimitResetConditionGroup')]));
       const sustainedCombo = programs._skillTriggerConditionGroup.comboThreshold &&
         definition._skillTriggerType === 2 && !definition._activationTimeSecond &&
         !definition._effectExecuteLimitCount && !definition._effectLimitCount &&
         programs._skillConditionGroup.empty && programs._skillReleaseConditionGroup.empty &&
         programs._effectExecuteLimitResetConditionGroup.empty;
+      // An entry/range trigger with static band eligibility can only
+      // change at the section boundaries. Cumulative updates still run.
+      const staticRange = !definition._activationTimeSecond &&
+        [11001, 12000, 12004, 12006, 2001, 3004].includes(definition._skillEffectType) &&
+        effect.conditions._skillTriggerConditionGroup.every(set => set.conditions.every(c =>
+          c._isPositive && [7010, 7020].includes(c._conditionType))) &&
+        effect.conditions._skillConditionGroup.every(set => set.conditions.every(c => c._conditionType === 5000)) &&
+        [effect.conditions._skillReleaseConditionGroup, effect.conditions._effectExecuteLimitResetConditionGroup]
+          .every(sets => sets.every(set => set.conditions.length && set.conditions.every(c => c._isPositive && c._conditionType === 7013)));
       const cumulativeProgram = compileGekisouCumulative(effect.cumulative, definition, rules.tables, unsupported);
       if (operator.needsCumulative && !cumulativeProgram) throw new Error(`Missing cumulative condition for effect ${definition._id}`);
       if (cumulativeProgram && !operator.needsCumulative) unsupported('cumulative effect combination', definition._skillEffectType);
@@ -51,9 +60,11 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
       // section flags stay fixed between draws, and RUSH changes on a draw.
       const luckEventOnly = skill.missionType === 2 && (wake?._conditionType === 7010 || wake?._conditionType === 7000 ||
         predicates.every(c => [5000, 7013, 7020, 7021].includes(c._conditionType)));
-      return { ...effect, wake, luckEventOnly, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
+      const hasIntervals = Object.values(programs).some(p => p.intervals.length);
+      const drawDriven = skill.missionType === 2 && !definition._activationTimeSecond && !hasIntervals &&
+        canAdvanceOnDraw(effect, wake, staticRange);
+      return { ...effect, wake, luckEventOnly, staticRange, drawDriven, hasIntervals, key: `${skill.kind}:${skill.slotIndex}:${definition._id}`, missionType: skill.missionType,
         kind: skill.kind, slotIndex: skill.slotIndex, sourceCardId: skill.sourceCardId, band, operator, targets, programs, cumulativeProgram, sustainedCombo,
-        hasIntervals: Object.values(programs).some(p => p.intervals.length),
         eventDriven: ([11001, 11002, 11003, 11005, 2000, 3004].includes(definition._skillEffectType) ||
           skill.missionType === 1 && [12000, 12004, 12006, 2001].includes(definition._skillEffectType) ||
           skill.missionType === 3 && [13000, 13002, 13005, 4004, 2001].includes(definition._skillEffectType)) &&
@@ -64,6 +75,22 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
         probability: chanceConditions.length === 1 ? (chanceConditions[0]._isPositive ? chanceConditions[0]._conditionValues[0] : 100 - chanceConditions[0]._conditionValues[0]) : chanceConditions.length ? null : 100 };
     });
   });
+}
+
+// On the fixed ranking path, no interval counters, mid-section
+// expirations or conditional gauge windows can depend on the next note.
+function canAdvanceOnDraw({ definition, conditions }, wake, staticRange) {
+  switch (definition._skillEffectType) {
+    case 11001: {
+      const triggers = conditions._skillTriggerConditionGroup;
+      return staticRange && triggers.length > 0 && triggers.every(set => set.conditions.length);
+    }
+    case 3004: return staticRange;
+    case 11005: return wake?._conditionType === 7010;
+    case 11002: case 11003: return wake?._conditionType === 7000;
+    case 2000: return wake?._conditionType === 7021;
+    default: return false;
+  }
 }
 
 // For fixed LUCK inputs, entry, a specific draw and a RUSH transition
@@ -105,7 +132,7 @@ function endEffect(e, ctx, timeMs) {
   ctx.factor(e, 0, timeMs);
   e.executing = false; e.endMs = timeMs;
   e.windows.at(-1).endMs = timeMs;
-  ctx.dirty(e); ctx.trace(e, 'end');
+  ctx.dirty(e); ctx.trace(e, 'end', undefined, timeMs);
 }
 
 function consumeEvent(program, e, ctx) {
@@ -113,7 +140,7 @@ function consumeEvent(program, e, ctx) {
   for (let i = -1; i < ctx.section.previousLots.length; i++) {
     const event = i < 0 ? ctx : { ...ctx, lot: ctx.section.previousLots[i] };
     const branch = program.match(event, ctx.random);
-    if (branch) { program.consume(branch, e.counters); return true; }
+    if (branch) { program.consume(branch, e.counters); return branch; }
   }
   return false;
 }
@@ -127,6 +154,13 @@ export function advanceGekisouEffects(effects, ctx, maximumLife) {
   }
   for (let i = 0; i < effects.length; i++) {
     const e = effects[i];
+    if ((ctx.fixedCombo || ctx.skipIdleEffects) && !ctx.entering && ctx.frame < ctx.section.endFrame) {
+      if (e.staticRange) {
+        if (e.executing) e.operator.update?.(e, ctx);
+        continue;
+      }
+      if (ctx.fixedCombo && e.sustainedCombo && e.operator.countChannel && Boolean(e.triggerSnapshot) === e.executing) continue;
+    }
     if (ctx.skipIdleEffects && e.wake && !ctx.entering && !ctx.closing && !(e.executing && ctx.frame >= e.endFrame)) {
       if (e.wake._conditionType === 7010) continue;
       if (e.wake._conditionType === 7000 && !ctx.section.previousLots.some(lot => lot.result === e.wake._conditionValues[0])) continue;
@@ -145,19 +179,20 @@ export function advanceGekisouEffects(effects, ctx, maximumLife) {
 export function advanceGekisouEffect(e, ctx, snapshot) {
   const r = e.definition, p = e.programs, trigger = p._skillTriggerConditionGroup;
   ctx.band = e.band; ctx.counters = e.counters;
-  if (e.executing && (ctx.closing || ctx.frame >= e.endFrame || e.operator.exhausted?.(e))) {
-    endEffect(e, ctx, ctx.frame >= e.endFrame && !ctx.closing ? e.endMs : ctx.timeMs);
-  }
-  const waiting = !e.executing && (e.operator.ready?.(e, ctx) ?? true);
+  const expiring = e.executing && (ctx.closing || ctx.frame >= e.endFrame || e.operator.exhausted?.(e));
+  const waiting = (!e.executing || expiring) && (e.operator.ready?.(e, ctx) ?? true);
   if (e.hasIntervals && !ctx.closing && ctx.frame < ctx.section.settleFrame) {
     const intervals = [...(waiting ? trigger.intervals : []), ...p._skillConditionGroup.intervals,
-      ...(e.executing ? p._skillReleaseConditionGroup.intervals : []), ...p._effectExecuteLimitResetConditionGroup.intervals];
+      ...(e.executing && !expiring ? p._skillReleaseConditionGroup.intervals : []), ...p._effectExecuteLimitResetConditionGroup.intervals];
     for (const c of new Map(intervals.map(c => [c.id, c])).values()) {
       e.counters[c.id] = (e.counters[c.id] ?? 0) + ctx.notes.filter(n => c.targets.includes(n.judgement)).length;
     }
   }
-  const release = e.executing && consumeEvent(p._skillReleaseConditionGroup, e, ctx);
-  if (release) endEffect(e, ctx, ctx.timeMs);
+  // A range completion override wins even if the duration expires on this frame.
+  const release = e.executing && (!expiring || ctx.frame === ctx.section.endFrame) &&
+    consumeEvent(p._skillReleaseConditionGroup, e, ctx);
+  if (release) endEffect(e, ctx, p._skillReleaseConditionGroup.timestamp(release, ctx));
+  else if (expiring) endEffect(e, ctx, ctx.frame >= e.endFrame && !ctx.closing ? e.endMs : ctx.timeMs);
   if (consumeEvent(p._effectExecuteLimitResetConditionGroup, e, ctx)) {
     e.uses = 0;
   }

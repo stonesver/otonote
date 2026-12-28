@@ -21,6 +21,17 @@ test('full backup preserves manual card changes and account bonuses across fresh
  assert.equal(second.read().account.tgwCardRank,2);
  assert.equal(setup(storage).store.read().account.characterRanks[1],2);
 });
+test('old backups omit non-playable ranks without rewriting stored profiles',()=>{
+ const current=createSharedTeamRules();
+ current.tables.Character.push({_id:1001,_isNonPlayable:true});
+ const {storage,store}=setup(memory(),{rules:current});
+ const backup={...store.empty(),account:{characterRanks:{1:2,1001:50}}};
+ const raw=JSON.stringify(backup);storage.setItem(store.key,raw);
+ assert.deepEqual(store.read().account.characterRanks,{1:2});
+ assert.equal(storage.getItem(store.key),raw);
+ assert.deepEqual(store.fromImport(backup).account.characterRanks,{1:2});
+ assert.throws(()=>store.fromImport({...backup,account:{characterRanks:{999:1}}}),/评级无效/);
+});
 test('legacy release migration revalidates cards and leaves originals intact',()=>{
  const {store,storage}=setup();const old={...inventory(),sourceReleaseId:'old-release'};
  const key='ournotes:inventory:global:global-hmt:old-release';storage.setItem(key,JSON.stringify(old));

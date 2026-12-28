@@ -3,6 +3,7 @@ import {setupInventoryEditor} from './inventory-editor-ui.mjs';
 import {createTeamDraft} from './team-draft.mjs';
 import {gameServer, currentServerContext} from './game-servers.mjs';
 
+import {rankableCharacters} from './scoring-rules/formation-power.mjs';
 import {bandItemGroups} from '../../../packages/scoring/scoring-rules/band-item-totals.mjs';
 import {bandItemMaxLevel} from '../../../packages/scoring/scoring-rules/band-item-levels.mjs';
 
@@ -18,7 +19,9 @@ class PersonalGrowthWorkbench extends HTMLElement {
   for(const row of this.data.vipRanks){const option=document.createElement('option');option.value=row.rank;option.textContent=`Lv.${row.rank}`;q('[data-profile-tgw]').append(option);}
   const instruments=this.data.formalRules.tables.BandItem.map(row=>this.data.instruments.find(i=>i.id===row._id)??{id:row._id,name:`${this.data.bands.find(b=>b.id===row._bandId)?.name??'乐队'} · 道具 ${row._id}`});
   const bandGroups=bandItemGroups(this.data.formalRules);
-  for(const [kind,rows] of [['instruments',instruments],['characters',this.data.characters]]) {
+  const rankIds=new Set(rankableCharacters(this.data.formalRules.tables).map(c=>c._id));
+  const characters=this.data.characters.filter(c=>rankIds.has(c.id));
+  for(const [kind,rows] of [['instruments',instruments],['characters',characters]]) {
    for(const row of rows) {
     const label=document.createElement('label'),input=document.createElement('input');label.textContent=row.name;
     input.type='number';input.step='1';input.min=kind==='instruments'?'0':'1';input.placeholder='未记录';

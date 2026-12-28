@@ -1,3 +1,4 @@
+import { createSegmentReplay } from './gekisou-segment-replay.mjs';
 import { prepareGekisouOrders, prepareComboOrders, prepareLuckScoreGroups, recoveryPositions } from './gekisou-order-replay.mjs';
 import { createFrameClock, skillEndFrame } from './formal-frame-clock.mjs';
 import { liveSkillCommands, replayScoreTimeline, compareScoreFactors } from './formal-score-replay.mjs';
@@ -7,7 +8,7 @@ import { skillOrdersFor } from './skill-order-sampling.mjs';
 import { createFormationCalculator, requireInteger } from './formation-power.mjs';
 import { prepareFormalChart } from './formal-song-score.mjs';
 import { requiresOrdinarySkillReplay, createFormalSkillResolver } from './formal-skills.mjs';
-import { calculateFormalNoteCore, calculateFormalNoteScore } from './formal-note-core.mjs';
+import { calculateFormalNoteCore, calculateFormalNoteScore, fixedComboBase, fixedComboScore } from './formal-note-core.mjs';
 import { gekisouTimingCombo, gekisouScoreSection } from './gekisou-timing.mjs';
 import { normalizeGekisouOpponents, rankGekisouSection } from './gekisou-ranking.mjs';
 import { gekisouRankingBonus, createGekisouComboFactor } from './gekisou-rules.mjs';
@@ -87,7 +88,7 @@ function replayLuckSkills(skills, order, times, { clock, maximumLife }, input) {
   // The lottery reads by frame. Scoring uses the same substitutions by
   // note identity, without rebuilding the thousand-note map for each seed.
   const arrivals = { get: frame => changed.get(frame) ?? input.frames.get(frame) };
-  return { commands: ordinary.commands, input: { ...input, frames: arrivals }, converted };
+  return { commands: ordinary.commands, input: { ...input, frames: arrivals, drawSections: null }, converted };
 }
 
 // Once effective judgements and LIFE at each activation are fixed, ordinary
@@ -362,9 +363,13 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
     const reuseHistory = reusable && (paired || Math.min(positions, changingSlots) <= 2);
     const shareOrders = !reuseHistory && rankingOnly && !comboOnly && stableLife && !scenario.frames && !randomSampling && !samplePlan && orders.length > 1;
     const settledCombo = rankingOnly && comboOnly && performanceInput && !eventAdapters.length && pipeline.context.id == null;
+    const segmentOrders = rankingOnly && (settledCombo || missions.every(m => m === 3)) &&
+      !scenario.confirmationDelayFrames.some(Boolean) && (samplePlan?.length ?? orders.length) > 10;
     let shared, perfectReplay, history;
     function run(order, seed, trace = false) {
       const cached = !trace && history;
+      const segmented = (cached?.orders ?? shared)?.segmented;
+      if (segmented) return segmented(order);
       const skillLife = !trace && reuseHistory && !cached ? new Map(timeline.skillTimes.map(t =>
         [preparedReplay.clock.at(preparedReplay.clock.indexAt(t)).timeMs, null])) : null;
       const luck = luckSkills ? replayLuckSkills(luckSkills, order, timeline.skillTimes, preparedReplay, fixedInput) : null;
@@ -432,12 +437,13 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
       }
       const frameActions = settledCombo ? [] : replay.comboUpdates.map(update => ({ frame: update.frame,
         run() { comboViews[update.sectionIndex - 1] = update; } }));
-      frameActions.push(...gekisouSettlementActions(states, s => {
+      const award = s => {
         if (scenario.opponents.length) s.rank = rankGekisouSection({combo:s.maxCombo,luckPoints:s.luck.state.bonusPoints,just:s.just,noteScore:s.noteScore,perfectCount:s.perfectCount}, scenario.opponents.map(o=>o.sections[s.index-1]), s.missionType);
         const bonus = gekisouRankingBonus(rules, { missions, sectionIndex: s.index, rank: s.rank, sectionScore: s.noteScore });
         s.rankingPercent = bonus.percent;
         return bonus.additionalScore;
-      }, { confirmationDelayFrames: scenario.confirmationDelayFrames }));
+      };
+      frameActions.push(...gekisouSettlementActions(states, award, { confirmationDelayFrames: scenario.confirmationDelayFrames }));
       // A prepared combo can have late changes. In that case the score
       // selects its factor by arrival frame instead of a single fixed tier.
       const liveCombo = performanceInput && replay.scoreNotes.fixedCombo == null;
@@ -455,32 +461,52 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
         const score = resolveScore(event, judgementPercent.get(judgement), comboFactor, scoreUpFactor, Math.min(200, luckPercent));
         return trace ? { score, scoreUpFactor, comboFactor, luckPercent, combo } : score;
       }
-      const scoreReplay = replayScoreTimeline({ events: replay.events, commands, frameActions, frameRate: scenario.frameRate, clock: replay.clock, retainNotes: trace,
-        scratch: trace ? null : scoreScratch, preparedNotes: cached?.group ? cached.group(commands) : inputs && groupLuck ? groupLuck(commands, luck?.converted) : plan?.scoreNotes ?? replay.scoreNotes,
-        beforeInputs: (notes, frame) => { inputFrame = frame; if (ordinaryCombo) for (const note of notes) ordinaryCombo.add(note.timeMs, note.judgement); },
-        scoreNote(event, factor) {
-          if (event.luckNotes) {
-            let score = 0;
-            for (const type of event.luckNotes) {
-              const rate = noteRate(factor, type.note.judgement);
-              if (type.rate !== rate || type.luck !== factor.luck) {
-                type.rate = rate; type.luck = factor.luck;
-                type.score = scoreSingleNote(type.note, factor);
-              }
-              score += type.score;
+      const beforeInputs = (notes, frame) => { inputFrame = frame; if (ordinaryCombo) for (const note of notes) ordinaryCombo.add(note.timeMs, note.judgement); };
+      function scoreNote(event, factor) {
+        if (event.luckNotes) {
+          let score = 0;
+          for (const type of event.luckNotes) {
+            const rate = noteRate(factor, type.note.judgement);
+            if (type.rate !== rate || type.luck !== factor.luck) {
+              type.rate = rate; type.luck = factor.luck;
+              type.score = scoreSingleNote(type.note, factor);
             }
-            return score;
-          }
-          if (!event.groupNotes) return scoreSingleNote(event, factor);
-          const rate = noteRate(factor, event.judgement);
-          let score = event.scores.get(rate);
-          if (score === undefined) {
-            score = 0;
-            for (const note of event.groupNotes) score += scoreSingleNote(note, factor);
-            event.scores.set(rate, score);
+            score += type.score;
           }
           return score;
-        } });
+        }
+        if (!event.groupNotes) return scoreSingleNote(event, factor);
+        const rate = noteRate(factor, event.judgement);
+        let score = event.scores.get(rate);
+        if (score === undefined) {
+          if (fixed && comboOnly) {
+            if (!event.bases) {
+              const bases = event.bases = [];
+              noteParams.judgementFactorPercent = judgementPercent.get(event.judgement);
+              for (const note of event.groupNotes) {
+                const view = comboViews[note.sectionIndex - 1];
+                noteParams.comboBonusFactor = view
+                  ? f32(note.comboFactor * taskComboFactor(gekisouTimingCombo(view.history, note.timeMs, view.length))) : note.comboFactor;
+                noteParams.noteFactorPercent = note.weight;
+                bases.push(fixedComboBase(noteParams));
+              }
+            }
+            score = fixedComboScore(event.bases, rate, common.convertedNoteCount);
+          } else {
+            score = 0;
+            for (const note of event.groupNotes) score += scoreSingleNote(note, factor);
+          }
+          event.scores.set(rate, score);
+        }
+        return score;
+      }
+      if (segmentOrders && plan?.scoreNotes?.fixedCombo && plan.segmented === undefined) {
+        plan.segmented = createSegmentReplay(plan, award, beforeInputs, scoreNote);
+        if (plan.segmented) return plan.segmented(order);
+      }
+      const scoreReplay = replayScoreTimeline({ events: replay.events, commands, frameActions, frameRate: scenario.frameRate, clock: replay.clock, retainNotes: trace,
+        scratch: trace ? null : scoreScratch, preparedNotes: cached?.group ? cached.group(commands) : inputs && groupLuck ? groupLuck(commands, luck?.converted) : plan?.scoreNotes ?? replay.scoreNotes,
+        beforeInputs, scoreNote });
       if (settledCombo) {
         const noteScore = scoreReplay.score - states.reduce((sum, s) => sum + s.rankingBonus, 0);
         return { noteScore, sections: states.map(s => ({ index: s.index, missionType: s.missionType, noteScore: s.noteScore,

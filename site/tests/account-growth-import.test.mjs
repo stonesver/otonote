@@ -18,6 +18,18 @@ test('maps five groups to inventory and account modifiers, recomputing levels',(
   assert.deepEqual(result.modifiers.bandItems,{});assert.equal(JSON.stringify(input),original);
   assert.deepEqual(convertGrowthSnapshot(result.safeSnapshot,rules,vip).inventory,result.inventory);
 });
+test('observed ranks omit non-playable characters from the preview and normalized snapshot',()=>{
+  const input=fixture(),current=structuredClone(rules);
+  current.tables.Character.push({_id:1001,_isNonPlayable:true});
+  input.growth.characterRanks.push({characterId:1001,exp:0});
+  const result=convertGrowthSnapshot(input,current,vip);
+  assert.equal(result.summary.characterRanks,1);
+  assert.deepEqual(result.modifiers.characterRanks,{1:2});
+  assert.deepEqual(result.safeSnapshot.growth.characterRanks,[{characterId:1,exp:1}]);
+  input.growth.characterRanks.shift();
+  assert.deepEqual(convertGrowthSnapshot(input,current,vip).modifiers.characterRanks,{});
+  assert.throws(()=>convertGrowthSnapshot(input,rules,vip),/没有角色/);
+});
 test('does not turn missing account groups into zero or overwrite candidates',()=>{
   const input=fixture();input.growth.tgw=null;input.coverage.tgw='not_observed';
   input.growth.bandItems=null;input.coverage.bandItems='not_observed';

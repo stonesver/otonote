@@ -53,7 +53,7 @@ export function convertGrowthSnapshot(snapshot,rules,vipRanks=[],expectedServerI
     }
     const rows=snapshot.growth[group];
     if(!Array.isArray(rows)||rows.length>10000)throw new Error('养成记录数量无效');
-    const seen=new Set();normalized[group]=[];summary[group]=rows.length;
+    const seen=new Set();normalized[group]=[];
     for(const row of rows) {
       if(!object(row))throw new Error('养成记录格式无效');
       const key=group==='characterRanks'?'characterId':'masterId',id=integer(row[key],'资料 ID',1,Number.MAX_SAFE_INTEGER);
@@ -80,12 +80,15 @@ export function convertGrowthSnapshot(snapshot,rules,vipRanks=[],expectedServerI
           throw new Error(`网站资料中没有乐器 ${id} 的等级 ${level}`);
         (modifiers.bandItems??={})[id]=level;normalized[group].push({masterId:id,level});
       } else {
-        if(!rules.tables.Character.some(r=>r._id===id))throw new Error(`网站资料中没有角色 ${id}`);
+        const character=rules.tables.Character.find(r=>r._id===id);
+        if(!character)throw new Error(`网站资料中没有角色 ${id}`);
         const exp=integer(row.exp,'角色评级经验');
+        if(character._isNonPlayable===true)continue;
         (modifiers.characterRanks??={})[id]=threshold(rules.tables.CharacterRank,exp,'_exp','_rank');
         normalized[group].push({characterId:id,exp});
       }
     }
+    summary[group]=normalized[group].length;
     if(group==='bandItems')modifiers.bandItems??={};
     if(group==='characterRanks')modifiers.characterRanks??={};
   }

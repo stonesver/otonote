@@ -260,7 +260,7 @@ export function createScoreTimelineReplay(events, frameRate = 60) {
  * frameActions run after scoring; callers can update count-history views,
  * query endpoints, or enqueue a fixed award without a second scoring engine.
  */
-export function replayScoreTimeline({ events, commands, frameRate = 60, scoreNote, frameActions = [], clock: clockInput = null, beforeInputs = () => {}, retainNotes = true, preparedNotes = null, scratch = null }) {
+export function replayScoreTimeline({ events, commands, frameRate = 60, scoreNote, frameActions = [], clock: clockInput = null, beforeInputs = () => {}, retainNotes = true, preparedNotes = null, scratch = null, initialFactors = null }) {
   const clock = clockInput ?? createFrameClock({ frameRate });
   const timeAt = clock.timeAt ?? (frame => clock.at(frame).timeMs);
   const compact = preparedNotes && !retainNotes ? preparedNotes.compact ?? scratch : null;
@@ -290,6 +290,7 @@ export function replayScoreTimeline({ events, commands, frameRate = 60, scoreNot
   for (const action of frameActions) enqueue(action.frame, 'actions', action.run);
   const musicLengthMs = Math.max(preparedNotes?.musicLengthMs ?? Math.max(0, ...events.map(e => e.timeMs)), ...commands.map(c => c.timeMs));
   const replay = createScoreReplay({ musicLengthMs, scoreNote, retainNotes, compact });
+  if (initialFactors) Object.assign(replay.state, initialFactors);
   let previousFrame = -1;
   const dynamicFrames = active.sort((a,b)=>a.frame-b.frame), noteFrames = preparedNotes?.frames ?? [];
   const empty = { notes: [], before: [], skill: [], after: [], actions: [] };

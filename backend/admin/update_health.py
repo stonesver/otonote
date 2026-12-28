@@ -77,6 +77,15 @@ def client_issues(value, region):
     return issues
 
 
+def content_identity(row):
+    if not isinstance(row, dict):
+        return None
+    release, checksum = row.get('releaseId'), row.get('manifestSha256')
+    if (isinstance(release, str) and re.fullmatch('[a-f0-9]{24}', release)
+            and isinstance(checksum, str) and re.fullmatch('[a-f0-9]{64}', checksum)):
+        return {'releaseId': release, 'manifestSha256': checksum}
+
+
 def read_health(workspace):
     unavailable = {'status': 'unavailable'}
     try:
@@ -91,6 +100,15 @@ def read_health(workspace):
                 or value.get('status') not in ('healthy', 'waiting', 'attention')):
             return unavailable
         result = {'status': value['status'], 'observedAt': observed, 'alerts': [], 'history': [], 'runs': {}, 'delivery': {}}
+        free, required = value.get('diskFreeBytes'), value.get('diskRequiredBytes')
+        if type(free) is int and free >= 0 and type(required) is int and required > 0:
+            result.update(diskFreeBytes=free, diskRequiredBytes=required)
+        result['ranking'] = {'status': 'unavailable'}
+        ranking = value.get('ranking')
+        if isinstance(ranking, dict) and ranking.get('status') in ('complete', 'waiting', 'running', 'failed', 'paused'):
+            captured = ranking.get('observedAt')
+            if type(captured) in (int, float) and now - 900 <= captured <= now + 60:
+                result['ranking'] = {'status': ranking['status'], 'observedAt': captured}
         reviews = value.get('publicationReviews', {'status': 'unavailable'})
         if reviews.get('status') not in ('ready', 'disabled', 'unavailable'):
             return unavailable
@@ -108,12 +126,28 @@ def read_health(workspace):
                 return unavailable
             clean = {'status': row['status']}
             if row['status'] != 'unavailable' or 'currentDelivered' in row:
-                if (not re.fullmatch('[a-f0-9]{24}', row.get('releaseId', ''))
-                        or not re.fullmatch('[a-f0-9]{64}', row.get('manifestSha256', ''))
-                        or type(row.get('currentDelivered')) is not bool):
+                identity = content_identity(row)
+                if not identity or type(row.get('currentDelivered')) is not bool:
                     return unavailable
-                clean.update({k: row[k] for k in ('releaseId', 'manifestSha256', 'currentDelivered')})
+                clean.update(identity, currentDelivered=row['currentDelivered'])
             result['delivery'][region] = clean
+        if 'siteDelivery' in value:
+            result['siteDelivery'] = {}
+            site = value['siteDelivery']
+            for region in ('global', 'jp'):
+                row = site.get(region) if isinstance(site, dict) else None
+                identity = content_identity(row)
+                if not identity:
+                    continue
+                pair = row.get('renderPair')
+                if not isinstance(pair, str) or not re.fullmatch('[a-f0-9]{24}-[a-f0-9]{24}', pair):
+                    continue
+                if 'library' in row:
+                    library = content_identity(row['library'])
+                    if not library:
+                        continue
+                    identity['library'] = library
+                result['siteDelivery'][region] = {**identity, 'renderPair': pair}
         for field in ('alerts', 'history'):
             rows = value.get(field)
             if not isinstance(rows, list) or len(rows) > 40:

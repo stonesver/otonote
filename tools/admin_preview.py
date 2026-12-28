@@ -1,61 +1,103 @@
-"""A loopback, read-only dashboard with explicitly synthetic local data."""
+"""Run the read-only publication workbench on loopback with synthetic data."""
 import argparse
 import datetime as dt
-import math
-import tempfile
 import time
-from urllib.parse import parse_qs, urlsplit
 
 from backend.admin.app import create_admin
-from backend.admin.store import Store
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--port', type=int, default=18080)
-    args = p.parse_args()
-    import uvicorn
-    with tempfile.TemporaryDirectory(prefix='ournotes-admin-preview-') as temp:
-        store = Store(temp + '/preview.sqlite')
-        site = {'id':'preview','name':'Our Notes · 本地演示数据','timezone':'Asia/Shanghai','source':'preview','nodes':['resources']}
-        now = time.time()
-        store.set_state('started:preview',now - 86400 * 6)
-        for i in range(126):
-            timestamp = now - (125 - i) * 3700
-            path = ['/', '/global/zh-CN/music/', '/global/zh-CN/tools/live2d/', '/global/zh-CN/immersive/'][i % 4]
-            store.add_event({'site':'preview','id':str(i).zfill(32),'type':'page_view','path':path,'visitor':str(i//3).zfill(32),'referrer':['direct','search.example','internal'][i%3]}, 'Asia/Shanghai', timestamp)
-            if i % 3 == 0:
-                store.add_event({'site':'preview','id':'d'+str(i).zfill(31),'type':'download_click','path':path,'resource':['live2d:1001','scene:10001:png','/audio/song.m4a'][i%3]},'Asia/Shanghai',timestamp)
-        config = {'schemaVersion':1,'role':'admin','port':args.port,'origin':f'http://127.0.0.1:{args.port}',
-                  'auth':{'mode':'preview'},'sites':[site],
-                  'sources':[{'id':'preview','url':'http://127.0.0.1:18081'}],
-                  'nodes':[{'id':'resources','name':'资源节点 · 本地演示','url':'http://127.0.0.1:18082'}]}
-        def transport(source,path,*unused):
-            query = parse_qs(urlsplit(path).query)
-            if path.startswith('/summary/'):
-                return store.summary(site,query.get('window',['today'])[0])
-            if path.startswith('/loads'):
-                end=time.time();seconds=int(query.get('seconds',['3600'])[0]);step=max(5,seconds//240)
-                points=[]
-                for index in range(240):
-                    ts=end-(239-index)*step
-                    missing=105<index<115
-                    tx=2.4+math.sin(index/16)*.8+math.sin(index/5)*.25
-                    rx=.3+math.sin(index/21)*.1
-                    points.append({'ts':ts,'active':None if missing else round(34+math.sin(index/20)*8),
-                                   'reading':1,'writing':9,'waiting':24,'rps':None if missing else 12+math.sin(index/14)*4,
-                                   'txMbps':None if missing else tx,'rxMbps':None if missing else rx,
-                                   'txBytes':None if missing else tx*1e6/8*step,'rxBytes':None if missing else rx*1e6/8*step,
-                                   'txLimitMbps':10,'rxLimitMbps':None,'gap':missing,'elapsed':step})
-                return {'sources':[{'source':'demo','name':'模拟 Nginx / 模拟网卡','resolution':step,'latest':points[-1],'points':points}]}
-            if path=='/state':
-                return {'profiles':[{'id':'global','name':'Global 资源','status':'passed','steps':[{'name':'resource-version','status':'passed'}]}],
-                        'tasks':[{'id':'preview-task','profile':'global','status':'succeeded','message':'演示：版本检查完成，未执行真实操作','updated':now}]}
+def review(region, now):
+    global_server = region == 'global'
+    event = '星光练习室' if global_server else '海边的安可曲'
+    song = '晚风来信' if global_server else '蓝色节拍'
+    scheduled = (now // 3600 + 24) * 3600
+    opening = dt.datetime.fromtimestamp(scheduled, dt.timezone.utc).isoformat()
+    entries = [
+        ('event-1', 'events', event, 'pending'),
+        ('member-card-1', 'memberCards', '排练日记', 'pending' if global_server else 'held'),
+        ('story-entry-main-1', 'stories', '第一话 · 相遇', 'scheduled'),
+        ('music-2', 'musicTracks', song, 'published'),
+    ]
+    items = {}
+    for key, kind, name, state in entries:
+        groups = [] if kind == 'musicTracks' else ['event-1']
+        items[key] = {'id': key, 'kind': kind, 'name': name, 'state': state,
+                      'groups': groups, 'events': groups, 'visible': state == 'published'}
+        if state == 'scheduled':
+            items[key].update(at=scheduled, opening={'startAt': opening, 'timeZone': 'UTC'})
+    return {
+        'region': region, 'serverScopes': ['global-hmt', 'global-kr', 'global-en'] if global_server else ['jp'],
+        'publication': '101_1' if global_server else '102_1', 'revision': 1, 'status': 'pending',
+        'updatedAt': now, 'publishAt': None, 'contentReleaseId': f'{region}-demo-03',
+        'releaseId': ('d' if global_server else 'e') * 24, 'manifestSha256': ('d' if global_server else 'e') * 64,
+        'summary': {'items': items, 'allowlist': True, 'changedProjectionCount': 1,
+                    'changedProjections': ['projection/catalog.json'],
+                    'entities': [{'kind': 'memberCards', 'added': 1, 'names': ['排练日记']}]},
+    }
+
+
+def node_state(now):
+    local, remote, runs = {}, {}, {}
+    for region, version, target, run_id in [('global', 'a', 'a', 101), ('jp', 'b', 'c', 102)]:
+        local[region] = {'contentReleaseId': f'{region}-demo-01', 'releaseId': version * 24,
+                         'manifestSha256': version * 64, 'renderPair': 'f' * 24 + '-' + version * 24}
+        remote[region] = {'status': 'delivered' if version == target else 'awaiting_delivery',
+                          'currentDelivered': version == target, 'releaseId': target * 24, 'manifestSha256': target * 64}
+        runs[region] = {'runId': run_id, 'status': 'success', 'event': 'schedule', 'origin': 'schedule',
+                        'failedStage': None, 'sourceSha': '1' * 40}
+    health = {
+        'status': 'attention', 'observedAt': now, 'runs': runs, 'delivery': remote,
+        'siteDelivery': {region: {'releaseId': item['releaseId'], 'manifestSha256': item['manifestSha256'],
+                                  'renderPair': 'f' * 24 + '-' + item['releaseId']}
+                         for region, item in remote.items()},
+        'alerts': [{'code': 'delivery_lag', 'region': 'jp', 'state': 'firing',
+                    'firstSeen': now - 900, 'lastSeen': now}], 'history': [],
+        'diskFreeBytes': 12 * 1024**3, 'diskRequiredBytes': 4 * 1024**3,
+        'ranking': {'status': 'complete', 'observedAt': now - 90},
+        'worker': {'status': 'ready', 'recentRequests': 1240, 'recentErrors': 0, 'cpuTimeP99Us': 3400,
+                   'utcDayRequests': 15840, 'dailyRequestBudget': 100000},
+        'publicationReviews': {'status': 'ready', 'regions': {region: review(region, now) for region in local}},
+    }
+    profile = {'id': 'global', 'name': 'Global / JP 内容交付', 'productionOwner': 'github-actions-r2',
+               'status': 'passed', 'capabilities': [], 'publication': 'disabled', 'updatedAt': now,
+               'delivery': {'status': 'ready', 'regions': local}, 'health': health}
+    return {'id': 'resources', 'profiles': [profile], 'tasks': [], 'capabilities': [], 'checkedAt': now}
+
+
+def preview(port):
+    site = {'id': 'preview', 'name': '本地演示', 'timezone': 'Asia/Shanghai', 'source': 'preview',
+            'nodes': ['resources'], 'noticeNode': 'resources'}
+    config = {'schemaVersion': 1, 'role': 'admin', 'port': port, 'origin': f'http://127.0.0.1:{port}',
+              'auth': {'mode': 'preview'}, 'sites': [site],
+              'sources': [{'id': 'preview', 'url': 'http://127.0.0.1:18081'}],
+              'nodes': [{'id': 'resources', 'name': '演示节点', 'url': 'http://127.0.0.1:18082'}]}
+    now = int(time.time())
+    stamp = dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat()
+    responses = {
+        '/state': node_state(now),
+        '/notices/preview': {'notices': [{
+            'id': '1' * 32, 'revision': 1, 'kind': 'info', 'region': 'global', 'paths': ['/'],
+            'title': '活动资料已更新', 'body': '新活动的成员卡和歌曲已收录，可前往版本记录查看。',
+            'titleEn': '', 'bodyEn': '', 'href': '/updates/', 'startsAt': None, 'endsAt': None,
+            'published': {'revision': 1, 'startsAt': None, 'endsAt': None},
+        }]},
+        '/growth/preview': {'status': 'ok', 'data': {
+            'schemaVersion': 1, 'generatedAt': stamp, 'firstRequest': stamp, 'lastRequest': stamp,
+            'requests': 12, 'statusCounts': {'200': 12}, 'errorCounts': {}, 'recentFailures': [],
+        }},
+    }
+
+    def transport(source, path):
+        if path not in responses:
             raise ValueError('unsupported preview request')
-        try:
-            uvicorn.run(create_admin(config,transport),host='127.0.0.1',port=args.port,access_log=False,proxy_headers=False)
-        finally:
-            store.close()
+        return responses[path]
+
+    return create_admin(config, transport)
 
 
-if __name__=='__main__':main()
+if __name__ == '__main__':
+    import uvicorn
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--port', type=int, default=18080)
+    args = parser.parse_args()
+    uvicorn.run(preview(args.port), host='127.0.0.1', port=args.port, access_log=False, proxy_headers=False)

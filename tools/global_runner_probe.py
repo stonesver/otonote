@@ -1,14 +1,13 @@
 """Read-only, secret-free diagnostics for the official Global upgrade route."""
 import json
 import os
-import re
 import tempfile
 from pathlib import Path
-from urllib.parse import urlsplit
 from urllib.request import getproxies, proxy_bypass
 
 from tools.resource_pipeline.adapters.global_public import (
-    APK_HOSTS, APK_USER_AGENT, BOOTSTRAP, WEB_HOSTS, ClientUpdateRequired, allowed_url,
+    APK_HOSTS, APK_USER_AGENT, BOOTSTRAP, WEB_HOSTS, WEBSITE_APK_HOSTS, KV_CONFIG_URL,
+    ClientUpdateRequired, website_apk_version,
     GlobalPublicClient, discover_package, website_config_package,
 )
 from tools.resource_pipeline.transport import HttpRequest, HttpTransport
@@ -20,27 +19,22 @@ def report(stage, **fields):
 
 def probe_website_apk(version):
     """Inspect the current official website's public apklink configuration."""
-    config_url = ('https://kv1.biligames.com/x/kv-frontend/namespace/data'
-                  '?appKey=555.187&nscode=24&unlimit=true')
     config_transport = HttpTransport(allowed_hosts=('kv1.biligames.com',),
                                      connect_timeout_seconds=30, read_timeout_seconds=30,
                                      max_response_bytes=4096)
     try:
-        response = config_transport.request(HttpRequest('GET', config_url))
+        response = config_transport.request(HttpRequest('GET', KV_CONFIG_URL))
         value = json.loads(response.body)
         link = value['data']['data']['apklink.link']
         if response.status != 200 or value.get('code') != 0 or not isinstance(link, str):
             raise ValueError('invalid public APK configuration')
-        allowed_url(link, ('l14-pkg-download.biligames.com',))
-        match = re.fullmatch(r'/sirius/apk/BanGDreamOurNotes_([0-9]+(?:\.[0-9]+){1,4})_[0-9_]+\.apk',
-                             urlsplit(link).path)
-        if not match or match.group(1) != version:
+        if website_apk_version(link) != version:
             raise ValueError('public APK version mismatch')
     except Exception as error:
         report('website_apk_config', status='failed', errorType=type(error).__name__)
         return
     report('website_apk_config', status='available', version=version)
-    transport = HttpTransport(allowed_hosts=('l14-pkg-download.biligames.com',),
+    transport = HttpTransport(allowed_hosts=WEBSITE_APK_HOSTS,
                               connect_timeout_seconds=30, read_timeout_seconds=30,
                               max_response_bytes=1024)
     try:

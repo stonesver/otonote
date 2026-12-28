@@ -439,9 +439,12 @@ jobs:
       - name: Load optional digest-pinned Arena review
         id: arena
         if: steps.light_gate.outputs.skip != 'true' && steps.production_gate.outputs.skip != 'true' && env.OURNOTES_ARENA_REVIEW_BUNDLE_SHA256 != ''
+        env:
+          SAVE_ARENA_CHANGES: ${{ matrix.region == 'global' && github.event_name == 'workflow_dispatch' && inputs.mode == 'shadow' && inputs.scheduled_for == '' }}
         run: |
           args=()
           if [[ "$REGION" == global ]]; then args+=(--renew-unchanged); fi
+          if [[ "$SAVE_ARENA_CHANGES" == true ]]; then args+=(--save-changes); fi
           python -m tools.arena_review_inputs --root "$STABLE_ROOT" --region "$REGION" \
             --bundle-sha256 "$OURNOTES_ARENA_REVIEW_BUNDLE_SHA256" --github-env "$GITHUB_ENV" "${args[@]}" > "$RUNNER_TEMP/arena.json"
       - name: Produce and seal local content

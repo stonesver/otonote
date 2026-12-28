@@ -9,6 +9,10 @@ DOCUMENTS = ('projection/catalog.json', 'projection/game-modes.json', 'projectio
              'supplemental/formal-scoring-rules.json', 'supplemental/scoring-compatibility.json')
 
 
+class ArenaReviewRequired(ValueError):
+    reason_code = 'arena_review_required'
+
+
 def read(path, limit=16 * 1024 * 1024):
     if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
         raise ValueError('missing or unsafe functional input')
@@ -46,7 +50,7 @@ def check(store, region, *, require_recognition=False, require_arena=False):
         arena_name = 'projection/arena.json'
         has_arena = arena_name in manifest['locales'][locale]['files']
         if require_arena and not has_arena:
-            raise ValueError('required Arena projection absent')
+            raise ArenaReviewRequired('required Arena projection absent')
         if require_recognition and not has_recognition:
             raise ValueError('required screenshot recognition index absent')
         for name in (*DOCUMENTS, *((recognition_name,) if has_recognition else ()),
@@ -105,7 +109,7 @@ def check(store, region, *, require_recognition=False, require_arena=False):
                          and all(data.get(k) for k in ('seasons', 'leagues', 'regulations', 'ranks', 'basePoints', 'serverScopes')))
             if require_arena and (not available or not record or not record.get('masterVersion')
                                   or data.get('sourceMasterVersion') != record['masterVersion']):
-                raise ValueError('required Arena capabilities or Master binding absent')
+                raise ArenaReviewRequired('required Arena capabilities or Master binding absent')
             arena = {'status': 'available' if available else 'unavailable',
                      'seasons': len(data['seasons']), 'leagues': len(data['leagues']),
                      'regulations': len(data['regulations']), 'ranks': len(data['ranks'])}
@@ -139,9 +143,16 @@ def main():
     parser.add_argument('--require-recognition', action='store_true')
     parser.add_argument('--require-arena', action='store_true')
     args = parser.parse_args()
-    print(json.dumps(check(args.store, args.region, require_recognition=args.require_recognition,
-                           require_arena=args.require_arena), separators=(',', ':')))
+    try:
+        result = check(args.store, args.region, require_recognition=args.require_recognition,
+                       require_arena=args.require_arena)
+    except Exception as error:
+        from tools.client_compatibility import blocked_result
+        print(json.dumps(blocked_result(args.region, error)))
+        return 1
+    print(json.dumps(result, separators=(',', ':')))
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

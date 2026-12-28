@@ -15,6 +15,7 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 
+from tools.client_compatibility import diagnose, diagnostic_fields
 from tools.global_remote_sync import file_hash
 from tools.resource_pipeline.adapters.global_public import version_identity
 
@@ -315,15 +316,12 @@ def valid_probe(value: dict, region: str) -> bool:
 
 
 def current_input_identity(root: Path, region: str, observed: dict) -> bool:
-    try:
-        producer, code_sha = code_fingerprints(
-            root, private_inputs=tuple(observed["inputPaths"].values()) if region == "global" else ())
-        input_sha, package_sha = input_identity(root, region, observed["inputPaths"])
-        return (producer == observed["producerCodeSha256"] and code_sha == observed["codeSha256"]
-                and input_sha == observed["inputSha256"]
-                and (region != "jp" or package_sha == observed["packageSha256"]))
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
+    producer, code_sha = code_fingerprints(
+        root, private_inputs=tuple(observed["inputPaths"].values()) if region == "global" else ())
+    input_sha, package_sha = input_identity(root, region, observed["inputPaths"])
+    return (producer == observed["producerCodeSha256"] and code_sha == observed["codeSha256"]
+            and input_sha == observed["inputSha256"]
+            and (region != "jp" or package_sha == observed["packageSha256"]))
 
 
 def valid_receipt(state: dict, receipt: object, observed: dict) -> bool:
@@ -373,7 +371,13 @@ def check(bucket, root: Path, region: str, observed: dict, public_before: dict,
     receipt = state.get(RECEIPT_FIELD)
     if not valid_receipt(state, receipt, observed):
         return {"status": "needs_production", "skip": False, "reason": "receipt_missing_or_changed"}
-    if not current_input_identity(root, region, observed):
+    try:
+        matches = current_input_identity(root, region, observed)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        fields = diagnose(region, error)
+        return {"status": "needs_production", "skip": False, "reason": "input_changed",
+                "region": region, **fields}
+    if not matches:
         return {"status": "needs_production", "skip": False, "reason": "input_changed"}
     if not verified_plan(root, region, state):
         return {"status": "needs_production", "skip": False, "reason": "plan_unverified"}
@@ -405,12 +409,24 @@ def check(bucket, root: Path, region: str, observed: dict, public_before: dict,
             "pointerSha256": current_sha}
 
 
+def verified_client_identity(receipt: dict) -> str | None:
+    # Global packageSha256 tracks the download URL and ETag, which can change
+    # without a new APK. Compare only the verified contents, ignoring filenames.
+    apks = sorted(row["sha256"] for row in receipt["trustedInputInventory"]
+                  if row["path"].endswith(".apk"))
+    return digest(canonical(apks)) if apks else None
+
+
 def record(root: Path, region: str, observed: dict, production: dict,
            upload: dict, store: Path, *, image: str) -> dict:
     root = Path(root)
     if not valid_probe(observed, region) or image_digest(image) != observed["imageDigest"]:
         raise GateError("production probe or image changed")
-    if not current_input_identity(root, region, observed):
+    try:
+        matches = current_input_identity(root, region, observed)
+    except (OSError, ValueError, KeyError, TypeError):
+        raise GateError("producer inputs changed during run") from None
+    if not matches:
         raise GateError("producer inputs changed during run")
     path = state_path(root, region)
     if path.is_symlink() or not path.is_file():
@@ -491,7 +507,7 @@ def record(root: Path, region: str, observed: dict, production: dict,
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
-    return {"status": "recorded", "region": region,
+    return {"status": "recorded", "region": region, "clientSha256": verified_client_identity(receipt),
             "pointerSha256": receipt["publicPointerSha256"]}
 
 
@@ -766,7 +782,11 @@ def light_check(private_bucket, public_bucket, root: Path, region: str, prepared
             not isinstance(receipt, dict) or receipt.get("schemaVersion") != RECEIPT_SCHEMA):
         raise GateError("light probe proof is invalid")
     if observed.get("status") == "needs_full":
-        return _needs_full(observed.get("reason", "probe_unknown"))
+        result = _needs_full(observed.get("reason", "probe_unknown"))
+        if result["reason"] == "client_update_required":
+            result.update(region=region, clientSha256=verified_client_identity(receipt),
+                          **diagnostic_fields(region, result["reason"]))
+        return result
     if observed.get("status") != "probed" or observed.get("region") != region:
         raise GateError("light source observation is invalid")
     code_sha = code_fingerprints(root, private_inputs=(tuple(receipt["inputPaths"].values())
@@ -855,6 +875,8 @@ def main(argv=None) -> int:
             result = light_check(PrivateS3Bucket.from_environment(), S3Bucket.from_environment(),
                                  args.root, args.region, args.prepared, read_json(args.probe),
                                  read_json(args.public_before), image=image)
+        if args.action == "light-probe" and result.get("reason") == "client_update_required":
+            result.update(region=args.region, **diagnostic_fields(args.region, result["reason"]))
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
         return 0
     except Exception as error:
@@ -863,7 +885,11 @@ def main(argv=None) -> int:
         # Preserve machine-readable failure in the redirected result file too.
         # A nonzero exit still stops the job before any restore/publication.
         reason = "probe_failed" if args.action in {"probe", "light-probe"} else "gate_failed"
-        print(json.dumps({"status": "blocked", "skip": False, "reason": reason}))
+        result = {"status": "blocked", "skip": False, "reason": reason}
+        fields = diagnose(args.region, error)
+        if fields:
+            result.update(region=args.region, **fields)
+        print(json.dumps(result))
         print(json.dumps({"status": "blocked", "errorType": type(error).__name__}), file=sys.stderr)
         return 1
 

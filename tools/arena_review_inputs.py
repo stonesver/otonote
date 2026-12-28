@@ -144,9 +144,9 @@ def main():
         print(json.dumps(prepare(args.root,args.bundle_sha256,bucket,args.github_env,
                                  renew_unchanged=args.renew_unchanged)))
     except Exception as error:
-        result=dict(status='failed',errorType=type(error).__name__)
-        if isinstance(error,ReviewRenewalRequired):result['reason']=str(error)
-        print(json.dumps(result));return 1
+        from tools.client_compatibility import blocked_result
+        print(json.dumps(blocked_result('global', error)))
+        return 1
     return 0
 
 

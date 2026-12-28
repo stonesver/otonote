@@ -287,9 +287,22 @@ class ProductionGateTests(unittest.TestCase):
                 observed = gate.light_probe(self.root, 'global', stage / 'proof.json', image=IMAGE)
                 client.return_value.discover.assert_called_once()
             self.assertEqual(observed['reason'], 'client_update_required')
-            self.assertEqual(gate.light_check(private, self.bucket, self.root, 'global',
-                             stage / 'proof.json', observed, self.public_before,
-                             image=IMAGE)['status'], 'needs_full')
+            result = gate.light_check(private, self.bucket, self.root, 'global',
+                                      stage / 'proof.json', observed, self.public_before, image=IMAGE)
+            self.assertEqual(result['status'], 'needs_full')
+            self.assertFalse(result['skip'])
+            self.assertEqual(result['action'], 'upgrade')
+            self.assertEqual(result['issueKey'], 'global:client:client_update_required')
+            self.assertIsNone(result['clientSha256'])  # No verified APK in this legacy inventory.
+
+    def test_verified_client_identity_ignores_changed_urls_paths_and_split_order(self):
+        def identity(path, package, splits):
+            inventory = [{'path': f'{path}/{i}.apk', 'sha256': sha} for i, sha in enumerate(splits)]
+            return gate.verified_client_identity(dict(packageSha256=package, trustedInputInventory=inventory))
+
+        original = identity('v1', 'a'*64, ['c'*64, 'd'*64])
+        self.assertEqual(original, identity('v2', 'b'*64, ['d'*64, 'c'*64]))
+        self.assertNotEqual(original, identity('v2', 'b'*64, ['d'*64, 'e'*64]))
 
     def test_light_gate_corrupt_private_manifest_fails_before_skip(self):
         private, selections, stage = self.light_fixture()
@@ -429,6 +442,22 @@ class ProductionGateTests(unittest.TestCase):
                 self.assertEqual(self.check(probe=changed)['status'], 'needs_production')
         self.assertEqual(self.check(image='ghcr.io/example/producer@sha256:' + 'e' * 64)['status'],
                          'needs_production')
+
+    def test_classified_input_failure_keeps_check_and_receipt_decisions(self):
+        self.recorded()
+        error = ValueError('private-secret')
+        error.reason_code = 'package_identity_mismatch'
+        with patch.object(gate, 'input_identity', side_effect=error):
+            result = self.check()
+            self.assertEqual(result['status'], 'needs_production')
+            self.assertEqual(result['reason'], 'input_changed')
+            self.assertEqual(result['issueKey'], 'global:client:package_identity_mismatch')
+            self.assertIs(result['skip'], False)
+            self.assertNotIn('private-secret', json.dumps(result))
+            previous = self.state_path.read_bytes()
+            with self.assertRaises(gate.GateError):
+                self.recorded()
+            self.assertEqual(self.state_path.read_bytes(), previous)
 
     def test_config_and_plan_changes_cannot_skip(self):
         self.recorded()

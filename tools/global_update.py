@@ -442,7 +442,11 @@ def main(argv=None):
         if journal:
             journal.report.update(status='failed', error=f'{type(exc).__name__}: {exc}', finishedAt=utc_now())
             journal.save()
-        print(f'更新流程失败：{exc}', file=sys.stderr)
+        if os.environ.get('OURNOTES_R2_COMPILE_RESULT'):
+            from tools.client_compatibility import producer_failure
+            print(json.dumps(producer_failure('global', exc)))
+        else:
+            print(f'更新流程失败：{exc}', file=sys.stderr)
         return 130 if isinstance(exc, KeyboardInterrupt) else 75 if str(exc) == 'another workflow is running' else 1
 
 

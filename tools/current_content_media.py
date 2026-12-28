@@ -131,6 +131,15 @@ def live2d(resources, release, stories, public, data_root):
     return len(entries)
 
 
+def scene_inputs(resources, spot):
+    # A scene prefab and its Mesh can share an Addressables key.
+    locations = {spot[k]: resources.locate(spot[k], 'UnityEngine.GameObject')
+                 for k in ('_backgroundAssetPath', '_situationAssetPath')}
+    names = sorted({d for loc in locations.values() for d in loc.dependencies if d.startswith('spot_')})
+    sources = {n: {'bundle': n, 'sha256': file_hash(resources.get(resources.locate(n)))} for n in names}
+    return locations, sources
+
+
 def immersive(resources, release, public, data_root):
     from tools.export_immersive_scenes import export_scene
     from tools.resource_pipeline.localization import resolve_text
@@ -147,8 +156,7 @@ def immersive(resources, release, public, data_root):
         _, data = resources.image(spot['_thumbnailAssetPath'])
         image = data.image; image = image.crop(image.getbbox()); image.thumbnail((720,480))
         image.save(thumbnail, 'WEBP', quality=88)
-        names = sorted({d for k in ('_backgroundAssetPath','_situationAssetPath') for d in resources.locate(spot[k]).dependencies if d.startswith('spot_')})
-        sources = {n: {'bundle': n, 'sha256': file_hash(resources.get(resources.locate(n)))} for n in names}
+        locations, sources = scene_inputs(resources, spot)
         previous = old_scenes.get(spot['_id'])
         origin = old_root / Path(previous['assetRoot'].rstrip('/')).name if previous and previous.get('assetRoot') else None
         old_manifest = read_json(origin / 'manifest.json') if origin and (origin / 'manifest.json').exists() else None
@@ -167,13 +175,13 @@ def immersive(resources, release, public, data_root):
                 verified_copy(original, copy, record['sha256'])
             write_json(target / 'manifest.json', manifest)
         else:
-            export_scene(spot, resources.locations, sources, resources.clear, public=destination, release=release)
+            export_scene(spot, locations, sources, resources.clear, public=destination, release=release)
             folder = f"scene-{spot['_id']}-v1"
             manifest = read_json(destination / folder / 'manifest.json')
         label = texts[spot['_nameTextId']]
         scenes.append({'id': spot['_id'], 'bandId': spot['_bandId'], 'name': resolve_text(label,locale='zh-CN'), 'nameEn': resolve_text(label,locale='en'),
             'poster': f"/immersive/thumbnails/{spot['_id']}.webp", 'assetRoot': f'/immersive/{folder}/', 'duration': manifest['durationSeconds'],
-            'bytes': sum(f['bytes'] for f in manifest['files']), 'missingBundles': 0, 'totalBundles': len(names), 'background': spot['_backgroundAssetPath']})
+            'bytes': sum(f['bytes'] for f in manifest['files']), 'missingBundles': 0, 'totalBundles': len(sources), 'background': spot['_backgroundAssetPath']})
         gc.collect()
     bands = [{'id': b['_id'], 'name': resolve_text(texts[b['_nameTextID']],locale='zh-CN'), 'nameEn': resolve_text(texts[b['_nameTextID']],locale='en')} for b in resources.rows('MasterBand')]
     write_json(data_root / 'immersive-scenes.json', {'contentReleaseId': release, 'catalogSha256': resources.report['catalogSha256'],

@@ -65,6 +65,46 @@ class RankingRegionTests(unittest.TestCase):
             verify_shared_event_tables(game, 'host', {'contentMasterVersion':'1'*32}, fetch=fetch)
         fetch.assert_not_called()
 
+    def test_cutoffs_depend_on_the_native_rank_rewards_but_not_shared_global_goals(self):
+        game, tables = self.fixture('global-en')
+        plan = {'contentMasterVersion':'1'*32, 'boards':[{'type':'event-points', 'cutoffRanks':[1000]}]}
+        fetch = Mock(return_value=tables)
+        verify_shared_event_tables(game, 'host', plan, fetch=fetch)
+        for call in fetch.call_args_list:
+            self.assertIn('MasterEventRankingReward.bin', call.kwargs['tables'])
+            self.assertNotIn('MasterEventGlobalAchievementReward.bin', call.kwargs['tables'])
+
+    def test_regional_thresholds_require_matching_events_and_rewards(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from tools.regional_event_goals import collect_goals, MILESTONES
+
+        def row(amount, reward=1):
+            return {'_id': 4, '_eventId': 3, '_rewardIds': [reward], '_eventPoint': amount}
+        def raw(*rows):
+            return json.dumps({'_allData': rows}).encode()
+        versions = {s:{'version':str(i)*32} for i,s in enumerate(('global-hmt','global-en','global-kr'),1)}
+        release = 'global-prod-remote-test-' + '1'*32 + '-c' + 'f'*12
+        shared = {'MasterEvent.bin':1,'MasterReward.bin':2, MILESTONES+'.bin':3}
+        with tempfile.TemporaryDirectory() as folder, \
+             patch('tools.regional_event_goals.GlobalPublicClient.rpc',return_value=({}, b'')) as rpc, \
+             patch('tools.regional_event_goals.server_cdn',side_effect=lambda servers, server:server), \
+             patch('tools.regional_event_goals.fetch_manifest',return_value=shared) as manifest, \
+             patch('tools.regional_event_goals.fetch_master_table') as fetch:
+            root = Path(folder)
+            def collect():
+                return collect_goals(root,release,{'serverMasters':versions},'1.4.0')
+            self.assertEqual(collect(), {})
+            rpc.assert_not_called()
+            (root / (MILESTONES+'.json')).write_bytes(raw(row(9_000_000_000)))
+            fetch.side_effect = [raw(row(350)), raw(row(123))]
+            self.assertEqual(collect(), {'3':{'global-en':{'4':350}, 'global-kr':{'4':123}}})
+            manifest.side_effect = [shared, {**shared, 'MasterReward.bin':5}, shared]
+            fetch.side_effect = [raw(row(99, reward=2))]
+            with self.assertLogs(level='WARNING'):
+                self.assertEqual(collect(), {})
+
     def test_manifest_identity_required_tables_and_duplicates_are_checked(self):
         version = '1'*32
         manifest = {'version':version,'files':[{'name':name,'hash':'a'*64,'size':123} for name in TABLES]}

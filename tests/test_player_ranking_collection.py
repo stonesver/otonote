@@ -10,10 +10,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend.player_rankings import public_high_score_deck, query_player_rankings, validate_observation
-from tools.collect_player_rankings import (MUSIC_RPC, TOTAL_MUSIC_RPC, RankingClient, high_score_deck, ranking_entries,
+from tools.collect_player_rankings import (MUSIC_RPC, TOTAL_MUSIC_RPC, POINTS_RPC, EVENT_TOP_RPC,
+                                           RankingClient, high_score_deck, ranking_entries,
                                            read_plan, read_current_content_plan, read_ended_content_plan,
                                            pause_required, run_capture, main)
-from tools.growth_login import CLIENT_VERSION, LoginError, SdkIdentity, integer, message, single
+from tools.growth_login import CLIENT_VERSION, LoginError, SdkIdentity, integer, message, single, varint
 from tools.import_player_rankings import publish, publish_final_observation, publish_observation
 
 
@@ -290,7 +291,7 @@ class RankingCollectionTests(unittest.TestCase):
                     'boards': [{'eventId': plan['eventId'], 'eventName': plan['eventName'],
                                 'type': 'event-points', 'entries': []}]}, output, 'global-hmt')
             with patch('tools.collect_player_rankings.read_current_content_plan',
-                       side_effect=lambda base: read_current_content_plan(base, now=datetime(2026, 10, 10, tzinfo=timezone.utc),
+                       side_effect=lambda base, server: read_current_content_plan(base, server=server, now=datetime(2026, 10, 10, tzinfo=timezone.utc),
                                                                             fetch_bytes=content_fixture().__getitem__)), \
                  patch('tools.collect_player_rankings.Profile.from_resources'), \
                  patch('tools.collect_player_rankings.run_capture', side_effect=fake_capture), \
@@ -336,7 +337,7 @@ class RankingCollectionTests(unittest.TestCase):
                 'boards': [{'eventId': '1', 'type': 'event-points', 'entries': []}]}, observations, 'global-hmt')
             original = previous.read_bytes()
             with patch('tools.collect_player_rankings.read_current_content_plan',
-                       side_effect=lambda base: read_current_content_plan(base, now=now, fetch_bytes=files.__getitem__)), \
+                       side_effect=lambda base, server: read_current_content_plan(base, server=server, now=now, fetch_bytes=files.__getitem__)), \
                  patch('tools.collect_player_rankings.Profile.from_resources') as profile, \
                  contextlib.redirect_stdout(io.StringIO()):
                 code = main(['--root', str(observations), '--state-dir', str(root / 'state'),
@@ -473,6 +474,67 @@ class RankingCollectionTests(unittest.TestCase):
         return {'eventId': '1', 'eventName': 'Event', 'ttl': 900, 'masterHashes': {},
                 'uncollectedBoards': ['total-music'], 'boards': [
                     {'type': 'music', 'musicId': '100109', 'musicName': 'Song', 'challengeMusicId': 1}]}
+
+    def test_point_plan_scopes_server_goals_and_keeps_cutoffs_for_finalization(self):
+        from tools.ranking_finalizations import checked_plan
+        files = content_fixture([{
+            'id': 8, 'name': 'Challenge', 'schedule': {'startAt':'2026/10/09 12:00:00','endAt':'2026/10/17 20:59:59'},
+            'ranking': {'configured': {'eventPoints':True, 'music':True, 'totalMusic':True},
+                        'rewards': [{'rankEnd': 100}, {'rankEnd': 1200}, {'rankEnd': None}]},
+            'globalAchievements': [{'points': 5_000_000_000}], 'regionalGoals': {'global-en': [350_000_000]}
+        }])
+        for server, goals in [('global-hmt',[5_000_000_000]), ('global-en',[350_000_000]), ('global-kr',None)]:
+            plan = read_current_content_plan('https://example.invalid', server=server,
+                now=datetime(2026,10,10,tzinfo=timezone.utc), fetch_bytes=files.__getitem__)
+            self.assertEqual([b['type'] for b in plan['boards']], ['music','event-points','total-music'])
+            self.assertTrue(plan['boards'][1]['trackServerPoints'])
+            final = checked_plan(plan, server)['boards'][1]
+            self.assertEqual(final['cutoffRanks'], [100, 1200])
+            self.assertEqual(final.get('serverGoals'), goals)
+            self.assertNotIn('trackServerPoints', final)
+            plan['boards'][1]['cutoffRanks'] = [-1]
+            with self.assertRaises(ValueError):
+                checked_plan(plan, server)
+
+    def test_points_capture_keeps_only_public_cutoffs_and_total(self):
+        def entry(rank, score):
+            return message(1, player(f'id-{rank}', score) + integer(2, rank))
+        plan = self.plan()
+        plan['boards'] = [{'type':'event-points', 'trackServerPoints':True, 'serverGoals':[10_000_000_000],
+                           'cutoffRanks':[100, 1000, 9000]}]
+        session = [('private','FAKE')]
+        client = RankingClient(plan)
+        responses = [entry(1, 10000) + entry(100, 500),
+                     entry(1000, 150) + entry(3333, 99),
+                     message(1, 'PRIVATE_NOTIFICATION') + integer(2, 8888) + message(3, 'MUSIC') + integer(4, 5_000_000_005)]
+        with patch.object(client,'authenticate',return_value=session), patch.object(client,'rpc',side_effect=responses) as rpc:
+            obs = client.export(None,None,'host')
+        self.assertEqual([call.args[1] for call in rpc.call_args_list], [POINTS_RPC, POINTS_RPC, EVENT_TOP_RPC])
+        self.assertEqual(single(rpc.call_args_list[1].args[2], 2), varint(1000) + varint(9000))
+        self.assertEqual(rpc.call_args.args[2], integer(1,1) + integer(2,1))
+        self.assertEqual(session, [])
+        board = obs['boards'][0]
+        self.assertEqual([row['rank'] for row in board['entries']], [1,100])
+        self.assertEqual(board['cutoffs'], [{'rank':100,'score':500},{'rank':1000,'score':150}])
+        self.assertEqual(board['serverPoints'], 5_000_000_005)
+        for private in ('id-1000','id-3333','PRIVATE_NOTIFICATION','MUSIC','8888'):
+            self.assertNotIn(private, json.dumps(board))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            publish_observation(obs, root, 'global-hmt')
+            result = query_player_rankings(root, server='global-hmt', board='event-points')
+            self.assertEqual(result['totalEntries'], 2)
+            self.assertEqual(result['pointHistory'], [{'observedAt':obs['observedAt'],'points':5_000_000_005}])
+
+    def test_no_total_is_inferred_from_rankings_or_absent_visit_field(self):
+        for final, track in [(True,True),(False,False),(False,True)]:
+            plan = dict(self.plan(), finalize=final, boards=[{'type':'event-points','trackServerPoints':track}])
+            client = RankingClient(plan)
+            raw = message(1, player('p', 123) + integer(2, 1))
+            with patch.object(client,'authenticate',return_value=[]), patch.object(client,'rpc',return_value=raw) as rpc:
+                board = client.export(None,None,'host')['boards'][0]
+            self.assertNotIn('serverPoints', board)
+            self.assertEqual(rpc.call_count, 2 if track and not final else 1)
 
     def test_total_board_uses_its_own_wire_fields_and_discards_personal_rank(self):
         deck=message(3,message(3,integer(1,72)))+integer(4,123456)

@@ -32,6 +32,7 @@ def checked_plan(plan, server):
     boards = plan.get('boards')
     if not isinstance(boards, list) or not 1 <= len(boards) <= 20:
         raise ValueError('invalid_remembered_ranking_plan')
+    saved = []
     for board in boards:
         if not isinstance(board, dict) or board.get('type') not in ('music', 'event-points', 'total-music') or 'entries' in board:
             raise ValueError('invalid_remembered_ranking_plan')
@@ -39,10 +40,16 @@ def checked_plan(plan, server):
                 or not 1 <= board['challengeMusicId'] <= (1 << 31) - 1
                 or not isinstance(board.get('musicId'), str) or not re.fullmatch('[0-9]+', board['musicId'])):
             raise ValueError('invalid_remembered_ranking_plan')
-    value = {key: plan[key] for key in PLAN_KEYS if key in plan} | {'serverId': server}
-    value['boards'] = [{key: board[key] for key in ('type', 'musicId', 'musicName', 'challengeMusicId')
-                        if key in board} for board in boards]
-    return value
+        keys = ('type', 'musicId', 'musicName', 'challengeMusicId')
+        if board['type'] == 'event-points':
+            keys = ('type', 'cutoffRanks', 'serverGoals')
+            for key, maximum in (('cutoffRanks', 2**31 - 1), ('serverGoals', 2**53 - 1)):
+                numbers = board.get(key, [])
+                if (not isinstance(numbers, list) or len(numbers) > 100
+                        or any(type(n) is not int or not 1 <= n <= maximum for n in numbers)):
+                    raise ValueError('invalid_remembered_ranking_plan')
+        saved.append({key: board[key] for key in keys if key in board})
+    return {key: plan[key] for key in PLAN_KEYS if key in plan} | {'serverId': server, 'boards': saved}
 
 
 def remember_plan(state, plan, server):

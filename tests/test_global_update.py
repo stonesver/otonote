@@ -192,6 +192,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(evidence.is_file())
         with patch.object(workflow, 'ROOT', self.root):
             before = workflow.chart_projection_fingerprint()
+            (self.root / 'tools/event_catalog.py').write_text('revised milestone projection')
+            self.assertNotEqual(before, workflow.chart_projection_fingerprint())
+            before = workflow.chart_projection_fingerprint()
             evidence.write_text('revised reviewed evidence')
             self.assertNotEqual(before, workflow.chart_projection_fingerprint())
             evidence.unlink()

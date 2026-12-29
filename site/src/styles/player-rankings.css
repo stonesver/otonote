@@ -16,6 +16,7 @@
 }
 
 .player-rankings:not([data-unranked]) [data-unranked-empty],
+.player-rankings[data-point-board] .ri-teaser,
 .player-rankings[data-unranked] :is([data-ranked-empty], .pr-board-field, .pr-song-field, .pr-locate-form, .pr-refresh, .pr-note-tip, .ri-teaser) {
   display: none;
 }
@@ -621,6 +622,102 @@
   border-radius: 50%;
   margin-right: 7px;
   vertical-align: 1px;
+}
+
+.pr-point-summary:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 32px;
+  align-items: center;
+  padding: 14px clamp(12px, 2vw, 22px);
+  border-bottom: 1px solid var(--theme-border-soft);
+  background: var(--theme-surface-tint);
+  font: 500 12px/1.5 var(--font-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--pr-muted);
+}
+
+.pr-point-summary section {
+  min-width: 0;
+  flex: 1 1 320px;
+  display: grid;
+  gap: 5px;
+}
+
+.pr-point-summary :is(h3, p, dl, dd) {
+  margin: 0;
+}
+
+.pr-point-summary h3, .pr-server-progress div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
+  font: inherit;
+}
+
+.pr-point-summary strong, .pr-point-summary dd {
+  color: var(--theme-text);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.pr-server-progress strong {
+  color: var(--pr-accent);
+}
+
+.pr-server-progress progress {
+  width: 100%;
+  height: 9px;
+  accent-color: var(--pr-accent);
+}
+
+.pr-server-progress svg {
+  width: 74px;
+  height: 20px;
+  fill: none;
+  stroke: var(--theme-secondary-ink);
+  stroke-linejoin: round;
+  stroke-width: 2.5px;
+}
+
+.pr-point-cutoffs dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: 8px;
+}
+
+.pr-point-cutoffs dl div {
+  border-left: 2px solid var(--pr-line);
+  padding-left: 8px;
+}
+
+.player-rankings[data-point-board] .pr-row {
+  contain-intrinsic-size: auto 36px;
+  padding-block: 8px;
+}
+
+.player-rankings[data-point-board] .pr-row-main {
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  grid-template-areas: "rank person score";
+}
+
+.player-rankings[data-point-board] .pr-person-meta {
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.player-rankings[data-point-board] .pr-profile-card {
+  margin: 0;
+}
+
+@media (max-width: 520px) {
+  .player-rankings[data-point-board] .pr-person-meta {
+    grid-auto-flow: row;
+    gap: 2px;
+  }
 }
 
 /* Airy Gallery-Grade ~94px Player Rows */

@@ -10,14 +10,14 @@ import tempfile
 from tools.arena_content import (GLOBAL_REVIEW_RELEASE, SERVERS, TABLES, ReviewRenewalRequired,
                                  build_arena_content, table_change)
 from tools.growth_login import GameClient, BOOTSTRAP, LOGIN_SERVICE, string
-from tools.ranking_regions import fetch_manifest, server_cdn
+from tools.ranking_regions import CDN, fetch_manifest, server_cdn
 from tools.r2_content import S3Bucket,SHA256,canonical,digest
 from tools.recompute_published_rankings import unpack_arena_review_bundle
 
 LIMIT=16*1024**2
 
 
-def fetch_master_table(cdn, version, name, entry):
+def fetch_master_table(cdn, version, name, entry, *, server='global-hmt'):
     """Fetch one reviewed file against the agreed regional manifest."""
     from analysis.crypto.decrypt_master import DEFAULT_IV, DEFAULT_KEY, DEFAULT_SALT, decrypt_master_file
     from tools.global_remote_sync import acquire
@@ -25,7 +25,8 @@ def fetch_master_table(cdn, version, name, entry):
     with tempfile.TemporaryDirectory() as folder:
         source = Path(folder) / name
         target = source.with_suffix('.json')
-        acquire(f'{cdn}/master/{version}/{name}', source, entry['byteSize'], entry['sha256'])
+        acquire(f'{cdn}/master/{version}/{name}', source, entry['byteSize'], entry['sha256'],
+                allowed_hosts=CDN[server][1])
         decrypt_master_file(source, target, salt=DEFAULT_SALT, key=DEFAULT_KEY, iv=DEFAULT_IV)
         return target.read_bytes()
 

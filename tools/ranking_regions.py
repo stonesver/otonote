@@ -1,6 +1,6 @@
 """Reuse the site's event projection only when official region tables match.
 
-Master versions differ across Global regions. Compare the four source tables
+Master versions differ across Global regions. Compare the source tables
 against the exact HMT version that produced the published content, before login.
 No private keys, downloaded Master payloads, or account data are needed.
 """
@@ -111,8 +111,11 @@ def verify_shared_event_tables(game, host, plan, *, fetch=fetch_manifest):
         cdns = {}
         for server in ('global-hmt', game.server_id):
             cdns[server] = server_cdn(servers, server)
-        source = fetch(cdns['global-hmt'], source_version)
-        target = fetch(cdns[game.server_id], target_version)
+        tables = TABLES
+        if any(board.get('cutoffRanks') for board in plan.get('boards', [])):
+            tables += ('MasterEventRankingReward.bin',)
+        source = fetch(cdns['global-hmt'], source_version, tables=tables)
+        target = fetch(cdns[game.server_id], target_version, tables=tables)
         if source != target:
             raise LoginError('ranking_region_event_tables_differ')
         return {'sourceServerId': 'global-hmt', 'sourceMasterVersion': source_version,

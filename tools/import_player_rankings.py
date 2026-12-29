@@ -4,11 +4,12 @@ import json
 import os
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend.player_rankings import (SERVERS, final_archive_metadata, final_archive_paths,
-                                     validate_observation)
+from backend.player_rankings import (MAX_POINT_HISTORY, SERVERS, final_archive_metadata, final_archive_paths,
+                                     point_samples, validate_observation)
 
 
 def publish(source: Path, root: Path, server: str) -> Path:
@@ -24,19 +25,43 @@ def publish_observation(value: dict, root: Path, server: str) -> Path:
         # Capture may run with a private umask; the public read-only service
         # needs traversal of the newly created, public observations directory.
         os.chmod(target.parent, 0o755)
+    _write_json(target, _with_point_history(value, target.parent, live=True), 0o644)
+    return target
+
+
+def _write_json(target: Path, value, mode: int) -> None:
     fd, temporary = tempfile.mkstemp(prefix=".ranking-", dir=target.parent)
     try:
         with os.fdopen(fd, "w") as stream:
             json.dump(value, stream, ensure_ascii=False)
             stream.flush()
             os.fsync(stream.fileno())
-        # The public read-only service runs under a separate, unprivileged UID.
-        os.chmod(temporary, 0o644)
+        os.chmod(temporary, mode)
         os.replace(temporary, target)
     finally:
         if Path(temporary).exists():
             Path(temporary).unlink()
-    return target
+
+
+def _with_point_history(value: dict, directory: Path, *, live: bool) -> dict:
+    """A later event can replace current.json before this event is finalized."""
+    boards = []
+    observed = datetime.fromisoformat(value["observedAt"].replace("Z", "+00:00"))
+    for board in value["boards"]:
+        if board["type"] == "event-points":
+            path = directory / f"event-{board['eventId']}-points.json"
+            samples = point_samples(json.loads(path.read_bytes())) if path.exists() else {}
+            samples.update(point_samples(board.get("pointHistory", [])))
+            if "serverPoints" in board:
+                samples[observed] = {"observedAt": value["observedAt"], "points": board["serverPoints"]}
+            if samples:
+                stamps = sorted(samples)
+                if live and ("serverPoints" in board or "pointHistory" in board):
+                    _write_json(path, [samples[t] for t in stamps[-MAX_POINT_HISTORY:]], 0o600)
+                history = [samples[t] for t in stamps if t <= observed]
+                board = {**board, "pointHistory": history[-MAX_POINT_HISTORY:]}
+        boards.append(board)
+    return {**value, "boards": boards}
 
 
 def _create_immutable(path: Path, raw: bytes) -> None:
@@ -76,7 +101,8 @@ def ensure_final_archive_metadata(root: Path, server: str, event_id: str) -> boo
 
 def publish_final_observation(value: dict, root: Path, server: str) -> Path:
     """Create one immutable post-event snapshot without changing current.json."""
-    raw = json.dumps(validate_observation(value, server), ensure_ascii=False).encode()
+    value = _with_point_history(validate_observation(value, server), root / server, live=False)
+    raw = json.dumps(value, ensure_ascii=False).encode()
     metadata = final_archive_metadata(value, server, raw)
     target, _ = final_archive_paths(root, server, metadata['eventId'])
     new_directory = not target.parent.exists()

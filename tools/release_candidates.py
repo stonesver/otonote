@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import traceback
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,7 @@ if str(ROOT) not in sys.path:
 
 from tools.build_site_catalog import BuildContext, build_catalog, write_release_projection
 from tools.database_shards import write_database_shards
+from tools.event_catalog import project_regional_goals
 from tools.media_derivatives import generate_image_derivatives, build_media_index, validate_media_index
 from tools.release_preflight import PreflightError, inspect_plan, load_plan, digest
 from tools.site_product import prepare_public_data
@@ -45,7 +47,8 @@ def capture_gallery_inputs(master: Path, release: str, locale: str, source: Path
     return target
 
 
-def compile_core(source: dict, destination: Path, locales: tuple[str, ...], root: Path) -> dict:
+def compile_core(source: dict, destination: Path, locales: tuple[str, ...], root: Path, *,
+                 regional_event_goals=False) -> dict:
     """Use compiler APIs directly to avoid CLI defaults from other releases."""
     public = destination / 'public'
     generated = destination / 'generated'
@@ -54,6 +57,7 @@ def compile_core(source: dict, destination: Path, locales: tuple[str, ...], root
     results = []
     derivatives = None
     arena_review = read_arena_review(source, root)
+    goals = {}
     scores = read_score_inputs(source, root)
     audio_report = read_music_audio_inputs(source, root)
     bgm_inputs = read_bgm_inputs(source, root)
@@ -91,6 +95,11 @@ def compile_core(source: dict, destination: Path, locales: tuple[str, ...], root
                 skill_semantics=rules.get('skillSemantics'),
                 supplemental_extracted_roots=(), functional_ui_extracted_roots=(),
             )
+            if regional_event_goals and locale == locales[0] and source['region'] == 'global' and arena_review:
+                from tools.regional_event_goals import collect_goals
+                goals = collect_goals(root / source['masterRoot'], context.content_release_id,
+                                      arena_review, context.release['versionName'])
+            project_regional_goals(build, goals)
             project_formal_charts(build)
             # Local source paths belong in audit reports, not public catalogs.
             for asset in build.catalog.get('assets', []):
@@ -248,12 +257,14 @@ def main() -> int:
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--locale', action='append')
     parser.add_argument('--keep-failed', action='store_true', help='retain private intermediate files after a failed build')
+    parser.add_argument('--regional-event-goals', action='store_true', help='fetch Global milestones from the bound regional releases')
     parser.add_argument('--conversion-cache', type=Path, help='private reusable media cache restored with production state')
     args = parser.parse_args()
     if args.conversion_cache is not None:
         os.environ['OURNOTES_CONVERSION_CACHE'] = str(args.conversion_cache.resolve())
     try:
         result = build_candidates(args.plan, args.output,
+                                  compiler=partial(compile_core, regional_event_goals=args.regional_event_goals),
                                   locales=tuple(args.locale or ['zh-CN', 'en']), keep_failed=args.keep_failed)
     except Exception as exc:
         if path := os.environ.get('OURNOTES_R2_COMPILE_RESULT'):

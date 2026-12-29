@@ -25,7 +25,8 @@ def event_children(event):
                 if isinstance(row, (list, dict)):
                     rewards(row)
 
-    for key in ('pickupCards', 'achievements', 'loopRewards', 'exchanges', 'ranking', 'pointRules', 'challengeSongs'):
+    for key in ('pickupCards', 'achievements', 'globalAchievements', 'loopRewards', 'exchanges',
+                'ranking', 'pointRules', 'challengeSongs'):
         rewards(event.get(key))
     rewards(event.get('related', {}).get('passes', []))
     for effect in event.get('effects', []):

@@ -11,6 +11,7 @@ from pathlib import Path
 
 SERVERS = {"jp", "global-hmt", "global-en", "global-kr"}
 BOARDS = {"event-points", "music", "total-music"}
+MAX_POINT_HISTORY = 14 * 24 * 6  # Two weeks at one observation every ten minutes.
 FINAL_EVENT_ID = re.compile(r"[1-9][0-9]*")
 FINAL_METADATA_NAME = re.compile(r"event-([1-9][0-9]*)-post-end\.meta\.json")
 SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -169,20 +170,66 @@ def public_high_score_deck(value):
     return result
 
 
+def _point_number(value, minimum=0):
+    return type(value) is int and minimum <= value < (1 << 53)
+
+
+def point_samples(rows: list) -> dict[datetime, dict]:
+    """Index only public server totals, keeping the source timestamps."""
+    if not isinstance(rows, list) or len(rows) > MAX_POINT_HISTORY:
+        raise ValueError("invalid point history")
+    samples = {}
+    for row in rows:
+        if (not isinstance(row, dict) or not _point_number(row.get("points"))
+                or not isinstance(row.get("observedAt"), str)):
+            raise ValueError("invalid point sample")
+        stamp = datetime.fromisoformat(row["observedAt"].replace("Z", "+00:00"))
+        if stamp.tzinfo is None or (samples and stamp <= next(reversed(samples))):
+            raise ValueError("invalid point sample order")
+        samples[stamp] = {"observedAt": row["observedAt"], "points": row["points"]}
+    return samples
+
+
+def _point_board(board, observed_at):
+    if "serverPoints" in board and not _point_number(board["serverPoints"]):
+        raise ValueError("invalid server points")
+    goals = board.get("serverGoals", [])
+    if (not isinstance(goals, list) or not all(_point_number(g, 1) for g in goals)
+            or any(a >= b for a, b in zip(goals, goals[1:]))):
+        raise ValueError("invalid server goals")
+    result = board.copy()
+    if "cutoffs" in board:
+        cutoffs = board["cutoffs"]
+        if not isinstance(cutoffs, list) or any(
+            not isinstance(row, dict) or not _point_number(row.get("rank"), 1) or not _point_number(row.get("score"))
+            for row in cutoffs
+        ):
+            raise ValueError("invalid event cutoffs")
+        result["cutoffs"] = [{"rank": row["rank"], "score": row["score"]} for row in cutoffs]
+    if "pointHistory" in board:
+        samples = point_samples(board["pointHistory"])
+        if samples and next(reversed(samples)) > observed_at:
+            raise ValueError("point history newer than observation")
+        result["pointHistory"] = list(samples.values())
+    return result
+
+
 def validate_observation(value: dict, server: str) -> dict:
     if not isinstance(value, dict) or server not in SERVERS or value.get("schemaVersion") != 1 or value.get("serverId") != server:
         raise ValueError("invalid observation identity")
+    stamps = {}
     for field in ("observedAt", "expiresAt"):
         if not isinstance(value.get(field), str):
             raise ValueError("missing observation timestamp")
-        stamp = datetime.fromisoformat(value[field].replace("Z", "+00:00"))
-        if stamp.tzinfo is None:
+        stamps[field] = datetime.fromisoformat(value[field].replace("Z", "+00:00"))
+        if stamps[field].tzinfo is None:
             raise ValueError("observation timestamps need a timezone")
-    if value["expiresAt"] == value["observedAt"] or datetime.fromisoformat(value["expiresAt"].replace("Z", "+00:00")) <= datetime.fromisoformat(value["observedAt"].replace("Z", "+00:00")):
+    if stamps["expiresAt"] <= stamps["observedAt"]:
         raise ValueError("invalid observation expiry")
     if not isinstance(value.get("boards"), list):
         raise ValueError("missing boards")
     identities = set()
+    boards = []
     event_schedule(value.get('eventSchedule'))
     for board in value["boards"]:
         if not isinstance(board, dict):
@@ -193,6 +240,7 @@ def validate_observation(value: dict, server: str) -> dict:
         if not isinstance(identity[0], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", identity[0]) or not isinstance(identity[1], str) or identity[1] not in BOARDS or identity in identities:
             raise ValueError("invalid board identity")
         identities.add(identity)
+        boards.append(_point_board(board, stamps["observedAt"]) if identity[1] == "event-points" else board)
         if any(key in board and (not isinstance(board[key], str) or len(board[key]) > 500)
                for key in ("eventName", "musicName")):
             raise ValueError("invalid ranking label")
@@ -209,7 +257,7 @@ def validate_observation(value: dict, server: str) -> dict:
             players.add(row["playerId"])
             public_high_score_deck(row.get('highScoreDeck'))
             public_player_profile(row.get('profile'))
-    return value
+    return {**value, "boards": boards}
 
 
 def query_player_rankings(root: Path, *, server: str, board: str = "auto", event: str | None = None,
@@ -273,6 +321,12 @@ def query_player_rankings(root: Path, *, server: str, board: str = "auto", event
         return result
     result['coverage'] = selected.get('coverage')
     result['totalEntries'] = len(selected['entries'])
+    if board == "event-points":
+        for key in ("serverPoints", "serverGoals", "cutoffs"):
+            if key in selected:
+                result[key] = selected[key]
+        if not cursor and "pointHistory" in selected:
+            result["pointHistory"] = selected["pointHistory"]
     identity = [server, event, board, music, hashlib.sha256(raw).hexdigest()]
     offset = 0
     if cursor:

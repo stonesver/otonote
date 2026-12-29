@@ -41,6 +41,16 @@ EN/韩服从网站已验证的 Global 投影选择活动，但每轮认证前必
 
 离线验证：`python3 -m unittest tests.test_player_ranking_collection tests.test_player_rankings tests.test_ranking_regions tests.test_ranking_finalizations`。实际环境配置和私有迁移记录不随此文档提交。
 
+## 活动积分榜与全服累计
+
+Global 内容更新以 `--regional-event-goals` 编译候选。港澳台的 `MasterEventGlobalAchievementReward` 提供活动、档位和奖励。EN 与韩服使用绑定版本的本服表，先核对 `MasterEvent` 和 `MasterReward` 文件，再按活动、档位 ID 与奖励 ID 对齐。未对齐的区服不展示目标。完整编译把分服门槛写入活动投影，轻量编译按审核后保留的档位 ID 恢复门槛。
+
+- `event-points` 通过 `GetRankingList` 读取前 100 名。另按 `MasterEventRankingReward` 各档结束名次合并请求一次百名外的分数，只保留实际返回的名次与 PT。涉及奖励线时，EN 和韩服登录前还要核对这张表的摘要和长度。
+- 有全服奖励的进行中活动在同次登录中调用一次 `VisitTop`，传入活动 ID 和 `skip_visit_count=true`，只取响应字段 4 的全服累计 PT。缺少累计值时不补零。最终榜重新读取排名与奖励线，沿用最后一次全服采样及原时间。
+- 每服观察目录中的 `event-<ID>-points.json` 以 0600 保存最近 2016 次采样，换期后仍可归档。公开查询从快照返回 `cutoffs`、`serverPoints`、`serverGoals`，仅第一页附带 `pointHistory`。页面按最近一小时内至少两个采样点计算时速，仅对新鲜、进行中的正增长数据估算末档时间。
+
+上线时先核对已审核活动投影中的 `globalAchievements` 与 `regionalGoals`，再核对采集镜像、查询服务与网页版本。逐服比对两次采集的累计值、时间、奖励线及网页进度。旧快照可从已收录的排名显示对应奖励线，缺失的目标或累计值不跨服补齐。
+
 ## 活动总分榜
 
 活动投影的 `totalMusic` 开关决定总分榜是否适用；适用但未采集时保留入口并明确提示缺失，不混用单曲榜。采集、待归档计划与最终榜读取均支持 `total-music`，继续使用既有账号区服、共享锁、暂停状态和约十分钟运行流程。源码变更需正常重建并固定采集镜像，完成观察服务与网页交付后才影响线上；本地真实读取不代表已经更新生产镜像或定时任务。

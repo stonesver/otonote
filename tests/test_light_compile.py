@@ -8,7 +8,7 @@ from tests.test_card_recognition_slice import recognition_fixture
 from tests.test_master_filter import tables
 from tests.test_r2_shared_media import TrackedBucket
 from tests.test_r2_state import FakePrivateBucket
-from tools import band_items, character_media, game_database, story_catalog
+from tools import band_items, character_media, game_database, game_modes, story_catalog
 from tools.arena_content import build_arena_content
 from tools.build_formal_scoring_rules import TABLES
 from tools.build_site_catalog import stable_id
@@ -354,6 +354,43 @@ class LightCompileTests(unittest.TestCase):
                         'activityPeriods': arena['activityPeriods'][:1],
                     },
                 )
+
+    def test_regional_goals_follow_approved_events_and_remaining_rewards(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bundle = root / 'bundle'
+            private, public = FakePrivateBucket(), Bucket()
+            bundle_fixture(bundle, public)
+            tables(bundle / 'master', {
+                **{name.removeprefix('Master'): [] for name in game_modes.REQUIRED_TABLES},
+                'LiveFreeReward': [],
+                'Text': [{'_id': 'Mission_Description_ArenaPlay', '_english': 'Play Arena'}],
+                'Event': [{'_id': i} for i in (198, 199, 200)],
+                'Reward': [{'_id': 1, '_resourceType': 2, '_resourceId': 88, '_resourceCount': 1}],
+                'EventGlobalAchievementReward': [
+                    dict(_id=1, _eventId=198, _eventPoint=100, _rewardIds=[1]),
+                    dict(_id=2, _eventId=199, _eventPoint=100, _rewardIds=[1]),
+                    dict(_id=3, _eventId=199, _eventPoint=200, _rewardIds=[]),
+                    dict(_id=4, _eventId=200, _eventPoint=300, _rewardIds=[]),
+                ],
+            })
+            meta = read(bundle / 'bundle.json')
+            meta['regionalGoals'] = {
+                '198': {'global-en': {'1': 111}},
+                '199': {'global-en': {'2': 222, '3': 333}, 'global-kr': {'2': 444, '3': 555}},
+                '200': {'global-en': {'4': 666}},
+            }
+            write(bundle / 'bundle.json', meta)
+            pack(bundle, root / 'inputs.tgz', private)
+            allow = dict(schemaVersion=1, region='global',
+                         entities={f'event-{i}': {'status': 'approved'} for i in (198, 199)})
+            dest = root / 'out'
+            light_compile(private, public, 'global', '1_1', allow, dest)
+            for locale in meta['locales']:
+                records = read(dest / locale / 'game-modes.json')['events']['records']
+                self.assertEqual([row['id'] for row in records], [198, 199])
+                self.assertNotIn('regionalGoals', records[0])
+                self.assertEqual(records[1]['regionalGoals'], {'global-en': [333], 'global-kr': [555]})
 
     def test_missing_optional_supplemental_files_and_manifests(self):
         with tempfile.TemporaryDirectory() as temp:

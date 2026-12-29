@@ -55,6 +55,7 @@ for (const event of eventRecords) {
     attributes: [...new Set(event.effects.map(effect => effect.constraints.cardType).filter((id): id is number => Boolean(id)))]
   };
   const rewards = [...eventCards[event.id], ...event.achievements.flatMap(row => row.rewards),
+    ...(event.globalAchievements ?? []).flatMap(row => row.rewards), ...event.ranking.rewards.flatMap(row => row.rewards),
     ...event.loopRewards.flatMap(row => row.rewards), ...event.exchanges.flatMap(shop => shop.products.map(product => product.reward)),
     ...event.challengeSongs.flatMap(song => song.rankingRewards.flatMap(row => row.rewards)),
     ...Object.values(event.pointRules).flatMap(rule => rule.rewards.map(row => row.reward)),

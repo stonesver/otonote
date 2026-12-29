@@ -1,9 +1,9 @@
 """Bounded Global event ranking reads using an existing, in-memory game login.
 
 Wire schema: Global Android 1.0.1 (25), plus the total-music board verified
-against Global Android 1.1.0, EventService and PlayerSimpleProfile.
+against Global Android 1.1.0 and server-wide event points against 1.4.0.
 Transport version follows per-request public negotiation, independently of this schema.
-Only public profile id/name, ranking score and its high-score deck are retained.
+Only public profiles, ranking results, reward cutoffs and server totals are retained.
 Account growth, personal rank and all credentials are discarded. No automatic retry.
 """
 from __future__ import annotations
@@ -34,6 +34,7 @@ from tools.resource_pipeline.localization import resolve_text
 
 MUSIC_RPC = 'app.event.EventService/GetChallengeMusicRanking'
 POINTS_RPC = 'app.event.EventService/GetRankingList'
+EVENT_TOP_RPC = 'app.event.EventService/VisitTop'
 TOTAL_MUSIC_RPC = 'app.event.EventService/GetChallengeMusicTotalRanking'
 MAX_PLAYERS = 1000
 EVENT_TIME_ZONE = timezone(timedelta(hours=9), 'Asia/Tokyo')
@@ -51,6 +52,20 @@ def _event_local_time(value) -> datetime:
         return datetime(*(int(part or 0) for part in match.groups())).replace(tzinfo=EVENT_TIME_ZONE)
     except ValueError as exc:
         raise ValueError('invalid_event_schedule') from exc
+
+
+def _points_board(ranks, goals, server, regional=None):
+    board = {'type': 'event-points'}
+    ranks = {rank for rank in ranks if type(rank) is int and rank > 0}
+    if ranks:
+        board['cutoffRanks'] = sorted(ranks)
+    if goals:
+        board['trackServerPoints'] = True
+        # Global content comes from HMT. Shared event dates do not imply shared goals.
+        native = goals if server == 'global-hmt' else (regional or {}).get(server)
+        if native:
+            board['serverGoals'] = sorted(set(native))
+    return board
 
 
 def _read_content_plan(base: str, *, now: datetime | None = None, fetch_bytes=None,
@@ -162,7 +177,9 @@ def _read_content_plan(base: str, *, now: datetime | None = None, fetch_bytes=No
             boards.append({'type': 'music', 'musicId': str(song['musicId']),
                            'musicName': song['name'], 'challengeMusicId': song['id']})
     if flags['eventPoints']:
-        boards.append({'type': 'event-points'})
+        boards.append(_points_board([r['rankEnd'] for r in ranking.get('rewards', [])],
+                                    [r['points'] for r in event.get('globalAchievements', [])],
+                                    server, event.get('regionalGoals')))
     if flags['totalMusic']:
         boards.append({'type': 'total-music'})
     if len(boards) > 20 or (not boards and (flags['eventPoints'] or flags['music'] or flags['totalMusic'])):
@@ -175,8 +192,9 @@ def _read_content_plan(base: str, *, now: datetime | None = None, fetch_bytes=No
             'uncollectedBoards': []}
 
 
-def read_current_content_plan(base: str, *, now: datetime | None = None, fetch_bytes=None) -> dict | None:
-    return _read_content_plan(base, now=now, fetch_bytes=fetch_bytes)
+def read_current_content_plan(base: str, *, now: datetime | None = None, fetch_bytes=None,
+                              server='global-hmt') -> dict | None:
+    return _read_content_plan(base, now=now, fetch_bytes=fetch_bytes, server=server)
 
 
 def read_ended_content_plan(base: str, root: Path, *, now: datetime | None = None,
@@ -184,7 +202,7 @@ def read_ended_content_plan(base: str, root: Path, *, now: datetime | None = Non
     return _read_content_plan(base, now=now, fetch_bytes=fetch_bytes, ended_root=root, server=server)
 
 
-def read_plan(master: Path, event_id: int, *, ttl: int = 900) -> dict:
+def read_plan(master: Path, event_id: int, *, ttl: int = 900, server='global-hmt') -> dict:
     if type(event_id) is not int or event_id <= 0 or not 60 <= ttl <= 3600:
         raise ValueError('invalid_ranking_plan')
     tables, hashes = {}, {}
@@ -210,7 +228,15 @@ def read_plan(master: Path, event_id: int, *, ttl: int = 900) -> dict:
                            'musicName': name(songs[music_id], str(music_id)),
                            'challengeMusicId': row['_id']})
     if event.get('_isRankingDisabled') is False:
-        boards.append({'type': 'event-points'})
+        def values(table, key):
+            path = master / (table + '.json')
+            if not path.is_file():
+                return []
+            raw = path.read_bytes()
+            hashes[table] = hashlib.sha256(raw).hexdigest()
+            return [r[key] for r in json.loads(raw)['_allData'] if r['_eventId'] == event_id]
+        boards.append(_points_board(values('MasterEventRankingReward', '_rankEnd'),
+                                    values('MasterEventGlobalAchievementReward', '_eventPoint'), server))
     if event.get('_isTotalMusicRankingDisabled') is False:
         boards.append({'type': 'total-music'})
     disabled = all(event.get(key) is True for key in
@@ -300,8 +326,12 @@ def ranking_entries(raw: bytes, *, music: bool, total_music: bool = False) -> li
     return result
 
 
+def _point_request(event_id, ranks):
+    return integer(1, event_id) + message(2, b''.join(varint(rank) for rank in ranks))
+
+
 class RankingClient(GameClient):
-    read_methods = GameClient.read_methods | {MUSIC_RPC, POINTS_RPC, TOTAL_MUSIC_RPC}
+    read_methods = GameClient.read_methods | {MUSIC_RPC, POINTS_RPC, TOTAL_MUSIC_RPC, EVENT_TOP_RPC}
 
     def __init__(self, plan: dict):
         super().__init__(server_id=plan.get('serverId', 'global-hmt'))
@@ -313,6 +343,34 @@ class RankingClient(GameClient):
             self.plan = {**self.plan, 'sharedEventTables': verify_shared_event_tables(self, host, self.plan)}
         return host
 
+    def _points(self, definition, host, auth):
+        event_id = int(self.plan['eventId'])
+        raw = self.rpc(host, POINTS_RPC, _point_request(event_id, range(1, 101)), auth)
+        entries = ranking_entries(raw, music=False)
+        board = {'type': 'event-points', 'coverage': 'top_100', 'entries': entries}
+        ranks = definition.get('cutoffRanks', [])
+        if ranks:
+            scores = {e['rank']: e['score'] for e in entries}
+            extra = [rank for rank in ranks if rank > 100]
+            if extra:
+                raw = self.rpc(host, POINTS_RPC, _point_request(event_id, extra), auth)
+                for number, wire, row in fields(raw):
+                    if number == 1 and wire == 2:
+                        rank = single(row, 2, wire=0)
+                        score = single(row, 3, wire=0, required=False)
+                        if rank in extra and score is not None:
+                            scores[rank] = score
+            board['cutoffs'] = [{'rank': rank, 'score': scores[rank]} for rank in ranks if rank in scores]
+        if 'serverGoals' in definition:
+            board['serverGoals'] = definition['serverGoals']
+        if definition.get('trackServerPoints') and not self.plan.get('finalize'):
+            # VisitTopRequest.skip_visit_count = true. Ignore notifications, personal rank and songs.
+            raw = self.rpc(host, EVENT_TOP_RPC, integer(1, event_id) + integer(2, 1), auth)
+            points = single(raw, 4, wire=0, required=False)
+            if points is not None:
+                board['serverPoints'] = points
+        return board
+
     def export(self, identity, device_id, host, progress=lambda s: None):
         auth = self.authenticate(identity, device_id, host, progress)
         observed = datetime.now(timezone.utc)
@@ -322,19 +380,19 @@ class RankingClient(GameClient):
             for definition in self.plan['boards']:
                 music = definition['type'] == 'music'
                 total_music = definition['type'] == 'total-music'
-                if definition['type'] not in ('music', 'total-music', 'event-points'):
+                event = {'eventId': self.plan['eventId'], 'eventName': self.plan['eventName']}
+                if definition['type'] == 'event-points':
+                    boards.append({**event, **self._points(definition, host, auth)})
+                    continue
+                if not music and not total_music:
                     raise ValueError('unsupported_ranking_board')
                 if music:
                     # ChallengeMusic ID is NOT the public LiveMusic ID.
                     method, payload = MUSIC_RPC, integer(1, definition['challengeMusicId'])
-                elif total_music:
-                    method, payload = TOTAL_MUSIC_RPC, integer(1, int(self.plan['eventId']))
                 else:
-                    method = POINTS_RPC
-                    payload = integer(1, int(self.plan['eventId'])) + message(2, b''.join(varint(i) for i in range(1, 101)))
+                    method, payload = TOTAL_MUSIC_RPC, integer(1, int(self.plan['eventId']))
                 response = self.rpc(host, method, payload, auth)
-                boards.append({**definition, 'eventId': self.plan['eventId'], 'eventName': self.plan['eventName'],
-                               'coverage': 'server_returned_list' if music or total_music else 'top_100',
+                boards.append({**definition, **event, 'coverage': 'server_returned_list',
                                'entries': ranking_entries(response, music=music, total_music=total_music)})
         finally:
             auth.clear()
@@ -419,7 +477,7 @@ def main(argv=None):
                 plan = pending_plan(args.state_dir, args.root, args.server) or plan
                 event_id = int(plan['eventId']) if plan else None
             elif args.event == 'auto':
-                plan = read_current_content_plan(args.content_base)
+                plan = read_current_content_plan(args.content_base, server=args.server)
                 event_id = int(plan['eventId']) if plan else None
             else:
                 try:
@@ -428,7 +486,7 @@ def main(argv=None):
                     raise ValueError('invalid_event_selection') from exc
                 if args.master_dir is None:
                     raise ValueError('master_dir_required_for_manual_event')
-                plan = read_plan(args.master_dir, event_id)
+                plan = read_plan(args.master_dir, event_id, server=args.server)
             if event_id is None:
                 result = {'status':'waiting', 'paused':False,
                           'reason':'no_ended_event_to_archive' if args.mode == 'finalize' else 'no_active_event'}
@@ -441,7 +499,7 @@ def main(argv=None):
                 if args.mode == 'capture' and args.event == 'auto':
                     remember_plan(args.state_dir, plan, args.server)
                 stage = 'configuration'
-                plan = {**plan, 'serverId': args.server}
+                plan = {**plan, 'serverId': args.server, 'finalize': args.mode == 'finalize'}
                 profile = Profile.from_resources(args.sdk_resources)
                 if args.prompt:
                     account = getpass.getpass('Account (hidden): ')

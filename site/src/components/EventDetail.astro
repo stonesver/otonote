@@ -18,7 +18,8 @@ import EventRelated from './EventRelated.astro';
 import Dialog from './EventDialog.astro';
 import ToolGlyph from './ToolGlyph.astro';
 import { eventCopy } from '../lib/event-copy';
-import { eventRankingPath } from '../lib/event-ranking-links.mjs';
+import { eventRankingPath, eventRewardGoals } from '../lib/event-ranking-links.mjs';
+import { gameServer } from '../lib/game-servers.mjs';
 interface Props { archive: EventArchiveData; locale?: string; href?: (path: string) => string; artworks?: Record<number, {cover?: string; logo?: string}>; media?: EventMediaMap; identities?: Record<number, Identity>; cards?: Record<number, EventCard[]> }
 const { archive, locale = 'zh-CN', href = (path: string) => path, artworks = {}, media = {}, identities = {}, cards = {} } = Astro.props;
 const copy = eventCopy(locale);
@@ -26,11 +27,16 @@ const en = locale === 'en';
 const t = (zh: string, english: string) => en ? english : zh;
 const number = (value: number | null | undefined) => value == null ? '—' : value.toLocaleString(en ? 'en-US' : 'zh-CN');
 const points = (value: number) => !en && value >= 10000 && value % 1000 === 0 ? `${value / 10000}万` : number(value);
+const serverPoints = (value: number | null) => {
+  const unit = en ? 1_000_000_000 : 100_000_000;
+  return value && value % unit === 0 ? `${number(value / unit)}${t(' 亿', 'B')}` : number(value);
+};
 
 ---
 <div class="event-archive content-shell ef-detail">
   {(archive.records ?? []).map(event => {
     const eventCards = cards[event.id] ?? [];
+    const globalRewards = event.globalAchievements ?? [];
     const dialogId = (name: string) => `event-${event.id}-${name}`;
     return <article class="ea-event">
       <a class="ea-back" href={href('/events/')}>← {copy.back}</a>
@@ -98,10 +104,26 @@ const points = (value: number) => !en && value >= 10000 && value % 1000 === 0 ? 
         <nav class="ef-player-ranking-links" aria-label={t('玩家排行榜', 'Player rankings')}>
           {(['music', 'total-music', 'event-points'] as const).map(board => {
             const path = eventRankingPath(event, board);
-            const label = board === 'music' ? t('查看单曲榜', 'Song rankings') : board === 'total-music' ? t('查看总歌曲榜', 'Total song ranking') : t('查看积分榜', 'Event point ranking');
+            const label = board === 'music' ? t('查看单曲榜', 'Song rankings') : board === 'total-music' ? t('查看总歌曲榜', 'Total song ranking')
+              : globalRewards.length ? t('活动积分榜与全服进度', 'Event points & server progress') : t('查看积分榜', 'Event point ranking');
             return path && <a href={href(path)} data-player-ranking-link><EventIcon name="trophy" size={14} />{label}</a>;
           })}
         </nav>
+        {Object.entries(eventRewardGoals(event)).map(([serverId, goals]) => {
+          const server = gameServer(serverId);
+          return server && <details data-event-reward-server={server.id} hidden>
+            <summary>{t('全服累计奖励', 'Server-wide rewards')} · {en ? server.englishLabel : server.label}</summary>
+            <div class="ea-table-wrap" tabindex="0">
+              <table>
+                <thead><tr><th>{t('全服累计 PT', 'Server PT')}</th><th>{t('奖励', 'Rewards')}</th></tr></thead>
+                <tbody>{globalRewards.map((row, index) => <tr>
+                  <td title={number(goals[index])}>{serverPoints(goals[index])}</td>
+                  <td><div class="ea-reward-list">{row.rewards.map(reward => <Reward reward={reward} media={media} locale={locale} compact />)}</div></td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+          </details>;
+        })}
         <div class="ef-challenge-songs">{event.challengeSongs.map(song => {
           const view = media[`8:${song.musicId}`];
           const winner = song.rankingRewards.find(row => row.rankStart === 1 && row.rankEnd === 1);

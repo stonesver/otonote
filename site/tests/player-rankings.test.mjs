@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateRankingResponse, rankingStatus, matchRankingEntry, findBestRankingMatch} from '../src/lib/player-rankings-ui.mjs';
 import {eventRankingPath} from '../src/lib/event-ranking-links.mjs';
-import {validateHighScoreDeck, orderedDeckSlots, rankingCard, rankingCardLevel, rankingScoreAnomaly} from '../src/lib/player-ranking-decks.mjs';
+import {pointCutoffs, serverProgress} from '../src/lib/player-ranking-points.mjs';
+import {createRankingRow, validateHighScoreDeck, orderedDeckSlots, rankingCard, rankingCardLevel, rankingScoreAnomaly} from '../src/lib/player-ranking-decks.mjs';
+import {installProgressDom} from './helpers/progress-dom.mjs';
 
 test('score anomaly rule flags only the integer limit and clears on a corrected score',()=>{
   assert.equal(rankingScoreAnomaly(2147483647),'score-int32-max');
@@ -35,6 +37,64 @@ test('an open page changes to stale when its observation expires',()=>{
   assert.equal(rankingStatus(response(),Date.parse('2026-09-30T00:14:59Z')),'available');
   assert.equal(rankingStatus(response(),Date.parse('2026-09-30T00:15:00Z')),'stale');
   assert.equal(rankingStatus({...response(),status:'unavailable'},Infinity),'unavailable');
+});
+
+test('event points show rank, player and points without a high-score team or power', t => {
+  installProgressDom(t, {});
+  const row = createRankingRow({rank:12, name:'Player', score:234567, playerId:'A', highScoreDeck:deck()},
+    {en:true, points:true, scoreLabel:'Points'});
+  const labels = node => [node.textContent, ...node.children.flatMap(labels)].filter(Boolean);
+  assert.deepEqual(labels(row), ['12', 'P', 'Player', 'Points', '234,567']);
+});
+
+test('event reward cutoffs use only the ranks measured in this snapshot', () => {
+  const event = {rewardRanks:[20, 100, 500]};
+  const entries = [{rank:19, score:99}, {rank:20, score:85}, {rank:100, score:35}];
+  const earlier = pointCutoffs({entries:entries.slice(0, 2)}, event);
+  assert.deepEqual(earlier, [entries[1]]);
+  assert.deepEqual(pointCutoffs({entries:entries.slice(2)}, event, earlier), entries.slice(1));
+  const cutoffs = [entries[1], entries[2], {rank:500, score:12}];
+  assert.deepEqual(pointCutoffs({cutoffs, entries}, event), cutoffs);
+  assert.deepEqual(pointCutoffs({entries}, undefined), []);
+});
+
+test('server totals and goal tiers preserve regional scope, including a real zero', () => {
+  const event = {pointGoals:{'global-hmt':[5e9, 10e9], jp:[3e9, 12e9]}};
+  const sample = {serverId:'global-hmt', serverPoints:0};
+  assert.equal(serverProgress({entries:[{score:200}]}, event), null);
+  assert.equal(serverProgress(sample, event).next, 5e9);
+  assert.equal(serverProgress({...sample, serverId:'jp', serverPoints:5e9}, event).next, 12e9);
+  for (const serverId of ['global-kr','global-en']) {
+    assert.equal(serverProgress({...sample, serverId}, event).target, undefined);
+    assert.equal(serverProgress({...sample, serverId}, {pointGoals:{[serverId]:[1e9]}}).target, 1e9);
+    assert.equal(serverProgress({...sample, serverId, serverGoals:[2e9]}, event).target, 2e9);
+  }
+  assert.equal(serverProgress({...sample, serverGoals:[4e9, 8e9]}, event).target, 8e9);
+});
+
+test('the last hour of server observations determines the rate and final goal estimate', () => {
+  const capture = Date.parse('2026-12-30T09:00:00Z');
+  const stamp = minutes => new Date(capture + minutes * 60_000).toISOString();
+  const event = {startAt:stamp(-300), endAt:stamp(400)};
+  const data = {board:'event-points', status:'available', observedAt:stamp(0), expiresAt:stamp(15),
+    serverPoints:8e9, serverGoals:[5e9, 10e9, 15e9],
+    pointHistory:[[-70,1e9],[-45,6.5e9],[-20,7e9],[0,8e9]].map(([offset,points]) => ({observedAt:stamp(offset),points}))};
+  const summary = serverProgress(data, event, capture);
+  assert.equal(summary.hourly, 2e9);
+  assert.equal(summary.minutes, 45);
+  assert.equal(summary.next, 10e9);
+  assert.equal(summary.eta, Date.parse(stamp(210)));
+  assert.equal(serverProgress(data, {...event,endAt:stamp(150)}, capture).afterEnd, true);
+  for (const override of [{status:'stale'}, {expiresAt:stamp(0)}, {isFinal:true}, {eventState:'ended'},
+    {serverGoals:[8e9]}, {pointHistory:data.pointHistory.slice(-1)}, {serverPoints:undefined},
+    {pointHistory:[{observedAt:stamp(-10),points:8e9}, data.pointHistory.at(-1)]}]) {
+    const row = serverProgress({...data, ...override}, event, capture);
+    assert.equal(row.eta, undefined);
+    assert.equal(row.afterEnd, undefined);
+  }
+  const archived = serverProgress({...data, isFinal:true, serverPoints:undefined, observedAt:stamp(420)}, event, capture);
+  assert.equal(archived.priorAt, stamp(0));
+  assert.equal(archived.points, 8e9);
 });
 test('an explicit final record stays final after the live snapshot TTL',()=>{
   assert.equal(rankingStatus({...response(),isFinal:true,status:'stale'},Infinity),'available');

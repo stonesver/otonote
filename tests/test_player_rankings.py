@@ -1,11 +1,11 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from backend.player_rankings import query_player_rankings, validate_observation, public_player_profile
+from backend.player_rankings import MAX_POINT_HISTORY, query_player_rankings, validate_observation, public_player_profile
 from tools.import_player_rankings import (ensure_final_archive_metadata, publish,
-                                          publish_final_observation)
+                                          publish_final_observation, publish_observation)
 
 
 class PlayerRankingTests(unittest.TestCase):
@@ -23,6 +23,81 @@ class PlayerRankingTests(unittest.TestCase):
         return {"schemaVersion": 1, "serverId": server, "observedAt": "2026-09-30T00:00:00Z", "expiresAt": "2026-09-30T01:00:00Z", "boards": [
             {"eventId": "event-1", "eventName": "Example", "type": "event-points", "entries": [
                 {"playerId": str(i), "name": "Player", "rank": i, "score": 100 - i} for i in (1, 2, 3)]}]}
+
+    def test_points_summary_is_scoped_to_board_and_history_to_first_page(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            data = self.snapshot()
+            data["boards"][0].update(serverPoints=5_000_000_000, serverGoals=[5_000_000_000, 40_000_000_000],
+                                     cutoffs=[{"rank": 1000, "score": 23, "playerId": "private"}])
+            data["boards"].append({"type": "total-music", "eventId": "event-1", "entries": []})
+            path = publish_observation(data, root, "jp")
+            self.assertNotIn("private", path.read_text())
+            first = query_player_rankings(root, server="jp", limit=1)
+            self.assertEqual(first["cutoffs"], [{"rank": 1000, "score": 23}])
+            self.assertEqual(first["serverPoints"], 5_000_000_000)
+            self.assertEqual(first["serverGoals"], [5_000_000_000, 40_000_000_000])
+            self.assertEqual(first["pointHistory"], [{"observedAt": first["observedAt"], "points": 5_000_000_000}])
+            second = query_player_rankings(root, server="jp", cursor=first["nextCursor"])
+            self.assertNotIn("pointHistory", second)
+            total = query_player_rankings(root, server="jp", board="total-music")
+            self.assertFalse({"pointHistory", "cutoffs", "serverGoals", "serverPoints"} & total.keys())
+
+    def test_points_survive_missing_sample_turnover_and_delayed_finalization(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            def capture(minute, points=None, server="global-hmt", event="1", final=False):
+                value = self.snapshot(server)
+                value["observedAt"] = f"2026-09-30T00:{minute:02d}:00Z"
+                value["boards"][0]["eventId"] = event
+                if points is not None:
+                    value["boards"][0]["serverPoints"] = points
+                (publish_final_observation if final else publish_observation)(value, root, server)
+                return query_player_rankings(root, server=server, event=event)
+
+            first = capture(0, 0)
+            self.assertEqual(first["serverPoints"], 0)
+            working = root / "global-hmt" / "event-1-points.json"
+            self.assertEqual(working.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(working.read_text()), first["pointHistory"])
+            missing = capture(10)
+            self.assertNotIn("serverPoints", missing)
+            self.assertEqual(missing["pointHistory"], first["pointHistory"])
+            capture(20, 400)
+            latest = capture(20, 401)
+            self.assertEqual([r["points"] for r in latest["pointHistory"]], [0, 401])
+            self.assertEqual(len(capture(21, 999, server="global-en")["pointHistory"]), 1)
+            self.assertNotIn("pointHistory", capture(30, event="2"))
+            final = capture(40, 580, final=True)
+            self.assertTrue(final["isFinal"])
+            self.assertEqual([r["points"] for r in final["pointHistory"]], [0, 401, 580])
+            self.assertEqual(capture(50, 600, final=True)["pointHistory"], final["pointHistory"])
+
+    def test_points_history_is_bounded_and_discards_private_fields(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            value = self.snapshot()
+            now = datetime(2026, 9, 30, tzinfo=timezone.utc)
+            history = [{"observedAt": (now - timedelta(minutes=i)).isoformat(), "points": MAX_POINT_HISTORY - i,
+                        "account": "private"} for i in range(MAX_POINT_HISTORY, 0, -1)]
+            value["boards"][0].update(pointHistory=history, serverPoints=MAX_POINT_HISTORY)
+            publish_observation(value, root, "jp")
+            rows = query_player_rankings(root, server="jp")["pointHistory"]
+            self.assertEqual(len(rows), MAX_POINT_HISTORY)
+            self.assertEqual(rows[0]["points"], 1)
+            self.assertEqual(rows[-1]["points"], MAX_POINT_HISTORY)
+            self.assertNotIn("account", rows[0])
+
+    def test_invalid_point_summaries_are_rejected(self):
+        for key, bad in (("serverPoints", -1), ("serverPoints", 1 << 53), ("serverPoints", True),
+                         ("serverGoals", [20, 20]), ("serverGoals", [0]), ("serverGoals", "100"),
+                         ("cutoffs", [{"rank": 0, "score": 20}]), ("cutoffs", [{"rank": 1, "score": False}]),
+                         ("pointHistory", [{"observedAt": "2026-09-30T00:00:00", "points": 100}]),
+                         ("pointHistory", [{"observedAt": "2026-10-01T00:00:00Z", "points": 100}])):
+            with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                data = self.snapshot()
+                data["boards"][0][key] = bad
+                validate_observation(data, "jp")
 
     def test_independent_servers_and_expired_data(self):
         with tempfile.TemporaryDirectory() as folder:

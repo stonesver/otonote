@@ -33,6 +33,7 @@ EVENT_TABLES = (
     'EventEffect',
     'EventPickUpCard',
     'EventAchievementReward',
+    'EventGlobalAchievementReward',
     'EventAchievementLoopReward',
     'EventRankingReward',
     'EventBoxGacha',

@@ -16,7 +16,17 @@ manifest 上限 128 MiB，指针仍为 16 MiB。`inspect` 同时报告逻辑 `to
 
 对象流报告 `IncompleteReadError` 或 SDK 包装连接中断的 `ResponseStreamingError` 时，清除本次创建的不完整暂存文件，间隔一秒、两秒重新读取该对象，最多尝试三次。每次重新计算大小和 SHA-256，只有完整通过的响应可以提供复用证据。完整响应的大小或摘要不符仍直接失败，不靠重试接受损坏对象。
 
-可选 `--verification-cache` 只由成功恢复生成，位于 ROOT 外临时私有目录，为自有普通 `0600` 文件；绑定 endpoint／bucket、ROOT、区服、选择、指针与 manifest。每项同时记录 SHA 校验过的 GET 字节、该响应的 ETag 和大小。checkpoint 的新鲜分页 listing 与本地 SHA／大小及旧证据一致时，可跳过第二次完整 GET。对象名和自声明 metadata 不构成验证证据。缺少证据走完整读取，损坏或错绑证据拒绝。证据不进入 checkpoint 或可复用 CI artifact。
+可选 `--verification-cache` 只由成功恢复生成，位于 ROOT 外临时私有目录，为自有普通 `0600` 文件，绑定 endpoint／bucket、ROOT、区服、选择、指针与 manifest。`objects` 只记录本次完整 GET 并校验 SHA 与大小的原对象及该响应的 ETag。损坏或错绑的本地证据拒绝使用。对象名和自声明 metadata 不构成验证证据。
+
+### 全新 runner 的小文件恢复
+
+生产工作流通过轻量门禁后，只有需要完整恢复时才给 `restore` 加 `--small-pack`。首次按原流程成功恢复后，在私有桶 `state/restore-packs/v1/<region>/` 写入不可变基础包，读回校验后以 CAS 更新独立索引。原对象、历史清单和正式指针均保持原状。包按已验证清单的首次出现顺序拼接不超过 64 KiB 的唯一对象，包含空文件，不压缩、不携带路径。总大小超过 4 GiB 时走原恢复。暂存包会占用恢复阶段的额外磁盘，生产前释放。
+
+恢复先验证当前清单。旧包须重新核验其来源清单、区服、ROOT 和选择，按两份清单共有的摘要与大小恢复，逐项校验包内字节和落盘文件。目标路径、独立副本和硬链接均由当前清单决定。大文件及新增、变化的对象单独下载。交集少于任一方一半时走原恢复并重建基础包。读取或校验失败时丢弃本次包暂存，回退原对象。写包失败不阻断已验证的恢复。
+
+冷启动时可将实际读回的原对象 SHA、大小及 ETag 独立封存于私有 `state/restore-readbacks/v1/<region>/`，绑定桶和来源清单。包命中只在本地记录命中集合与这份收据的摘要引用。checkpoint 核对收据及其适用范围，再用本次分页 LIST 的大小和 ETag 与本地 SHA、大小及原对象读回证据逐项比对。缺少收据、ETag 缺失或变化时完整读取对应原对象，LIST 失败仍停止。包的 ETag 不能证明原对象已校验。输入和证据均不进入 Actions 通用缓存或 artifact。
+
+对照运行摘要里的 `downloadedObjects`（单独下载）、`packHits`、`packReadBytes`、`packWrittenBytes`、`packFallbacks`，以及 checkpoint 的 `priorReadbackReuseObjects`（已计入 `verifiedReuseObjects`）和 `objectVerifyCalls`。控制对象读写、重试和分页请求另计。回退时移除工作流中的 `--small-pack`，无需迁移或删除数据。
 
 ## 工作集与保留
 

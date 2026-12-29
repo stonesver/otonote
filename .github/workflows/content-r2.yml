@@ -341,7 +341,7 @@ jobs:
               raise SystemExit('Runner disk is too small for the selected private state and production reserve')
           PY
           python -m tools.r2_state restore --root "$STABLE_ROOT" --region "$REGION" --workers "$RESTORE_WORKERS" \
-            --verification-cache "$RUNNER_TEMP/r2-state-restore-proof.json" "${args[@]}" \
+            --small-pack --verification-cache "$RUNNER_TEMP/r2-state-restore-proof.json" "${args[@]}" \
             | tee "$RUNNER_TEMP/state-restore.json"
       - name: Validate restored input and runner capacity
         id: capacity
@@ -379,6 +379,16 @@ jobs:
             [[ -d "$STABLE_ROOT/output/r2-jp/apks" ]] || { echo 'JP seed missing apks/' >&2; exit 1; }
             printf '%s' "$STABLE_ROOT/output/r2-jp-content" > "$RUNNER_TEMP/content-store"
           fi
+      - name: Stage optional private client input for a fresh probe
+        if: steps.restore.outcome == 'success' && vars.CONTENT_R2_RETRY_INPUTS != 'false'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          cd "$STABLE_ROOT"
+          # Same mount as the producer. The reserved staging prefix is outside every selection.
+          retry="$(mktemp -d "$STABLE_ROOT/.r2-state-stage-retry-XXXXXXXX")"
+          echo "OURNOTES_RETRY_DIR=$retry" >> "$GITHUB_ENV"
+          OURNOTES_RETRY_DIR="$retry" python -m tools.r2_retry restore client
       - name: Probe source and check verified unchanged production
         id: production_gate
         if: steps.light_gate.outputs.skip != 'true'
@@ -393,7 +403,7 @@ jobs:
           common=(--rm --user "$(id -u):$(id -g)" --workdir "$STABLE_ROOT"
                   --mount "type=bind,source=$STABLE_ROOT,target=$STABLE_ROOT"
                   --env "TMPDIR=$STABLE_ROOT/output/tmp" --env HOME=/tmp --env OURNOTES_ARENA_REVIEW_BUNDLE_SHA256 --env OURNOTES_ARENA_REVIEW_PATH --env OURNOTES_ARENA_REVIEW_SHA256
-                  --env OURNOTES_CRI_KEY
+                  --env OURNOTES_RETRY_DIR --env OURNOTES_CRI_KEY
                   --env OURNOTES_MASTER_SALT_HEX --env OURNOTES_MASTER_KEY_HEX
                   --env OURNOTES_MASTER_IV_HEX)
           probe=(python3 -m tools.r2_production_gate probe --root "$STABLE_ROOT"
@@ -446,6 +456,10 @@ jobs:
           if [[ "$SAVE_ARENA_CHANGES" == true ]]; then args+=(--save-changes); fi
           python -m tools.arena_review_inputs --root "$STABLE_ROOT" --region "$REGION" \
             --bundle-sha256 "$OURNOTES_ARENA_REVIEW_BUNDLE_SHA256" --github-env "$GITHUB_ENV" "${args[@]}" > "$RUNNER_TEMP/arena.json"
+      - name: Stage conversions matching the verified probe
+        if: env.OURNOTES_RETRY_DIR != '' && steps.production_gate.outputs.skip == 'false'
+        continue-on-error: true
+        run: python -m tools.r2_retry restore conversions
       - name: Produce and seal local content
         id: produce
         if: steps.light_gate.outputs.skip != 'true' && steps.production_gate.outputs.skip != 'true'
@@ -465,7 +479,7 @@ jobs:
                   --mount "type=bind,source=$STABLE_ROOT,target=$STABLE_ROOT"
                   --env "TMPDIR=$STABLE_ROOT/output/tmp" --env HOME=/tmp --env OURNOTES_ARENA_REVIEW_BUNDLE_SHA256 --env OURNOTES_ARENA_REVIEW_PATH --env OURNOTES_ARENA_REVIEW_SHA256 --env GITHUB_SHA
                   --env REGION --env "OURNOTES_R2_COMPILE_RESULT=$compile_result"
-                  --env OURNOTES_CRI_KEY
+                  --env OURNOTES_RETRY_DIR --env OURNOTES_CRI_KEY
                   --env OURNOTES_MASTER_SALT_HEX --env OURNOTES_MASTER_KEY_HEX
                   --env OURNOTES_MASTER_IV_HEX)
           if [[ "$REGION" == global ]]; then
@@ -558,6 +572,12 @@ jobs:
           cd "$STABLE_ROOT"
           python -m tools.jp_state_retention --root "$STABLE_ROOT" \
             --production-result "$RUNNER_TEMP/production.json" > "$RUNNER_TEMP/jp-retention.json"
+      - name: Save completed private inputs after pre-upload failure
+        if: failure() && env.OURNOTES_RETRY_DIR != '' && (steps.production_gate.outcome == 'failure' || steps.produce.outcome == 'failure' || steps.functional.outcome == 'failure')
+        continue-on-error: true
+        run: |
+          python -m tools.r2_retry save client
+          python -m tools.r2_retry save conversions
       - name: Preserve failed Global build diagnostics privately
         if: ${{ failure() && env.REGION == 'global' }}
         continue-on-error: true

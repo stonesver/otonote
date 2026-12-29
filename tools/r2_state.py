@@ -320,6 +320,10 @@ def _verified_reuse(bucket, root: Path, recorded_root: Path, region: str, paths:
         if (not isinstance(item, dict) or key != object_key(item.get("sha256"))
                 or type(item.get("size")) is not int or item["size"] < 0 or not _etag(item.get("etag"))):
             raise ValueError("invalid verification cache object evidence")
+    if "baseReadback" in proof:
+        from tools.r2_restore_pack import prior_readback
+        previous = prior_readback(bucket, identity, region, proof["baseReadback"])
+        objects.update(previous)
     if not objects:
         return {}
     try:
@@ -334,8 +338,15 @@ def _manifest(bucket, root: Path, region: str, expected_paths: list[str], *, wit
     pointer, pointer_sha, _ = _pointer(bucket, region)
     if pointer is None:
         raise ValueError("private state pointer is missing")
-    item = bucket.read_manifest(pointer["manifest"])
-    if item is None or digest(item[0]) != pointer["sha256"]:
+    manifest = _read_inventory(bucket, root, region, expected_paths, pointer["sha256"])
+    if with_reference:
+        return manifest, {"pointerSha256": pointer_sha, "manifestSha256": pointer["sha256"]}
+    return manifest
+
+
+def _read_inventory(bucket, root, region, expected_paths, sha):
+    item = bucket.read_manifest(f"state/manifests/{region}/{sha}.json")
+    if item is None or digest(item[0]) != sha:
         raise ValueError("private state manifest missing or damaged")
     manifest = json.loads(item[0])
     if (not isinstance(manifest, dict) or manifest.get("schemaVersion") not in (1, 2)
@@ -378,8 +389,6 @@ def _manifest(bucket, root: Path, region: str, expected_paths: list[str], *, wit
                 raise ValueError("invalid private state hard link")
         file_by_path[entry["path"]] = entry
         seen.add(entry["path"])
-    if with_reference:
-        return manifest, {"pointerSha256": pointer_sha, "manifestSha256": pointer["sha256"]}
     return manifest
 
 
@@ -426,10 +435,12 @@ def checkpoint(bucket, root: Path, region: str, paths: list[str], expected_curre
     verified = _verified_reuse(bucket, root, recorded_root, region, paths, expected_current,
                                verification_cache)
     verified_reuse = 0
+    prior_reuse = 0
     for sha, size in unique_objects:
         item = verified.get(object_key(sha))
         if item is not None and (item["sha256"], item["size"]) == (sha, size):
             verified_reuse += 1
+            prior_reuse += item.get("prior") is True
     reuse_checked = monotonic()
 
     def upload_and_verify(entry):
@@ -498,6 +509,7 @@ def checkpoint(bucket, root: Path, region: str, paths: list[str], expected_curre
                   "uniqueBytes": sum(size for _, size in unique_objects),
                   "logicalBytes": sum(entry["size"] for entry in files),
                   "verifiedReuseObjects": verified_reuse,
+                  "priorReadbackReuseObjects": prior_reuse,
                   "objectVerifyCalls": sum(item[1] for item in transferred),
                   "objectPutCalls": sum(item[2] for item in transferred),
                   "uploadedBytes": sum(item[3] for item in transferred),
@@ -515,7 +527,7 @@ def checkpoint(bucket, root: Path, region: str, paths: list[str], expected_curre
 
 
 def restore(bucket, root: Path, region: str, expected_paths: list[str], *, workers: int = 1,
-            verification_cache: Path | None = None) -> dict:
+            verification_cache: Path | None = None, small_pack: bool = False) -> dict:
     started = monotonic()
     root = stable_root(root)
     worker_count(workers)
@@ -564,8 +576,16 @@ def restore(bucket, root: Path, region: str, expected_paths: list[str], *, worke
                                                     "etag": evidence["etag"]}
             return None
 
-        # All independent remote objects finish and pass local checks first.
+        # A pack only supplies bytes. Only direct object GETs populate verified_objects.
         download_started = monotonic()
+        pack_metrics = {}
+        readback = {}
+        if small_pack:
+            from tools.r2_restore_pack import RestorePack
+            pack = RestorePack(bucket, manifest, reference["manifestSha256"], stage, staged_objects)
+            hits = pack.restore()
+            download_entries = [entry for entry in download_entries
+                                if (entry["sha256"], entry["size"]) not in hits]
         verified_objects = dict(item for item in _run_bounded(download_entries, download, workers) if item is not None)
         downloaded = monotonic()
         for entry in files:
@@ -588,12 +608,17 @@ def restore(bucket, root: Path, region: str, expected_paths: list[str], *, worke
             if destination.exists():
                 raise ValueError("restore destination changed during download")
             os.replace(stage / entry["path"], destination)
+        if small_pack:
+            pack.seed(verified_objects, root)
+            pack_metrics = pack.metrics
+            if pack.readback:
+                readback["baseReadback"] = pack.readback
     finally:
         shutil.rmtree(stage)
     if cache is not None and bucket_identity is not None:
         _write_verification_cache(cache, {"schemaVersion": 1, "bucketIdentity": bucket_identity,
                                         "root": str(root), "region": region, "selections": manifest["selections"],
-                                        **reference, "objects": verified_objects})
+                                        **reference, **readback, "objects": verified_objects})
     finished = monotonic()
     # Linux Actions and local macOS report ru_maxrss in different units.
     resource_metrics = {}
@@ -603,12 +628,12 @@ def restore(bucket, root: Path, region: str, expected_paths: list[str], *, worke
     return {"status": "restored", "region": region, "files": len(files),
             "manifestSha256": digest(canonical(manifest)),
             "restoreMetrics": {
-                **resource_metrics,
+                **resource_metrics, **pack_metrics,
                 "workers": workers, "downloadedObjects": len(download_entries),
                 "downloadedBytes": sum(entry["size"] for entry in download_entries),
                 "logicalBytes": sum(entry["size"] for entry in files),
                 "hardlinkedFiles": sum("hardlinkTo" in entry for entry in files),
-                "copiedFiles": len(files) - len(download_entries) - sum("hardlinkTo" in entry for entry in files),
+                "copiedFiles": len(files) - len(staged_objects) - sum("hardlinkTo" in entry for entry in files),
                 "prepareSeconds": round(prepared - started, 3),
                 "stageSeconds": round(download_started - prepared, 3),
                 "downloadVerifySeconds": round(downloaded - download_started, 3),
@@ -839,6 +864,7 @@ def main(argv=None) -> int:
                         help=f"parallel object transfers for checkpoint/restore (1-{MAX_WORKERS}; default: 1)")
     parser.add_argument("--verification-cache", type=Path,
                         help="private same-run restore evidence file outside ROOT, reused by checkpoint")
+    parser.add_argument("--small-pack", action="store_true", help="use and seed a private small-object restore pack")
     parser.add_argument('--global-working-set-config', type=Path)
     parser.add_argument('--production-result', type=Path)
     args = parser.parse_args(argv)
@@ -852,6 +878,8 @@ def main(argv=None) -> int:
             working_set = (args.global_working_set_config, json.loads(args.production_result.read_bytes()))
         if args.verification_cache is not None and args.action not in {"restore", "checkpoint"}:
             parser.error("--verification-cache is only valid for restore/checkpoint")
+        if args.small_pack and args.action != "restore":
+            parser.error("--small-pack is only valid for restore")
         bucket = PrivateS3Bucket.from_environment(args.workers)
         if args.action == "current":
             if args.recorded_root is not None:
@@ -867,7 +895,7 @@ def main(argv=None) -> int:
             if args.recorded_root is not None:
                 parser.error("--recorded-root is only valid for checkpoint")
             result = restore(bucket, args.root, args.region, args.path, workers=args.workers,
-                             verification_cache=args.verification_cache)
+                             verification_cache=args.verification_cache, small_pack=args.small_pack)
         else:
             if args.recorded_root is not None:
                 parser.error("--recorded-root is only valid for checkpoint")

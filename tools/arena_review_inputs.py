@@ -128,7 +128,7 @@ def renew_unchanged_review(path, *, changes=None, snapshot=None):
         raise ReviewRenewalRequired('regional Master verification failed', 'regional_verification') from None
     # Retain the reviewed client APK suffix.
     release = value['sourceReleaseId']
-    renewed = dict(value, renewedFrom=release,
+    renewed = dict(value, renewedFrom=value.get('renewedFrom', release),
         sourceReleaseId=release[:identity.start(1)] + versions['global-hmt'] + release[identity.end(1):],
         masterVersion=versions['global-hmt'],
         serverMasters={s: dict(bindings[s], version=versions[s]) for s in sorted(scopes)},

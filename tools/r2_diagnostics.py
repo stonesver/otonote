@@ -1,4 +1,4 @@
-"""Preserve only a failed Global compiler log in the private R2 bucket.
+"""Preserve a failed Global compiler log or a private Arena review target.
 
 The log may contain private paths or unmasked upstream messages. Never print it,
 put it in a public Actions artifact, or include exception text in CLI output.
@@ -67,8 +67,8 @@ def _read_regular(parent: int, name: str, limit: int, *, tail: bool = False):
         os.close(descriptor)
 
 
-def read_compile_failure(workspace: Path):
-    """Read the bounded tail for the one direct child named by latest-run.json."""
+def read_compile_failure(workspace: Path, *, include_arena=False):
+    """Read a bounded log tail or the requested preflight identity from the latest journal."""
     workspace = Path(workspace)
     directory = _open_absolute_directory(workspace)
     try:
@@ -77,7 +77,22 @@ def read_compile_failure(workspace: Path):
         except FileNotFoundError:
             return None
         report = json.loads(raw)
-        if not isinstance(report, dict) or report.get('status') != 'failed' or report.get('failedStep') != 'compile-data':
+        if not isinstance(report, dict) or report.get('status') != 'failed':
+            return None
+        if include_arena and report.get('failedStep') in ('sync-inputs', 'input-preflight'):
+            from tools.arena_content import GLOBAL_REVIEW_RELEASE
+            target = report.get('arenaTarget')
+            if not isinstance(target, dict):
+                return None
+            fields = {key: target.get(key) for key in ('priorReleaseId', 'contentReleaseId', 'manifestSha256')}
+            if (not all(isinstance(v, str) for v in fields.values())
+                    or not GLOBAL_REVIEW_RELEASE.fullmatch(fields['priorReleaseId'])
+                    or not GLOBAL_REVIEW_RELEASE.fullmatch(fields['contentReleaseId'])
+                    or not re.fullmatch('[a-f0-9]{64}', fields['manifestSha256'])):
+                raise ValueError('invalid Arena review target')
+            body = json.dumps(fields, sort_keys=True).encode()
+            return dict(body=body, originalBytes=len(body), truncated=False, name='arena-target.json')
+        if report.get('failedStep') != 'compile-data':
             return None
         value = report.get('runDirectory')
         if not isinstance(value, str):
@@ -99,23 +114,23 @@ def read_compile_failure(workspace: Path):
         finally:
             os.close(runs_fd)
         return {'body': body, 'originalBytes': original,
-                'truncated': original > MAX_LOG_BYTES}
+                'truncated': original > MAX_LOG_BYTES, 'name': 'compile-data.log'}
     finally:
         os.close(directory)
 
 
-def preserve(workspace: Path, client, bucket: str, run_id: str, attempt: str) -> dict:
-    """Upload an immutable log tail and verify its complete R2 readback."""
+def preserve(workspace: Path, client, bucket: str, run_id: str, attempt: str, *, include_arena=False) -> dict:
+    """Upload the immutable diagnostic and verify its complete R2 readback."""
     if not isinstance(run_id, str) or not _ID.fullmatch(run_id):
         raise ValueError('invalid Actions run ID')
     if not isinstance(attempt, str) or not _ID.fullmatch(attempt):
         raise ValueError('invalid Actions run attempt')
-    item = read_compile_failure(workspace)
+    item = read_compile_failure(workspace, include_arena=include_arena)
     if item is None:
         return {'status': 'unavailable'}
     body = item['body']
     sha = hashlib.sha256(body).hexdigest()
-    key = f'diagnostics/global/{run_id}/{attempt}/compile-data.log'
+    key = f"diagnostics/global/{run_id}/{attempt}/{item['name']}"
     metadata = {'sha256': sha, 'original-bytes': str(item['originalBytes']),
                 'truncated': str(item['truncated']).lower()}
     client.put_object(Bucket=bucket, Key=key, Body=body, ContentLength=len(body),
@@ -140,12 +155,13 @@ def main(argv=None) -> int:
     parser.add_argument('--workspace', type=Path, required=True)
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--attempt', required=True)
+    parser.add_argument('--include-arena', action='store_true')
     args = parser.parse_args(argv)
     try:
         from tools.r2_state import PrivateS3Bucket
         private = PrivateS3Bucket.from_environment()
         result = preserve(args.workspace, private.client, private.bucket,
-                          args.run_id, args.attempt)
+                          args.run_id, args.attempt, include_arena=args.include_arena)
         print(json.dumps(result, sort_keys=True))
         return 0
     except Exception as error:

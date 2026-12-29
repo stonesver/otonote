@@ -128,6 +128,8 @@ EN／韩服使用 `ournotes-arena-rankings-capture@.service`，配套两份具�
 手动运行 Global `shadow` 时，若三服清单一致但受审表或引用文本变化阻止续绑，查看 Actions 摘要中的 `Private Arena comparison`。
 显示 `saved` 时，私有状态桶的 `diagnostics/global/<run-id>/<attempt>/arena-changes.json` 保存原复核包摘要、三服 Master 版本、清单和变化的表文件（Base64）。对照原复核包检查已公开行及引用，另行复核客户端行为。此文件不能直接作为审核包，不会变更已批准范围或公开指针。
 
+手动 Global `shadow` 在预检中因行为依据缺失或变化而停止时，同一私有诊断目录中的 `arena-target.json` 记录原审核发布 ID、候选发布 ID 和候选清单摘要。按这两个 ID 核对同一组客户端探针的实测结果。再次续绑 Master 时保留最初审核的客户端身份。目标文件本身不提供行为依据。
+
 共享媒体内容可使用 `tools.recompute_published_rankings` 的受审补充入口，在原有完整库存核验、媒体身份核对、不可变写入回读与指针 CAS 流程中同时加入 `projection/arena.json`。必须额外提供 `--arena-review`、`--arena-master-root`、`--expected-arena-review-sha256` 三项；缺一即停止。复核文件的游戏发布身份、区服及 `masterVersion` 必须精确匹配当前公开 manifest 的 `releaseRecord.masterVersion`，表与图标仍逐项核对摘要，不在现有发布目录覆盖文件。
 
 使用新的私有工作目录，先不加 `--publish` 完成本地验证；审查生成投影和回执后，再以相同固定基线执行正式发布。并发指针变化会中止，保留原指针与所有旧媒体。这个补充流程不把复核文件复制到公共资源，不为未核验的新 Master 自动沿用旧条件。正常内容候选仍通过 `arenaReview` 显式绑定同版复核材料。

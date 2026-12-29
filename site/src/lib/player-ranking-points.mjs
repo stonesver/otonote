@@ -1,5 +1,7 @@
+import {renderCutoffTrends} from './player-ranking-trends.mjs';
 import {eventTimestamp} from './event-time.mjs';
 import {rankingEventState} from './player-ranking-events.mjs';
+import {cutoffRate, orderCutoffForecasts} from './player-ranking-forecast.mjs';
 
 const HOUR = 3_600_000;
 // Allow a little scheduling jitter around the ten-minute capture interval.
@@ -33,29 +35,32 @@ export function serverProgress(data, event, now = Date.now()) {
 }
 
 export function cutoffProgress(data, event, now = Date.now()) {
-  return data.cutoffs.map(({rank, score}) => {
-    const history = (data.cutoffHistory ?? []).map(row => ({
+  const tiers = data.cutoffs.map(({rank, score}) => {
+    const history = (data.cutoffHistory ?? []).map((row, index) => ({
+      index,
       observedAt:row.observedAt,
       points:row.cutoffs.find(cutoff => cutoff.rank === rank)?.score,
     })).filter(row => row.points != null);
     const series = {points:score, observedAt:data.observedAt, expiresAt:data.expiresAt, history};
-    return {rank, score, ...pointPace(series, data, event, now)};
+    return {rank, score, ...pointPace(series, data, event, now, {cutoff:true})};
   });
+  return orderCutoffForecasts(tiers.sort((a, b) => a.rank - b.rank));
 }
 
-function pointPace({points, observedAt, expiresAt, history}, data, event, now, {target, combined} = {}) {
+function pointPace({points, observedAt, expiresAt, history}, data, event, now, {target, combined, cutoff} = {}) {
   const captured = Date.parse(observedAt);
-  const since = captured - (combined ? 24 : 1) * HOUR;
+  const since = captured - (combined || cutoff ? 24 : 1) * HOUR;
   const samples = (history ?? []).map(row => ({...row, time:Date.parse(row.observedAt)}))
     .filter(row => row.time >= since && row.time <= captured);
   const fresh = Date.parse(expiresAt) > now && data.status !== 'stale' && !data.isFinal;
   const result = {samples, fresh};
-  const current = samples.at(-1);
-  if (samples.length < 2 || current.time !== captured || current.points !== points
-      || samples.some((row, i) => i && row.points < samples[i - 1].points)) return result;
+  const recent = cutoff ? samples.filter(row => row.time >= captured - HOUR) : samples;
+  const current = recent.at(-1);
+  if (recent.length < 2 || current.time !== captured || current.points !== points
+      || recent.some((row, i) => i && row.points < recent[i - 1].points)) return result;
 
   // A capture can repeat the same total or contain only a partial server refresh.
-  const readings = combined ? samples.filter(row => row.refreshed).slice(-2) : samples;
+  const readings = combined ? recent.filter(row => row.refreshed).slice(-2) : recent;
   if (readings.length < 2) return result;
   const first = readings[0], last = readings.at(-1);
   const elapsed = last.time - first.time;
@@ -68,7 +73,9 @@ function pointPace({points, observedAt, expiresAt, history}, data, event, now, {
       || rankingEventState(event, now) !== 'active') return result;
   const end = eventTimestamp(event.endAt, event.edition, event.timeZone);
   if (!end || end <= now) return result;
-  const projected = Math.round(last.points + rate * (end - last.time) / HOUR);
+  const hoursLeft = (end - last.time) / HOUR;
+  const pace = cutoff ? cutoffRate(samples, rate, hoursLeft) : rate;
+  const projected = Math.round(last.points + pace * hoursLeft);
   if (projected < points) return result;
   result.projectedFinal = projected;
   if (target > points) {
@@ -98,7 +105,11 @@ function trend(samples, label) {
 }
 
 export function showPointSummary(host, data, event, en) {
-  host.replaceChildren();
+  // Heading ticks update the combined ETA. Keep the plot and its keyboard
+  // focus intact until the snapshot changes or its forecasts expire.
+  const chart = data.cutoffs.length && host.querySelector('.pr-point-cutoffs');
+  if (chart) host.querySelector('.pr-server-progress')?.remove();
+  else host.replaceChildren();
   const locale = en ? 'en-US' : 'zh-CN';
   const fmt = value => value.toLocaleString(locale);
   const time = value => new Date(value).toLocaleString(locale, {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
@@ -112,8 +123,10 @@ export function showPointSummary(host, data, event, en) {
   const progress = serverProgress(data, event, now);
   if (progress) {
     const {points, target, next, samples, hourly, minutes, eta, afterEnd, contribution, priorAt, observedAt, oldestAt, fresh} = progress;
-    const section = add(host, 'section', '');
+    const section = document.createElement('section');
     section.className = 'pr-server-progress';
+    if (chart) host.prepend(section);
+    else host.append(section);
     const jp = data.serverId === 'jp';
     const localLabel = en ? 'This server' : '本服贡献';
     const totalLabel = jp ? (en ? 'Server-wide PT' : '全服累计 PT') : (en ? 'Combined PT across 3 servers' : '三服累计 PT');
@@ -165,28 +178,17 @@ export function showPointSummary(host, data, event, en) {
     }
   }
   if (data.cutoffs.length) {
-    const section = add(host, 'section', '');
-    section.className = 'pr-point-cutoffs';
-    const title = en ? 'Server reward cutoffs · PT' : '本服奖励线 · PT';
-    const heading = add(section, 'h3', title);
     const tiers = cutoffProgress(data, event, now);
-    const hasRate = tiers.some(row => row.hourly != null);
-    const hasEstimate = tiers.some(row => row.projectedFinal != null);
-    if (hasEstimate) add(heading, 'span', en ? 'Estimates use the past hour’s pace' : '收官线按近一小时内增速粗估');
-    const table = add(add(section, 'div', ''), 'table', '');
-    table.setAttribute('aria-label', title);
-    const header = add(add(table, 'thead', ''), 'tr', '');
-    add(header, 'th', en ? 'Rank' : '排名');
-    add(header, 'th', en ? 'Current' : '当前');
-    if (hasRate) add(header, 'th', en ? 'PT/h' : 'PT/小时');
-    if (hasEstimate) add(header, 'th', en ? 'Est. final' : '预计收官');
-    const rows = add(table, 'tbody', '');
-    for (const {rank, score, hourly, projectedFinal} of tiers) {
-      const row = add(rows, 'tr', '');
-      add(row, 'th', `TOP ${fmt(rank)}`).scope = 'row';
-      add(row, 'td', fmt(score));
-      if (hasRate) add(row, 'td', hourly == null ? '—' : fmt(hourly));
-      if (hasEstimate) add(row, 'td', projectedFinal == null ? '—' : fmt(projectedFinal));
+    const end = eventTimestamp(event?.endAt, event?.edition, event?.timeZone);
+    const key = [data.serverId, data.eventId, data.observedAt, end, en, tiers.length,
+      tiers.some(t => t.projectedFinal != null)].join('/');
+    if (!chart || chart.dataset.snapshot !== key) {
+      const section = document.createElement('section');
+      section.className = 'pr-point-cutoffs';
+      section.dataset.snapshot = key;
+      renderCutoffTrends(section, tiers, Date.parse(data.observedAt), end, en);
+      if (chart) chart.remove();
+      host.append(section);
     }
   }
   host.hidden = !host.childElementCount;

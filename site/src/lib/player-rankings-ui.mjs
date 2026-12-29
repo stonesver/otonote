@@ -273,8 +273,8 @@ export function installPlayerRankings(root) {
       ? (en ? 'Reward cutoffs are for this server.' : '奖励线为本服各档末位玩家当次采集的积分。')
         + (server === 'jp' ? '' : en ? ' Combined PT uses HMT, EN and KR. Its pace is measured between the last two updates confirmed on all three servers.'
           : '累计进度为港澳台、EN 和韩服合计，按最近两次三服均有增长的刷新间隔估算时速。')
-        + (en ? ' Cutoffs use the past hour’s pace. Final PT can exceed the last milestone.'
-          : '奖励线按近一小时内的平均增速估算，收官总 PT 可超过末档奖励门槛。')
+        + (en ? ' Cutoff estimates blend available trends over 1, 6 and 24 hours, with more weight on recent play near the end. Final PT can exceed the last milestone.'
+          : '收官线综合近 1、6、24 小时的可用趋势，临近结束时更看重近期增速。收官总 PT 可超过末档奖励门槛。')
       : type === 'total-music'
         ? (en?'Total scores and ordering come from the official total-score board. The attached public team is not a separate team for every song. Captures may cover only part of the ranking.':'总分与排序来自官方总分榜；附带队伍不代表每首歌曲各自的队伍。当前采集结果可能仅覆盖部分排名。')
         : (en?'Teams and power are saved with the highest score. Captured results may cover only part of the ranking.':'队伍与综合力为最高分成绩对应的游戏记录。当前采集结果可能仅覆盖部分排名。');

@@ -211,6 +211,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
   const music = rules.tables.LiveMusic.find(r => `music-${r._id}` === timeline.trackId);
   const missions = [1, 2, 3].map(i => music[`_gekisouMission${i}`]);
   const comboOnly = missions.every(m => m === 1);
+  const justOnly = missions.every(m => m === 3);
   const canSkipIdleFrames = !scenario.frames && (comboOnly || missions.every(m => m === 2));
   const taskComboFactor = missions.includes(1) && createGekisouComboFactor(rules);
   const rawRanges = timeline.gekisouRanges;
@@ -347,7 +348,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
     const reroll = grouped && missions.includes(2) &&
       preparedReplay.sections.every((s, i, all) => !i || preparedReplay.clock.indexAt(s.startMs) > all[i - 1].releaseFrame + 1) &&
       effects.every(e => !e.active || (e.missionType !== 2 ? !e.random : canRerollLuck(e, harmlessHealing)));
-    const reusable = grouped && (reroll || !randomSampling && (rankingOnly && comboOnly || missions.every(m => m === 3)));
+    const reusable = grouped && (reroll || !randomSampling && (rankingOnly && comboOnly || justOnly));
     const variable = reusable ? ordinarySkills.map(skill => skill.supportEffects.some(e =>
       (e.type === 3001 && !harmlessHealing || e.type === 12006 && !e.startup &&
         (changesGrade(e) || missions.includes(3) && e.targets.includes(6) && e.value !== 6)) && e.condition.active !== false)) : [];
@@ -363,9 +364,22 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
     const reuseHistory = reusable && (paired || Math.min(positions, changingSlots) <= 2);
     const shareOrders = !reuseHistory && rankingOnly && !comboOnly && stableLife && !scenario.frames && !randomSampling && !samplePlan && orders.length > 1;
     const settledCombo = rankingOnly && comboOnly && performanceInput && !eventAdapters.length && pipeline.context.id == null;
-    const segmentOrders = rankingOnly && (settledCombo || missions.every(m => m === 3)) &&
+    const segmentOrders = rankingOnly && (settledCombo || justOnly) &&
       !scenario.confirmationDelayFrames.some(Boolean) && (samplePlan?.length ?? orders.length) > 10;
+    // A damage-free JUST run keeps its ordinary combo across changes in
+    // window size. Only grade 6 can be added by the active task effects.
+    const fixedJust = justOnly && segmentOrders && reuseHistory && !changingSlots && harmlessHealing && !samplePlan &&
+      ordinarySkills.every(s => s.supportEffects.every(e => e.type !== 12006 ||
+        !changesGrade(e) && (!e.targets.includes(6) || e.value === 6))) &&
+      effects.every(e => !e.active || [13000, 13002, 13005, 4004, 2000, 2001].includes(e.definition._skillEffectType));
     let shared, perfectReplay, history;
+    if (fixedJust) {
+      fixedInput ??= prepareGekisouFixedInput(preparedReplay, preparedReplay.originalGrades, rules.tables.LiveComboScoreBonus);
+      const replay = replayGekisouFrames(rules, timeline, ranges, effects, scenario, scenario.seed, {
+        prepared: preparedReplay, eventDriven: true, eventFrames, fixedInput, fixedJust: true
+      });
+      history = { replay, skillLife: { get: () => maximumLife } };
+    }
     function run(order, seed, trace = false) {
       const cached = !trace && history;
       const segmented = (cached?.orders ?? shared)?.segmented;
@@ -477,15 +491,17 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
         }
         if (!event.groupNotes) return scoreSingleNote(event, factor);
         const rate = noteRate(factor, event.judgement);
-        let score = event.scores.get(rate);
+        // Rewinds and adjacent permutations usually repeat the last rate.
+        if (event.rate === rate) return event.score;
+        let score = event.scores?.get(rate);
         if (score === undefined) {
-          if (fixed && comboOnly) {
+          if (fixedJust || fixed && comboOnly) {
             if (!event.bases) {
               const bases = event.bases = [];
               noteParams.judgementFactorPercent = judgementPercent.get(event.judgement);
               for (const note of event.groupNotes) {
                 const view = comboViews[note.sectionIndex - 1];
-                noteParams.comboBonusFactor = view
+                noteParams.comboBonusFactor = !fixedJust && view
                   ? f32(note.comboFactor * taskComboFactor(gekisouTimingCombo(view.history, note.timeMs, view.length))) : note.comboFactor;
                 noteParams.noteFactorPercent = note.weight;
                 bases.push(fixedComboBase(noteParams));
@@ -496,8 +512,11 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
             score = 0;
             for (const note of event.groupNotes) score += scoreSingleNote(note, factor);
           }
-          event.scores.set(rate, score);
+          // A single precomputed base is cheaper to rescore than to index.
+          if (!event.bases || event.groupNotes.length > 1) (event.scores ??= new Map()).set(rate, score);
         }
+        event.rate = rate;
+        event.score = score;
         return score;
       }
       if (segmentOrders && plan?.scoreNotes?.fixedCombo && plan.segmented === undefined) {
@@ -507,7 +526,7 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
       const scoreReplay = replayScoreTimeline({ events: replay.events, commands, frameActions, frameRate: scenario.frameRate, clock: replay.clock, retainNotes: trace,
         scratch: trace ? null : scoreScratch, preparedNotes: cached?.group ? cached.group(commands) : inputs && groupLuck ? groupLuck(commands, luck?.converted) : plan?.scoreNotes ?? replay.scoreNotes,
         beforeInputs, scoreNote });
-      if (settledCombo) {
+      if (settledCombo || fixedJust) {
         const noteScore = scoreReplay.score - states.reduce((sum, s) => sum + s.rankingBonus, 0);
         return { noteScore, sections: states.map(s => ({ index: s.index, missionType: s.missionType, noteScore: s.noteScore,
           just: s.just, combo: s.maxCombo, luckPoints: s.luck.state.bonusPoints, perfectCount: s.perfectCount })) };
@@ -530,11 +549,11 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
           scoreNote(event, factor) {
             if (!event.groupNotes) return referenceNote(event, factor);
             const rate = noteRate(factor, event.judgement);
-            let score = event.scores.get(rate);
+            let score = event.scores?.get(rate);
             if (score === undefined) {
               score = 0;
               for (const note of event.groupNotes) score += referenceNote(note, factor);
-              event.scores.set(rate, score);
+              (event.scores ??= new Map()).set(rate, score);
             }
             return score;
           } });
@@ -589,6 +608,10 @@ export function createGekisouSongCalculator(rules, chart, { scenario: inputScena
         ...(includeTrace ? { slots: formation.slots,
           skillPlayback: playback([{ kind: 'explicit', order, seed, ...result }]) } : {}) };
     }
+    // The fixed history has already resolved every judgement. Its replay
+    // returns the ranking rows directly, including repeated section tuples.
+    if (fixedJust) return { power: formation.total.total, randomSampling,
+      rankingSamples: orders.map(order => run(order, scenario.seed)) };
     const batches = randomSampling ? scenario.batches : 1;
     const samples = [], sectionSums = ranges.map(() => ({ noteScore: 0, rankingBonus: 0, totalScore: 0, ordinaryReferenceScore: 0, combo: 0, currentCombo: 0, maxCombo: 0, just: 0, rawJust: 0, luckPoints: 0, perfectCount: 0, rank: 0 }));
     const rankCounts = ranges.map(()=>[0,0,0,0,0]);

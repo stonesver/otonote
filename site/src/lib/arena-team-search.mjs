@@ -2,7 +2,7 @@ import { createGridPairingFactory } from './scoring-rules/maximum-pairing.mjs';
 import { arenaComboCombinations, arenaLineupReplacements, arenaSlotReplacements, arenaSupportReplacements } from './arena-team-replacements.mjs';
 import { comboReference, comboScreenOrders, compareComboTeams, scoreComboSong, screenComboSeeds, scoreComboTeams, summarizeComboPool } from './arena-combo-comparison.mjs';
 import { applyArenaContext, arenaTeamMission } from '../../../packages/scoring/scoring-rules/arena-context.mjs';
-import { createArenaRankingSampler, extendArenaRanking, rankArenaCandidates } from '../../../packages/scoring/scoring-rules/arena-comparison.mjs';
+import { createArenaRankingSampler, extendArenaRanking } from '../../../packages/scoring/scoring-rules/arena-comparison.mjs';
 import { skillOrdersFor } from '../../../packages/scoring/scoring-rules/skill-order-sampling.mjs';
 import { createGekisouSongCalculator, createGekisouTeamResolver, gekisouOrderSeed } from './scoring-rules/gekisou-song-score.mjs';
 import { preparePlayerSamples, normalizePerformanceScenario } from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
@@ -254,7 +254,7 @@ function comboFinalists(extra, proposals, reserve) {
 // Power matching can change a counter's paired support. Expand the initial
 // winner before adding multi-window hands, so its direct swaps survive too.
 // Settle cheaper lineup changes before trying each unused JUST support.
-async function refineJust({ rules, input, seeds, songs, ranked, omitted, evaluate, yieldControl }) {
+async function refineJust({ rules, input, seeds, songs, ranked, bounds, omitted, evaluate, yieldControl }) {
   const power = createFormationCalculator(rules);
   const { policy, supports, windowTeams } = seeds;
   const seen = new Set([...seeds.candidates, ...windowTeams].map(c => c.id));
@@ -284,7 +284,7 @@ async function refineJust({ rules, input, seeds, songs, ranked, omitted, evaluat
     if (!proposals.length) continue;
     const batch = await evaluate(proposals, 'just-refine', 'full', ++round);
     omitted.push(...batch.omitted);
-    ranked = extendArenaRanking(ranked, batch.evaluated, songs);
+    ranked = extendArenaRanking(ranked, batch.evaluated, songs, bounds);
   }
   return ranked;
 }
@@ -406,8 +406,9 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
     }
     summarizeComboPool(ranked, summaries, reference.rooms);
   } else {
-    ranked = rankArenaCandidates(evaluated, summaries);
-    if (!fixedTeam) ranked = await refineJust({ rules, input, seeds, songs, ranked, omitted, evaluate, yieldControl });
+    const bounds = new WeakMap();
+    ranked = extendArenaRanking([], evaluated, summaries, bounds);
+    if (!fixedTeam) ranked = await refineJust({ rules, input, seeds, songs, ranked, bounds, omitted, evaluate, yieldControl });
   }
   const version = mission === 1 ? 8 : 5;
   return { version, sourceReleaseId: rules.sourceReleaseId, stage: context, songs: summaries, performance,

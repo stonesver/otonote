@@ -74,6 +74,57 @@ test('the same chart can be evaluated with new player inputs, room size and miss
   }
 });
 
+test('JUST reuses a chart across converters and cumulative scores without changing any of the 120 orders', () => {
+  const { rules, chart, draft } = fixture({ missions: [3, 3, 3], copies: 0 });
+  const { MemberCard, LiveSkillEffect, SupportCard } = rules.tables;
+  MemberCard[0]._liveSkillID = 2;
+  MemberCard[1]._liveSkillID = 4;
+  for (const effect of LiveSkillEffect) {
+    if (effect._liveSkillID === 2) effect._effectValue = 2000;
+    if (effect._liveSkillID === 4) effect._effectValue = 6000;
+  }
+  SupportCard[0]._gekisouSupportSkillId01 = 1;
+  for (const c of rules.tables.SkillCondition) if (c._conditionType === 1030) c._conditionValues = [1];
+  SupportCard.push({ ...SupportCard[1], _id: 6, _gekisouSupportSkillId01: 81 });
+  const converted = structuredClone(draft);
+  converted.slots[1].supportCardId = 'support-card-6';
+  // The second activation shares the first skill's end bucket. Repeated
+  // taps in a frame exercise charges and delayed cumulative commands.
+  chart.skillTimings = [1, 6, 23, 34, 45];
+  chart.feverRanges = [1, 23, 45].map(start => ({ start, end: start + 3 }));
+  chart.notes = chart.skillTimings.flatMap(start => [0, 50, 51, 200, 2200, 3100].map(offset =>
+    ({ ...chart.notes[0], id: `tap-${start}-${offset}`, tick: start * 1000 + offset })));
+  const options = { performanceScenario: { profile: 'ideal', timingBiasMs: 30 } };
+  const calculator = createGekisouSongCalculator(rules, chart, options);
+  const expected = [draft, converted].map(team =>
+    createGekisouSongCalculator(rules, chart, options).calculate(team, { includeRankingSamples: true }).rankingSamples);
+  assert.equal(expected[0].length, 120);
+  assert.ok(new Set(expected[0].map(sample => sample.noteScore)).size > 1);
+  assert.ok(expected[1][0].sections.some((section, i) => section.just > expected[0][0].sections[i].just));
+  for (const team of [draft, converted, draft]) {
+    assert.deepEqual(calculator.calculateRankingSamples(team).rankingSamples, expected[team === draft ? 0 : 1]);
+  }
+});
+
+test('JUST refreshes expanded grades and expires timed bonuses on a shared chart', () => {
+  const { rules, chart, draft } = fixture({ missions: [3, 3, 3], copies: 0 });
+  const { MemberCard, SupportCard } = rules.tables;
+  MemberCard[0]._gekisouSkillID = 1;
+  SupportCard.push({ ...SupportCard[0], _id: 6, _gekisouSupportSkillId01: 46 });
+  const expanded = structuredClone(draft);
+  expanded.slots[0].supportCardId = 'support-card-6';
+  chart.notes = [1000, 1300, 2890, 3100, 3200, 8000, 8200, 10200, 11900]
+    .map(tick => ({ ...chart.notes[0], id: 'tap-' + tick, tick }));
+  const options = { performanceScenario: { profile: 'ideal', timingBiasMs: 4 } };
+  const calculator = createGekisouSongCalculator(rules, chart, options);
+  const full = team => createGekisouSongCalculator(rules, chart, options)
+    .calculate(team, { includeRankingSamples: true }).rankingSamples;
+  const wide = full(expanded), ordinary = full(draft);
+  assert.ok(wide[0].sections[0].just > ordinary[0].sections[0].just);
+  for (const team of [expanded, draft, expanded])
+    assert.deepEqual(calculator.calculateRankingSamples(team).rankingSamples, team === expanded ? wide : ordinary);
+});
+
 test('LUCK tied leaders retain all free choices and the first constrained winner for each reference level', async () => {
   const { rules, chart } = fixture({ copies: 0 });
   const { MemberCard, SupportCard } = rules.tables;

@@ -503,6 +503,38 @@ test('trial lineup cache respects song type overrides and matches independent se
  assert.deepEqual(actual,await evaluateTrialChart(rules,request,second,second));
 });
 
+test('one trial batch shares only successful overlapping charts and evaluates each group separately',async()=>{
+ const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
+ const {rules,chart,draft}=fixture({missions:[3,1,2],copies:0});
+ const previous={self:globalThis.self,fetch:globalThis.fetch};
+ const messages=[],calls=[];
+ const url='/content/releases/'+'a'.repeat(24)+'/zh-CN/music-charts/'+chart.id+'.json';
+ const group={mode:'ordinary',tasks:[tasks[0]],charts:[{...chart,analysisDataUrl:url,segments:{}}]};
+ const settings={scope:'reference',draft,profile:'ideal'};
+ try{
+  globalThis.self={postMessage:message=>messages.push(message)};
+  globalThis.fetch=async key=>{
+   calls.push(key);
+   return calls.length===1?{ok:false}:{ok:true,json:async()=>chart};
+  };
+  await import('../src/lib/trial-worker.mjs?batch');
+  const run=async (task,laterUrls)=>{
+   await self.onmessage({data:{rules,group:{...group,tasks:[task]},settings,laterUrls}});
+   return messages.at(-1).report;
+  };
+  const later=new Set([url]);
+  assert.equal((await run(tasks[0],later)).failed,1);
+  const scored=await run(tasks[0],later);
+  const life=await run(tasks[15],new Set());
+  assert.deepEqual(calls,[url,url]);
+  assert.equal(scored.evaluations.length,1);
+  assert.equal(life.evaluations.length,1);
+  assert.notDeepEqual(life.evaluations[0].results[0].metrics,scored.evaluations[0].results[0].metrics);
+  await run(tasks[0]);
+  assert.deepEqual(calls,[url,url,url]);
+ }finally{globalThis.self=previous.self;globalThis.fetch=previous.fetch;}
+});
+
 test('worker replays every compatible chart once, including charts beyond the former six',async()=>{
  const {fixture}=await import('./fixtures/gekisou-skill-fixture.mjs');
  const {rules,chart,draft}=fixture({missions:[3,1,2],copies:0});
@@ -534,6 +566,14 @@ test('worker replays every compatible chart once, including charts beyond the fo
    assert.equal(results[0].team.selectedSongId,row.trackId);
    assert.equal(results[0].rounds.length,5);
   }
+  // A hit for the last chart must not move it ahead of equally easy charts.
+  const tied=charts.map(c=>({...c,level:20}));
+  const settings={scope:'charts',strategy:'easy'};
+  const last=tied.at(-1);
+  await self.onmessage({data:{rules,settings,group:{...group,charts:[last]},laterUrls:new Set([last.analysisDataUrl])}});
+  await self.onmessage({data:{rules,settings,group:{...group,charts:tied}}});
+  assert.deepEqual(messages.at(-1).report.pool.map(c=>c.id),tied.map(c=>c.id));
+  assert.equal(calls.length,2*charts.length);
  }finally{
   globalThis.self=previous.self;globalThis.fetch=previous.fetch;
  }

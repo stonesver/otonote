@@ -130,6 +130,31 @@ EN／韩服使用 `ournotes-arena-rankings-capture@.service`，配套两份具�
 
 手动 Global `shadow` 在预检中因行为依据缺失或变化而停止时，同一私有诊断目录中的 `arena-target.json` 记录原审核发布 ID、候选发布 ID 和候选清单摘要。按这两个 ID 核对同一组客户端探针的实测结果。再次续绑 Master 时保留最初审核的客户端身份。目标文件本身不提供行为依据。
 
+### Global 双版本离线回放
+
+用原审核 APK、候选 APK、本次目标文件和已核验的私有舞台复核包准备同一组用例。所有文件均保留在仓库外。输出目录须为新目录。
+
+```sh
+python3 -m tools.arena_replay --prior-apk "$PRIOR_APK" --candidate-apk "$CANDIDATE_APK" \
+  --apksig "$APKSIG_JAR" --target "$ARENA_TARGET" --bundle "$REVIEW_BUNDLE" \
+  --bundle-sha256 "$REVIEW_DIGEST" --output "$NEW_PRIVATE_DIR" --runner "$NATIVE_TEST_RUNNER"
+```
+
+未指定 `--runner` 时，只验签、核对发布身份并生成 `clients.json` 和 `probes.json`，返回 `blocked` 和非零退出码。用例覆盖赛季和场次起止秒、段位门槛两侧、每个基础 AP 组合。已审核每日奖励时再比较跨乐队的领取次数与重置边界。当前不支持附带道具奖励组的复核包。
+
+原生执行器须单独核验，具备相应版本和热更新的离线测试环境。它依次接收对应 APK 路径作为唯一参数，从标准输入读入 JSON 的 `binding` 与 `probes`，按顺序执行客户端逻辑，向标准输出返回 JSON。要求 `status` 为 `passed`，`binding` 对应实测输入，`results` 的分组和行数与用例一致。时间以 UTC 秒计。
+
+| 组 | 单条观测值 |
+| --- | --- |
+| `conditions` | 赛季 ID、场次 ID、属性、三段任务组成的六整数数组，无生效场次为 `null` |
+| `ranks` | 大段位、小段位、起始积分组成的三整数数组 |
+| `basePoints` | 基础 AP 整数 |
+| `rewards` | 当日剩余次数、下次重置 UTC 秒组成的两整数数组 |
+
+原始观测值分别保存在 `prior.json` 和 `candidate.json`。按 `differences.json` 的零起始行号定位差异，`result-hashes.json` 保存分组结果摘要。任一差异导致非零退出码。相同结果仍需核查执行器来源、替代范围和原始观测值，工具不自动更新复核包或触发发布。
+
+### 向已有快照补充舞台投影
+
 共享媒体内容可使用 `tools.recompute_published_rankings` 的受审补充入口，在原有完整库存核验、媒体身份核对、不可变写入回读与指针 CAS 流程中同时加入 `projection/arena.json`。必须额外提供 `--arena-review`、`--arena-master-root`、`--expected-arena-review-sha256` 三项；缺一即停止。复核文件的游戏发布身份、区服及 `masterVersion` 必须精确匹配当前公开 manifest 的 `releaseRecord.masterVersion`，表与图标仍逐项核对摘要，不在现有发布目录覆盖文件。
 
 使用新的私有工作目录，先不加 `--publish` 完成本地验证；审查生成投影和回执后，再以相同固定基线执行正式发布。并发指针变化会中止，保留原指针与所有旧媒体。这个补充流程不把复核文件复制到公共资源，不为未核验的新 Master 自动沿用旧条件。正常内容候选仍通过 `arenaReview` 显式绑定同版复核材料。

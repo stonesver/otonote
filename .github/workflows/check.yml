@@ -62,7 +62,7 @@ jobs:
           tests.test_jp_version_egress tests.test_jp_phone_remote
           tests.test_jp_phone_inputs tests.test_jp_remote_snapshot tests.test_read_spine_animations
           tests.test_export_immersive_scenes tests.test_r2_diagnostics tests.test_arena_rank
-          tests.test_r2_production_gate tests.test_r2_schedule tests.test_r2_trigger_schedule tests.test_r2_dispatch tests.test_arena_sync tests.test_arena_review_inputs -q
+          tests.test_r2_production_gate tests.test_r2_schedule tests.test_r2_trigger_schedule tests.test_r2_dispatch tests.test_arena_sync tests.test_arena_review_inputs tests.test_arena_replay -q
       - name: Client update compatibility across both editions
         run: python3 -m unittest tests.test_client_update_pipeline tests.test_client_compatibility tests.test_content_compatibility -q
       - name: R2 gateway compatibility

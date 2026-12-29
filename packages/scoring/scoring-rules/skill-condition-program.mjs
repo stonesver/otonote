@@ -1,6 +1,37 @@
+import { UnsupportedSkillMechanismError } from './skill-mechanism-error.mjs';
+
+export function isBandTarget(target) {
+  return target?._skillTargetType === 3 && Number.isInteger(target._bandID) && target._bandID > 0
+    && !target._characterID && !target._cardType && !target._tagID && !target._gekisouMissionType
+    && !target._liveMusicType && !target._liveSkillCategories?.length && !target._gekisouSkillCategories?.length
+    && (target._judgement == null || target._judgement === -1);
+}
+
+// Both ordinary and Gekisou eligibility use the same static facts. A song's
+// band is independent of its type, scoring tags and the equipped member.
+export function bandCondition(row, tables, draft, power) {
+  const ids = row._conditionTargetIDs;
+  const target = tables.SkillTarget.find(t => t._id === ids[0]);
+  if (row._conditionValues.length || ids.length !== 1 || typeof row._isPositive !== 'boolean'
+    || !isBandTarget(target)) {
+    throw new UnsupportedSkillMechanismError('Unsupported band condition ' + row._id);
+  }
+  if (row._conditionType === 3001) {
+    // A single pair is an optimistic seed for the reviewed stronger pure-band
+    // branch. A scored team always checks all five members, never supports.
+    const pure = draft.slots.every(slot => power.matchesTarget(power.card(slot.memberCardId, 'member'), target._id));
+    return pure === row._isPositive;
+  }
+  const bands = tables.LiveMusic.find(song => 'music-' + song._id === draft.selectedSongId)?._bandIDs;
+  if (!Array.isArray(bands) || bands.length > 1 || bands.some(id => !Number.isInteger(id) || id < 1)) {
+    throw new UnsupportedSkillMechanismError('Missing or unsupported song band for condition 4013');
+  }
+  return bands.includes(target._bandID) === row._isPositive;
+}
+
 /** Compile Master condition sets without losing OR-of-AND structure. The
  * caller supplies frame/event facts; predicates never inspect effect types. */
-export function compileSkillConditions(sets, tables, unsupported, limitReset = false) {
+export function compileSkillConditions(sets, tables, unsupported, limitReset = false, eligibility) {
   const target = (id, type) => {
     const row = tables.SkillTarget.find(r => r._id === id);
     if (!row) throw new Error(`Missing skill target ${id}`);
@@ -19,6 +50,10 @@ export function compileSkillConditions(sets, tables, unsupported, limitReset = f
         }
         if (c.type === 4011 && (c.value < 0 || c.value > 100)) throw new Error(`Invalid probability ${c.id}`);
         break;
+      case 3001: case 4013:
+        if (!eligibility) unsupported('condition role', c.type);
+        c.active = bandCondition(row, tables, eligibility.draft, eligibility.power);
+        return c;
       case 5000: c.targets = ids.map(id => target(id, 3)._bandID); break;
       case 7010: case 7020: c.targets = ids.map(id => target(id, 5)._gekisouMissionType); break;
       case 7013: case 7021: break;
@@ -37,6 +72,7 @@ export function compileSkillConditions(sets, tables, unsupported, limitReset = f
   function matches(c, ctx, random) {
     let value;
     switch (c.type) {
+      case 3001: case 4013: return c.active;
       case 2001: value = ctx.life >= c.value; break;
       case 5000: value = c.targets.includes(ctx.band); break;
       case 4011: return !random || ((random() < c.value / 100) === c.positive);
@@ -73,6 +109,7 @@ export function compileSkillConditions(sets, tables, unsupported, limitReset = f
     // can remove an effect before replay. All branches were still validated.
     possible({ band, life, dynamic }) {
       return !groups.length || groups.some(group => group.every(c => {
+        if (c.type === 3001 || c.type === 4013) return c.active;
         if (c.type === 5000) return c.targets.includes(band) === c.positive;
         if (c.type === 2001 && !dynamic) return (life >= c.value) === c.positive;
         return true;

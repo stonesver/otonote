@@ -120,43 +120,51 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   entry.chart=chart;
   return true;
  };
- const skillSignatures=new Map(),pairProfileIds=new Map(),pairSkills=new Map();
- const cardIndex=new Map(),memberPairs=new Map(),supportProfiles=[];
- for(const id of [...selection.inventory.memberCardIds,...selection.inventory.supportCardIds]){
-  cardIndex.set(id,cardIndex.size);memberPairs.set(id,new Map());
- }
- // Share the card-to-profile index across charts. An individual chart
- // still expands its own effects, cumulative caps and assignment costs.
- for(const memberCardId of selection.inventory.memberCardIds){
-  if(signal?.aborted)return finish(false,'cancelled');
-  for(const supportCardId of selection.inventory.supportCardIds){
-   const key=memberCardId+'|'+supportCardId;
-   const skill=songContext.resolveSkills({slots:[{memberCardId,supportCardId}],modifiers:draft.modifiers})[0];
-   const signature=JSON.stringify(skill.liveEffects);
-   let id=skillSignatures.get(signature);
-   if(id===undefined){
-    id=skillSignatures.size;skillSignatures.set(signature,id);pairSkills.set(key,skill);
+ const cardIndex=new Map(),profilesByBand=new Map();
+ for(const id of [...selection.inventory.memberCardIds,...selection.inventory.supportCardIds])cardIndex.set(id,cardIndex.size);
+ // Song-band support skills can change the duration of the same member skill.
+ // Share precomputed pairs only across songs with the same band assignment.
+ const prepareProfiles=async selectedSongId=>{
+  const signatures=new Map(),profileIds=new Map(),pairSkills=new Map();
+  const memberPairs=new Map(),supportProfiles=[];
+  for(const id of cardIndex.keys())memberPairs.set(id,new Map());
+  for(const memberCardId of selection.inventory.memberCardIds){
+   if(signal?.aborted)return null;
+   for(const supportCardId of selection.inventory.supportCardIds){
+    const key=memberCardId+'|'+supportCardId;
+    const skill=songContext.resolveSkills({selectedSongId,slots:[{memberCardId,supportCardId}],modifiers:draft.modifiers})[0];
+    const signature=JSON.stringify(skill.liveEffects);
+    let id=signatures.get(signature);
+    if(id===undefined){
+     id=signatures.size;signatures.set(signature,id);pairSkills.set(key,skill);
+    }
+    profileIds.set(key,id);
+    memberPairs.get(memberCardId).set(id,key);
+    memberPairs.get(supportCardId).set(id,key);
    }
-   pairProfileIds.set(key,id);
-   memberPairs.get(memberCardId).set(id,key);
-   memberPairs.get(supportCardId).set(id,key);
+   await yieldControl();
   }
-  await yieldControl();
- }
- for(const support of selection.inventory.supportCardIds){
-  for(const id of memberPairs.get(support).keys())supportProfiles.push([support,id]);
- }
- const profileIndex={memberPairs,supportProfiles};
+  for(const support of selection.inventory.supportCardIds){
+   for(const id of memberPairs.get(support).keys())supportProfiles.push([support,id]);
+  }
+  return {profileIds,pairSkills,profileIndex:{memberPairs,supportProfiles}};
+ };
  for(const candidate of [...candidates].sort((a,b)=>(a.seconds??Infinity)-(b.seconds??Infinity)||a.id.localeCompare(b.id))){
   if(signal?.aborted)return finish(false,'cancelled');
   const next={...draft,selectedSongId:candidate.trackId,selectedDifficulty:candidate.difficulty};
   const resolved={...selection,draft:next};
   const key=eventCandidateKey(rules,next,options.inventory,options.scope,[],true,input.constraints??{});
+  const music=rules.tables.LiveMusic.find(r=>`music-${r._id}`===candidate.trackId);
   let group=groups.get(key);
   if(!group){
-   group={entries:[],resolved,merged:new Map(),transferred:new Set()};groups.set(key,group);
+   const bandKey=JSON.stringify(music._bandIDs);
+   if(!profilesByBand.has(bandKey)){
+    const profiles=await prepareProfiles(candidate.trackId);
+    if(!profiles)return finish(false,'cancelled');
+    profilesByBand.set(bandKey,profiles);
+   }
+   group={entries:[],resolved,profiles:profilesByBand.get(bandKey),merged:new Map(),transferred:new Set()};groups.set(key,group);
   }
-  const music=rules.tables.LiveMusic.find(r=>`music-${r._id}`===candidate.trackId);
   const grades=new Map(rules.tables.LiveScoreRank.filter(r=>r._group===music._liveScoreRankGroup).map(r=>[r._liveScoreRank,r._requiredScore]));
   const entry={candidate,chart:null,resolved,cacheDraft:next,song:null,bound:null,grades,envelopes:new Map(),group};
   if(!individualProofs&&!await loadEntry(entry))return finish(false,'chart_identity_mismatch');
@@ -173,7 +181,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  const songFor=entry=>entry.song??=calculatorFor(entry,'full');
  const fullFor=entry=>entry.evaluator??=createCandidateEvaluator({rules,chart:entry.chart,objective:'expected_song_score'},
   {calculator:formation,song:songFor(entry)});
- const boundFor=entry=>entry.bound??=createOrdinaryScoreBound({song:songFor(entry),pairSkills,profileIds:pairProfileIds,profileIndex,legacyFactor:Infinity,input:entry.resolved,metric:input.basis,bonusConstraintBound:true});
+ const boundFor=entry=>entry.bound??=createOrdinaryScoreBound({song:songFor(entry),...entry.group.profiles,legacyFactor:Infinity,input:entry.resolved,metric:input.basis,bonusConstraintBound:true});
  const releaseEntry=entry=>{entry.evaluator=null;entry.screenEvaluator=null;entry.bound=null;entry.song=null;entry.envelopes.clear();};
  const byId=new Map(entries.map(e=>[e.candidate.id,e]));
  const seedEntry=row=>byId.get(row.song?.id)??(allowForeignSeeds?entries[0]:null);
@@ -232,7 +240,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  };
  // Blended envelopes use the same required cards and skill categories as
  // their components. Cache each category once, including during tightening.
- const gainCount=skillSignatures.size*(input.basis==='minimumScore'?6:1);
+ const gainCount=Math.max(...[...profilesByBand.values()].map(p=>p.pairSkills.size))*(input.basis==='minimumScore'?6:1);
  const mergedFor=(group,charts,rank,state,witness)=>{
   const members=input.basis==='minimumScore'?[...state.memberRequired].sort():[];
   const envelopes=charts.map(e=>envelopeFor(e,rank,members,witness,state.supportRequired));
@@ -381,7 +389,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
    const key=member+'|'+support;
    return {key,member,support,character,weight:0,base:weights.pair(member,slot,support)-music,
     memberIndex:cardIndex.get(member),supportIndex:cardIndex.get(support),
-    profile:pairProfileIds.get(key),bonus:pairBonus({member,support})};
+    bonus:pairBonus({member,support})};
   });
   pairRows.set(member,row);
   onProgress({phase:'pair_weights',stage:'准备配对能力',completed:pairRows.size,total:memberCardIds.length});
@@ -420,6 +428,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
    if(group.entries.some(entry=>!perChart.has(entry.candidate.id)))return finish(false,'missing_chart_seed');
   }
   const baseInput=group.resolved;
+  for(const row of pairRows.values())for(const edge of row)edge.profile=group.profiles.profileIds.get(edge.key);
   const music=new Map(memberCardIds.map(member=>[member,musicPower(memberSlot(baseInput.draft,member))]));
   const incumbentLeaders=[...new Set(rows.filter(row=>group.entries.some(e=>e.candidate.id===row.song.id)).map(row=>row.draft.slots[2].memberCardId))];
   const leaderPriority=leader=>{const index=incumbentLeaders.indexOf(leader);return index<0?Infinity:index;};

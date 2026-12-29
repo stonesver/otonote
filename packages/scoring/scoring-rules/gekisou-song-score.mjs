@@ -166,7 +166,7 @@ export function createGekisouTeamResolver(rules, eventAdapters = []) {
   return (draft, missions, { dynamic, mutedCardId, reuse }) => {
     const formation = powerCalculator.calculate(draft);
     const growth = draft.modifiers?.growth;
-    const key = reuse && !mutedCardId && JSON.stringify([dynamic, missions, draft.slots.map(({ memberCardId, supportCardId }) =>
+    const key = reuse && !mutedCardId && JSON.stringify([draft.selectedSongId, dynamic, missions, draft.slots.map(({ memberCardId, supportCardId }) =>
       [memberCardId, supportCardId, growth?.[memberCardId], growth?.[supportCardId]])]);
     if (key && key === lastKey) return { formation, ...lastSkills };
     const perfect = perfectSkills(draft, mutedCardId), just = justSkills(draft, mutedCardId);

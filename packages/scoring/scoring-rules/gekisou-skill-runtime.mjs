@@ -27,7 +27,8 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
       if (![1, 2].includes(definition._skillTriggerType)) unsupported('trigger type', definition._skillTriggerType);
       if (effect.phase !== 2) unsupported('phase', effect.phase);
       const programs = Object.fromEntries(Object.entries(effect.conditions).map(([key, sets]) =>
-        [key, compileSkillConditions(sets, rules.tables, unsupported, key === '_effectExecuteLimitResetConditionGroup')]));
+        [key, compileSkillConditions(sets, rules.tables, unsupported, key === '_effectExecuteLimitResetConditionGroup',
+          key === '_skillConditionGroup' ? { draft, power } : null)]));
       const sustainedCombo = programs._skillTriggerConditionGroup.comboThreshold &&
         definition._skillTriggerType === 2 && !definition._activationTimeSecond &&
         !definition._effectExecuteLimitCount && !definition._effectLimitCount &&

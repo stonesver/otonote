@@ -11,6 +11,11 @@ from tools.review_snapshot import item_signatures
 
 
 def remote_items(bucket, pointer, region):
+    localized = remote_items_by_locale(bucket, pointer, region)
+    return localized['en'] | localized['zh-CN']
+
+
+def remote_items_by_locale(bucket, pointer, region):
     raw = bucket.get(pointer['manifest'].lstrip('/'))[0]
     manifest = parse_manifest(raw, pointer, pointer['manifest'].split('/')[3], region)
     result = {}
@@ -23,7 +28,7 @@ def remote_items(bucket, pointer, region):
             if data is None or digest(data[0]) != record['sha256']:
                 raise ValueError('review projection differs from its manifest')
             return json.loads(data[0])
-        result.update(item_directory(doc('catalog.json'), doc('game-modes.json'), doc('story-library.json')))
+        result[locale] = item_directory(doc('catalog.json'), doc('game-modes.json'), doc('story-library.json'))
     return result
 
 

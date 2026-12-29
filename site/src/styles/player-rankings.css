@@ -683,11 +683,145 @@
   stroke-width: 2.5px;
 }
 
-.pr-point-cutoffs h3 {
-  justify-content: space-between;
+.pr-point-summary .pr-point-cutoffs {
+  flex-basis: 100%;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
 }
 
-.pr-point-cutoffs > div {
+.pr-cutoff-header,
+.pr-cutoff-time {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.pr-cutoff-header {
+  flex-wrap: wrap;
+}
+
+.pr-cutoff-header h3 {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--theme-text);
+}
+
+.pr-cutoff-body {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 32px;
+}
+
+.pr-cutoff-graph {
+  flex: 1.25 1 340px;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px;
+  margin: 10px 6px 0 0;
+}
+
+.pr-cutoff-graph p {
+  grid-column: 1 / -1;
+  text-align: center;
+}
+
+.pr-cutoff-scale {
+  display: flex;
+  flex-direction: column;
+  align-items: end;
+  justify-content: space-between;
+  line-height: 0;
+}
+
+.pr-cutoff-time {
+  grid-column: 2;
+}
+
+.pr-cutoff-plot {
+  position: relative;
+  height: 144px;
+  border-block: 1px solid var(--pr-line);
+  background: linear-gradient(var(--theme-border-soft) 1px, transparent 1px) 0 0 / 100% var(--grid-step);
+}
+
+.pr-cutoff-plot[role="slider"] {
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.pr-cutoff-plot:focus-visible {
+  outline: 2px solid var(--theme-focus);
+  outline-offset: 4px;
+}
+
+.pr-cutoff-plot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  pointer-events: none;
+}
+
+.pr-cutoff-plot path {
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.25;
+}
+
+.is-forecast .pr-cutoff-plot path {
+  stroke-dasharray: 5 5;
+}
+
+.pr-cutoff-plot i {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: currentColor;
+  box-shadow: 0 0 0 1px var(--pr-panel);
+  pointer-events: none;
+}
+
+.pr-cutoff-guide {
+  position: absolute;
+  inset-block: 0;
+  border-left: 1px dashed var(--pr-muted);
+  pointer-events: none;
+}
+
+.pr-cutoff-guide > div {
+  position: absolute;
+  top: 50%;
+  left: 6px;
+  transform: translateY(-50%);
+  padding: 6px 9px;
+  background: var(--pr-panel);
+  border: 1px solid var(--pr-line);
+  border-radius: var(--ds-radius-sm);
+  box-shadow: var(--theme-shadow);
+  white-space: nowrap;
+}
+
+.pr-cutoff-guide.is-left > div {
+  left: auto;
+  right: 6px;
+}
+
+.pr-cutoff-guide > div > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pr-cutoff-values {
+  flex: 1 1 360px;
+  min-width: 0;
   overflow-x: auto;
 }
 
@@ -695,11 +829,10 @@
   width: 100%;
   border-collapse: collapse;
   white-space: nowrap;
-  text-align: right;
 }
 
 .pr-point-cutoffs :is(th, td) {
-  padding: 3px 0 3px 8px;
+  padding: 4px 0 4px 6px;
   font: inherit;
   text-align: right;
 }
@@ -710,13 +843,84 @@
 }
 
 .pr-point-cutoffs tbody tr {
-  border-top: 1px solid var(--pr-line);
+  border-top: 1px solid var(--theme-border-soft);
 }
 
-.pr-point-cutoffs td:first-of-type {
+.pr-point-cutoffs th button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 5px;
+  border: 0;
+  background: transparent;
+  color: var(--tier);
+  font: inherit;
+  font-weight: 700;
+  border-radius: var(--ds-radius-sm);
+  cursor: pointer;
+}
+
+.pr-point-cutoffs th button::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.pr-point-cutoffs th button:is(:hover, [aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--tier) 12%, transparent);
+}
+
+.pr-point-cutoffs th button:focus-visible {
+  outline-offset: -2px;
+}
+
+.pr-point-cutoffs td:first-of-type,
+.pr-point-cutoffs .pr-cutoff-estimate {
   font-size: 14px;
   font-weight: 700;
   color: var(--theme-text);
+}
+
+.pr-point-cutoffs .pr-cutoff-estimate {
+  color: var(--tier);
+}
+
+@media (max-width: 520px) {
+  .pr-point-cutoffs .ui-segmented > button {
+    padding-inline: 6px;
+    min-height: 30px;
+  }
+
+  .pr-point-cutoffs th button {
+    padding-inline: 2px;
+    gap: 4px;
+  }
+
+  .pr-point-cutoffs td:first-of-type,
+  .pr-point-cutoffs .pr-cutoff-estimate {
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 359px) {
+  .pr-point-summary:not([hidden]) {
+    padding-inline: 6px;
+  }
+
+  .pr-point-cutoffs :is(th, td) {
+    padding-left: 3px;
+  }
+
+  .pr-point-cutoffs th button {
+    padding-inline: 0;
+  }
+
+  .pr-cutoff-guide > div {
+    padding: 4px;
+  }
 }
 
 .player-rankings[data-point-board] .pr-row {

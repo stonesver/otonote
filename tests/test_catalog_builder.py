@@ -308,6 +308,16 @@ class CatalogBuilderTest(unittest.TestCase):
         )
         self.assertEqual(classify_kind("opaque_name"), "other")
 
+    def test_gacha_banners_survive_the_generic_extra_limit(self) -> None:
+        banners = [
+            {"source_file": Path(f"banner-{i}.png"), "name": f"banner_{i}", "kind": "banner",
+             "container_path": f"Assets/AddressableResources/Gacha/Banner/banner_{i}.png"}
+            for i in range(53)
+        ]
+        other = dict(banners[0], source_file=Path("other.png"), container_path="Assets/Other/banner.png")
+        self.assertEqual(select_catalog_records([*banners, other]), banners)
+        self.assertEqual(select_catalog_records([other, *banners], extra_limit=0), banners)
+
     def test_selects_functional_card_taxonomy_assets_without_extra_limit(self) -> None:
         records = [
             {

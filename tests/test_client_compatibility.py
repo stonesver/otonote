@@ -126,6 +126,19 @@ class ProductionCliTests(unittest.TestCase):
             self.assertEqual(refresh.call_count, 2)
         self.assertFalse((self.root/'state.json').exists())
 
+    def test_private_compiler_log_locates_unclassified_failure_without_raw_error(self):
+        from tools import release_candidates
+        stderr = io.StringIO()
+        with (patch.dict(os.environ, REGION='global'),
+              patch.object(sys, 'argv', ['compile', '--output', str(self.root/'out'), '--keep-failed']),
+              patch.object(release_candidates, 'build_candidates', side_effect=ValueError('private-secret')),
+              redirect_stderr(stderr)):
+            self.assertEqual(release_candidates.main(), 1)
+        self.assertRegex(stderr.getvalue(), r'ValueError.*release_candidates\.py:\d+')
+        self.assertNotIn('private-secret', stderr.getvalue())
+        self.assertNotIn(str(release_candidates.ROOT), stderr.getvalue())
+        self.assertEqual(json.loads(self.child.read_text()), {'status': 'blocked', 'region': 'global'})
+
     def test_compiler_subprocess_reaches_jp_producer_without_exposing_the_error(self):
         # Inject only the failing compiler operation, keeping the CLI and process boundary.
         script = """

@@ -15,6 +15,7 @@ export function inspectPublishedSkillsCompatibility(rules, catalog) {
   const resolvers = [createFormalSkillResolver(rules), createFormalSkillResolver(rules, { judgement: 6 }),
     createFormalSkillResolver(rules, { dynamic: true })];
   const power = createFormationCalculator(rules);
+  const selectedSongId = rules.tables.LiveMusic.length ? 'music-' + rules.tables.LiveMusic[0]._id : null;
   const issues = [], pending = new Map(), seen = new Set();
   let checks = 0, leaderChecks = 0;
 
@@ -58,7 +59,7 @@ export function inspectPublishedSkillsCompatibility(rules, catalog) {
   function check(memberCardId, supportCardId, level) {
     checks++;
     const growth = { [memberCardId]: { rank: level, skillLevel: level, gekisouSkillLevel: level }, [supportCardId]: { rank: level } };
-    const draft = { slots: [{ memberCardId, supportCardId }], modifiers: { growth } };
+    const draft = { selectedSongId, slots: [{ memberCardId, supportCardId }], modifiers: { growth } };
     function probe(ref = null) {
       if (!ref || !ref.family.startsWith('Gekisou')) {
         for (const resolve of resolvers) resolve(draft, null, ref);

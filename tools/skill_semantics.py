@@ -14,7 +14,7 @@ from analysis.build_skill_semantics_inventory import (
 # can have compound keys and are not part of a skill's meaning.
 SKILL_TABLES = set(FAMILIES) | {f + 'Effect' for f in FAMILIES} | {
     'SkillConditionSet', 'SkillCondition', 'SkillTarget', 'SkillCumulativeCondition',
-    'SkillEffectSetting', 'MemberCard', 'SupportCard', 'SupportCardRank',
+    'SkillEffectSetting', 'MemberCard', 'SupportCard', 'SupportCardRank', 'Character',
 }
 
 

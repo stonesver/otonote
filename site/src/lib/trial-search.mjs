@@ -32,7 +32,7 @@ function justSeed(rules,input,durationMs){
   return (slot,member)=>{
     const a=slot.memberCardId,b=slot.supportCardId+':'+bands.get(member._characterID);
     if(!cache.has(a)||!cache.has(b)){
-      const effects=compileGekisouEffects(rules,{slots:[slot],modifiers:input.draft.modifiers},false,[3],power);
+      const effects=compileGekisouEffects(rules,{...input.draft,slots:[slot]},false,[3],power);
       let count=0,utility=0;
       for(const e of effects){
         if(!e.active)continue;
@@ -66,7 +66,7 @@ function focusFor(rules,input,tasks,excluded,just,row,score,pairFeatures=new Map
   function features(slot){
     const member=power.card(slot.memberCardId,'member'),support=power.card(slot.supportCardId,'support');
     const skills=[members.get(member._gekisouSkillID),supports.get(support._gekisouSupportSkillId01),supports.get(support._gekisouSupportSkillId02)];
-    const effects=resolve({slots:[slot],modifiers:input.draft.modifiers})[0].supportEffects;
+    const effects=resolve({...input.draft,slots:[slot]})[0].supportEffects;
     const recovery=effects.reduce((sum,e)=>sum+(e.type===3001&&e.active?e.value:0),0);
     // For this seed prioritize guard duration (in tenths of a second),
     // breaking ties by total recovery and then power.
@@ -249,7 +249,7 @@ function converterEffects(rules,input,missions,task){
   return edge=>{
     // Effects depend on the pair, growth and chart, not the skill order.
     if(!converters.has(edge.key)){
-      const draft={slots:[{memberCardId:edge.member,supportCardId:edge.support}],modifiers:input.draft.modifiers};
+      const draft={...input.draft,slots:[{memberCardId:edge.member,supportCardId:edge.support}]};
       const ordinary=resolve(draft)[0].supportEffects.filter(v=>helpsTrialJudgement(task,v));
       let combo,interval=0,expand=0;
       try{
@@ -450,7 +450,7 @@ export function createTrialEvaluator(rules,request){
     pipeline??=createEventPipeline(rules,request.mode==='trial'
       ?{id:request.tasks[0].eventId,sourceReleaseId:rules.sourceReleaseId}:null,eventAdapters);
     const song=pipeline.apply('song_context',music.get(row.trackId));
-    const key=JSON.stringify([song._musicType,song._bestMusicTagIDs,row.justDurationMs,
+    const key=JSON.stringify([song._musicType,song._bestMusicTagIDs,song._bandIDs,row.justDurationMs,
       coverage?[song._gekisouMission1,song._gekisouMission2,song._gekisouMission3].sort():null]);
     return evaluateTrialChart(rules,request,row,chart,{pairCache,pairFeatures,lineups,key,timeline,resolveTeam,eventAdapters});
   };

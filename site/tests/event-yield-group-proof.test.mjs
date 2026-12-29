@@ -176,3 +176,30 @@ test('fixed members use the actual cumulative leader count across every support 
   assert.equal(proof.results[0].minimumScore,song.calculate(proof.results[0].draft).minimumScore);
  }
 });
+
+test('identical type and tags do not merge different song-band skill profiles',async()=>{
+ const f=eventYieldOracleFixture(),t=f.rules.tables;
+ const music=t.LiveMusic.find(row=>row._id===100038);
+ music._bandIDs=[2];
+ t.LiveMusic.push({...music,_id:900001,_bandIDs:[1]});
+ t.LiveMusicScore.push({...t.LiveMusicScore.find(r=>r._id===10003803),_id:90000103});
+ const second={...f.chart,id:'music-chart-90000103',trackId:'music-900001'};
+ const candidates=[f.candidate,{...f.candidate,id:second.id,trackId:second.trackId}];
+ t.SkillCondition.push({_id:993,_conditionType:4013,_conditionValues:[],_conditionTargetIDs:[3],_isPositive:true});
+ t.SkillConditionSet.push({_id:993,_group:993,_conditionIds:[993]});
+ for(const e of t.LiveSkillEffect)e._activationTimeSecond=0.5;
+ t.SupportCard[0]._supportSkillId01=993;
+ t.SupportSkillEffect.push({...t.SupportSkillEffect[0],_id:993,_supportSkillID:993,_skillConditionGroup:993,_effectValue:6000});
+ const constraints={leaderId:'member-card-3',lockedPairs:f.draft.slots};
+ const input={...f,mode:'ordinary',basis:'expectedScore',liveBoost:1,includeChallenge:false,constraints};
+ const initialRows=candidates.map(song=>({draft:{...f.draft,selectedSongId:song.trackId},song,orderCount:120,reward:{mode:'ordinary'},total:{badges:0,eventPoints:0}}));
+ const proof=await proveEventYieldGroups({rules:f.rules,eventId:1,input,candidates,goal:'badges',individualProofs:true,
+   initialRows,loadChart:async c=>c.id===second.id?second:f.chart,getScoreCache:async()=>new Map()});
+ assert.equal(proof.proven,true);
+ assert.equal(proof.stats.groups,2);
+ for(const chart of [f.chart,second]){
+  const row=proof.results.find(r=>r.song.id===chart.id);
+  assert.equal(row.expectedScore,createFormalSongCalculator(f.rules,chart).calculate(row.draft).expectedScore);
+ }
+ assert.notEqual(proof.results[0].expectedScore,proof.results[1].expectedScore);
+});

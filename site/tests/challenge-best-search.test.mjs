@@ -10,7 +10,7 @@ import {createFormalSongCalculator} from '../../packages/scoring/scoring-rules/f
 import {createFormalSkillResolver} from '../../packages/scoring/scoring-rules/formal-skills.mjs';
 import {createOrdinaryScoreBound} from '../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
 import {maximumPairing,partitionPairing} from '../../packages/scoring/scoring-rules/maximum-pairing.mjs';
-import {compilePairingModels,draftFromPairing} from '../src/lib/inventory-optimizer.mjs';
+import {compilePairingModels,draftFromPairing,optimizeInventory} from '../src/lib/inventory-optimizer.mjs';
 import {resolveSearchInput} from '../../packages/scoring/scoring-rules/formation-input.mjs';
 import {createBonusConstrainedScoreEnvelopeBound} from '../../packages/scoring/scoring-rules/bonus-constrained-score-bound.mjs';
 import {calculateFormalNoteCore} from '../../packages/scoring/scoring-rules/formal-note-core.mjs';
@@ -259,6 +259,66 @@ test('conditional leader uses the attainable member count before enumerating sup
   const result=await optimizeChallenge({...f,objective,constraints:{leaderId:'member-card-3'},maxEvaluations:100});
   assert.equal(result.certifiedSearch.bestProven,true,JSON.stringify(result.certifiedSearch));
   assert.equal(result.results[0].value,maxima[metric]);
+ }
+});
+
+test('other-bandmate count excludes the leader but all five slots can benefit',()=>{
+ const {rules,draft}=fixture(),t=rules.tables;
+ t.MemberCard.find(m=>m._id===3)._leaderSkillID=991;
+ const count={_id:991,_skillCumulativeConditionType:3001,_conditionValues:[1],_conditionTargetIDs:[3],_maxCumulativeCount:4};
+ t.SkillCumulativeCondition.push(count);
+ t.LeaderSkillEffect.push({_id:991,_leaderSkillID:991,_level:1,_skillEffectType:1500,_effectValue:725,
+   _skillConditionGroup:0,_skillCumulativeConditionID:991,_skillTargetIDs:[]},
+   {_id:992,_leaderSkillID:991,_level:1,_skillEffectType:1000,_effectValue:700,
+   _skillConditionGroup:0,_skillCumulativeConditionID:0,_skillTargetIDs:[9]});
+ const power=createFormationCalculator(rules);
+ for(let n=0;n<=4;n++){
+  for(const [index,id] of [1,2,4,5].entries())t.Character.find(c=>c._id===id)._bandID=index<n?1:2;
+  const exact=power.calculate(draft);
+  for(const [i,slot] of exact.slots.entries()){
+   const attribute=i===2?700:0;
+   assert.deepEqual(slot.ratesBP.leader,Array(3).fill(725*n+attribute));
+   assert.deepEqual(power.calculateSlotUpperBound(draft,i).ratesBP.leader,Array(3).fill(725*4+attribute));
+  }
+  assert.equal(createEventTeamScoreUpper({teamScoreUpper:p=>p},power,draft)(draft),exact.total.total);
+ }
+ count._conditionTargetIDs=[9];
+ assert.throws(()=>power.calculate(draft),/Unsupported leader cumulative/);
+ count._conditionTargetIDs=[3];count._maxCumulativeCount=5;
+ assert.throws(()=>power.calculate(draft),/Unsupported leader cumulative/);
+});
+
+test('ordinary and challenge searches resolve mixed bands on the final roster and bound either skill branch',async()=>{
+ const f=fixture(),{rules,draft,inventory,chart}=f,t=rules.tables;
+ t.LiveMusic.find(m=>m._id===100038)._bandIDs=[1];
+ t.MemberCard.find(m=>m._id===3)._leaderSkillID=991;
+ t.SkillCumulativeCondition.push({_id:991,_skillCumulativeConditionType:3001,_conditionValues:[1],_conditionTargetIDs:[3],_maxCumulativeCount:4});
+ t.LeaderSkillEffect.push({_id:991,_leaderSkillID:991,_level:1,_skillEffectType:1500,_effectValue:650,
+   _skillConditionGroup:0,_skillCumulativeConditionID:991,_skillTargetIDs:[]});
+ // A stronger mixed branch catches optimistic single-pair assumptions.
+ for(const [id,type,positive] of [[991,3001,true],[992,3001,false],[993,4013,true]]){
+  t.SkillCondition.push({_id:id,_conditionType:type,_conditionValues:[],_conditionTargetIDs:[3],_isPositive:positive});
+  t.SkillConditionSet.push({_id:id,_group:id,_conditionIds:[id]});
+ }
+ t.MemberCard.find(m=>m._id===3)._liveSkillID=991;
+ for(const id of [991,992])t.LiveSkillEffect.push({...t.LiveSkillEffect[0],_id:id,_liveSkillID:991,
+  _skillConditionGroup:id,_effectValue:id===991?1000:30000});
+ t.SupportCard.find(s=>s._id===3)._supportSkillId01=993;
+ t.SupportSkillEffect.push({...t.SupportSkillEffect[0],_id:993,_supportSkillID:993,_skillConditionGroup:993,_effectValue:1800});
+ const constraints={leaderId:'member-card-3',lockedPairs:draft.slots.slice(0,4)};
+ const options={...f,scope:'owned',constraints,objective:'maximum_song_score',topN:1,maxEvaluations:0};
+ const event=createEventEfficiency({tables:t,sourceReleaseId:rules.sourceReleaseId,eventId:1});
+ for(const challenge of [false,true]){
+  const song=createFormalSongCalculator(rules,chart,{eventAdapters:challenge?[event.challengeAdapter(rules)]:[]});
+  const scores=inventory.memberCardIds.slice(4).map(id=>{
+   const d=structuredClone(draft);d.slots[4].memberCardId=id;
+   if(challenge)d.modifiers.event={id:1,sourceReleaseId:rules.sourceReleaseId};
+   return song.calculate(d).maximumScore;
+  });
+  assert.ok(scores[1]>scores[0]);
+  const result=await (challenge?optimizeChallenge(options):optimizeInventory(options));
+  assert.ok(challenge?result.certifiedSearch.bestProven:result.topNComplete);
+  assert.equal(result.results[0].value,Math.max(...scores));
  }
 });
 

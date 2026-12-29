@@ -97,9 +97,9 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
   for (const memberCardId of input.inventory.memberCardIds) {
     let max = 0;
     for (const supportCardId of input.inventory.supportCardIds) {
-      const skill = resolver({ slots: [{ memberCardId, supportCardId }], modifiers: input.draft.modifiers })[0];
+      const skill = resolver({ selectedSongId: input.draft.selectedSongId, slots: [{ memberCardId, supportCardId }], modifiers: input.draft.modifiers })[0];
       pairSkills.set(`${memberCardId}|${supportCardId}`, skill);
-      max = Math.max(max, skill.liveEffects.filter(e=>e.active).reduce((n,e)=>n+Math.abs(Math.fround(Math.floor(Math.fround(e.rate*100000))/100000)),0));
+      max = Math.max(max, skill.liveEffects.filter(e=>e.active||e.formationDependent).reduce((n,e)=>n+Math.abs(Math.fround(Math.floor(Math.fround(e.rate*100000))/100000)),0));
     }
     maxima.push(max); await yieldControl();
     if (signal?.aborted) return { results: seeds, optimality: 'incomplete', searchStatus: 'cancelled', evaluated: 0 };

@@ -53,6 +53,7 @@ OPS = {
 PREDICATES = {
     1020: 'effective_judgement_at_most', 1030: 'effective_judgement_interval',
     2001: 'life_at_least', 3000: 'formation_has_matching_member',
+    3001: 'entire_formation_matches_band', 4013: 'song_matches_band',
     4010: 'paired_member_skill_activation', 4011: 'random_chance_percent',
     5000: 'paired_member_band_matches', 7000: 'lottery_result_equals',
     7005: 'current_task_combo_at_least', 7010: 'section_entry',
@@ -152,12 +153,14 @@ class Inventory:
                     issues.add(f'missing_condition:{id_}'); predicates.append({'sourceId': id_, 'unresolved': True}); continue
                 typ, vals, ids = c['_conditionType'], c['_conditionValues'], c['_conditionTargetIDs']
                 pred = PREDICATES.get(typ)
+                if typ in (3001, 4013) and self.version != 'global-1.4.0-132':
+                    pred = None
                 if not pred:
                     issues.add(f'unknown_condition:{typ}')
                 if pred and ((typ in [1030, 2001, 4011, 7000, 7005] and len(vals) != 1)
                              or (typ not in [1030, 2001, 4011, 7000, 7005] and vals)):
                     issues.add(f'condition_parameter_semantics:{typ}')
-                expected_targets = {1020: 4, 1030: 4, 3000: 3, 5000: 3, 7010: 5, 7020: 5}
+                expected_targets = {1020: 4, 1030: 4, 3000: 3, 3001: 3, 4013: 3, 5000: 3, 7010: 5, 7020: 5}
                 selectors = self.targets(ids, issues)
                 if pred and ids and (typ not in expected_targets or any(
                         x.get('raw', {}).get('_skillTargetType') != expected_targets[typ] for x in selectors['selectors'])):
@@ -177,6 +180,10 @@ class Inventory:
             issues.add(f'missing_cumulative:{id_}'); return {'sourceId': id_, 'unresolved': True}
         typ = c['_skillCumulativeConditionType']
         source = {1000: 'effective_judgements', 3000: 'matching_formation_members', 7001: 'current_task_combo'}.get(typ)
+        if typ == 3001 and family == 'LeaderSkill' and self.version == 'global-1.4.0-132':
+            source = 'matching_members_except_leader'
+            if c['_conditionValues'] != [1] or c['_maxCumulativeCount'] != 4:
+                issues.add('leader_cumulative_parameters')
         if not source:
             issues.add(f'unknown_cumulative:{typ}')
         if typ == 3000 and c['_conditionValues'] != [1]:
@@ -211,6 +218,12 @@ class Inventory:
             else:
                 issues.add('leader_cumulative_required')
         conditions = [p for program in programs.values() for g in program['anyOf'] for p in g['allOf']]
+        if cumulative and cumulative.get('code') == 3001:
+            match = programs['eligibility']['anyOf']
+            band = single_band(cumulative)
+            if (not band or len(match) != 1 or len(match[0]['allOf']) != 1
+                    or single_band(match[0]['allOf'][0]) != band):
+                issues.add('unverified_leader_band_count')
         trigger = [p for g in programs['trigger']['anyOf'] for p in g['allOf']]
         trigger_types = {p.get('code') for p in trigger}
         typ, duration = row.get('_skillTriggerType'), row.get('_activationTimeSecond', 0)
@@ -242,7 +255,7 @@ class Inventory:
                 if startup:
                     lifetime = 'startup_limited_conversion'
                 gs = programs['eligibility']['anyOf']
-                if gs and not (len(gs) == 1 and len(gs[0]['allOf']) == 1 and gs[0]['allOf'][0].get('code') in ([5000] if guard else [2001, 5000])):
+                if gs and not (len(gs) == 1 and len(gs[0]['allOf']) == 1 and gs[0]['allOf'][0].get('code') in ([5000] if guard else [2001, 4013, 5000])):
                     adapters.add('ordinary_condition_adapter')
         else:
             lifetime = 'instant' if op in [11002, 11003] else 'timed' if duration else 'until_section_end_or_release'
@@ -305,6 +318,32 @@ class Inventory:
                 'expressionStatus': 'partial' if issues else 'complete', 'unresolved': sorted(issues),
                 'runtimeAdaptations': sorted(adapters), 'sourceClosureHash': digest(raw_closure), 'raw': row}
 
+    def check_band_branches(self, effects, refs):
+        # The search bound assumes that the pure formation is the stronger branch.
+        # Selector values, strengths and exact durations are absent from level_shape.
+        branches = defaultdict(list)
+        for effect in effects:
+            for group in effect['conditions']['eligibility']['anyOf']:
+                for predicate in group['allOf']:
+                    if predicate.get('code') in (3001, 4013):
+                        branches[effect['level']].append((effect, predicate))
+        for pair in branches.values():
+            if len(pair) != 2:
+                continue  # Unreviewed effect counts are rejected by the shape check.
+            (low, negative), (high, positive) = pair
+            band = single_band(positive)
+            ok = (band and single_band(negative) == band and not negative['positive'] and positive['positive']
+                  and low['operation']['value'] <= high['operation']['value']
+                  and low['lifetime']['durationSeconds'] == high['lifetime']['durationSeconds'])
+            if ok and positive['code'] == 3001:
+                ok = all(self.by.get('Character', {}).get(
+                    self.by['MemberCard'][ref['cardId']].get('_characterID'), {}).get('_bandID') == band
+                    for ref in refs if ref['cardTable'] == 'MemberCard')
+            if not ok:
+                for effect, _ in pair:
+                    effect['unresolved'].append('unverified_band_branches')
+                    effect['expressionStatus'] = 'partial'
+
     def build(self):
         records = []
         for family, (label, card_table, fields) in FAMILIES.items():
@@ -326,6 +365,8 @@ class Inventory:
                                      'reachableLevels': [n for n in levels if n],
                                      'textId': card.get('_subtitleTextID', card.get('_descriptionTextID'))})
                 effects = [self.effect(family, r) for r in grouped[id_]]
+                if self.version == 'global-1.4.0-132':
+                    self.check_band_branches(effects, refs)
                 unresolved = sorted({s for e in effects for s in e['unresolved']} | (set() if effects else {'missing_effects'}))
                 parent = self.by.get(family, {}).get(id_)
                 if family in ['LiveSkill', 'GekisouSkill', 'GekisouSupportSkill'] and parent is None:
@@ -340,6 +381,15 @@ class Inventory:
         return {'sourceVersion': self.version, 'sourceTablesHash': digest(self.t), 'modelVersion': 'skill-semantics-inventory-v5',
                 'scope': 'five_skill_families_all_effect_levels_plus_parent_only_and_card_references',
                 'releaseStatus': 'snapshot_records_not_proof_of_release', 'contracts': CONTRACTS, 'skills': records}
+
+
+def single_band(program):
+    selectors = program.get('targets', {}).get('selectors', [])
+    if len(selectors) == 1 and selectors[0].get('kind') == 'member':
+        fields = selectors[0]['allOf']
+        if set(fields) == {'bandID'}:
+            return fields['bandID']
+    return None
 
 
 def level_shape(skill, level):
@@ -400,6 +450,12 @@ REVIEWED_COMBINATIONS = {
     'c739b79c2d32f3fab6c94533': 'performance: mission, verified identity without counter',
     '172f933ce1ed027fcc30c008': 'judgement bonus with release',
     'bfef848fda26e1a63afabfc8': 'paired judgement conversion',
+    '7ab209dc4f0f323211760ffe': 'single-band formation: score rate',
+    'adf2236d45cc6dec952b9d40': 'single-band formation: timed JUST gain',
+    '633270cdd96ec9cd4a95ec5e': 'single-band formation: section JUST gain',
+    'b51747612fea83352fe606f9': 'leader: other band members plus attribute',
+    '05956175aeb70efb7f9f1e64': 'song band: paired skill extension',
+    '07505d8471c52db0f0ea74a6': 'song band: cumulative JUST score',
     '528b4f1b4bf786d34107003c': 'band branches: cumulative score',
     '42647c2371de99d904fa6aa1': 'band branches: startup conversion',
     '65bd6d4aaef15a31285dfba0': 'band branches: one-shot life guard',

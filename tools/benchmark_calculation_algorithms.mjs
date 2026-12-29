@@ -88,6 +88,8 @@ for (const dataset of datasets) {
   }
   if (values.phase === 'audit') {
     const calculator=createFormationCalculator(rules);
+    const selectedSongId=tables.LiveMusic.length?'music-'+tables.LiveMusic[0]._id:null;
+    census.auditSongId=selectedSongId;
     for (const [kind,cards] of [['Member',tables.MemberCard],['Support',tables.SupportCard]]) for(const card of cards) {
       for(let rank=1;rank<=5;rank++) for(const awake of kind==='Member'?[1,2,3,4,5]:[1]) {
         const key=`${rules.sourceReleaseId}:growth:${kind}:${card._id}:${rank}:${awake}`;
@@ -99,7 +101,7 @@ for (const dataset of datasets) {
       for(let skillLevel=1;skillLevel<=5;skillLevel++)for(let rank=1;rank<=5;rank++) {
         const key=`${rules.sourceReleaseId}:${memberCardId}:${supportCardId}:${skillLevel}:${rank}`;
         try {
-          const draft={slots:[{memberCardId,supportCardId}],modifiers:{growth:{
+          const draft={selectedSongId,slots:[{memberCardId,supportCardId}],modifiers:{growth:{
             [memberCardId]:{...growth[memberCardId],skillLevel,gekisouSkillLevel:skillLevel},[supportCardId]:{...growth[supportCardId],rank}}}};
           resolver(draft);compileGekisouEffects(rules,draft,true,[1,2,3]);
           emit({key,supported:true});

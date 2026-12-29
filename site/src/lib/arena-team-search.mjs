@@ -164,7 +164,7 @@ export function createArenaEvaluationCache() {
     const music = rules.tables.LiveMusic.find(row => `music-${row._id}` === timeline.trackId);
     const missions = [music._gekisouMission1, music._gekisouMission2, music._gekisouMission3];
     const combo = missions.every(mission => mission === 1);
-    const key = JSON.stringify([music._musicType, music._bestMusicTagIDs, missions]);
+    const key = JSON.stringify([music._musicType, music._bestMusicTagIDs, music._bandIDs, missions]);
     const resolve = createGekisouTeamResolver(rules);
     function resolveTeam(draft, missions, options) {
       // A private draft spans this batch only. Power depends on the effective

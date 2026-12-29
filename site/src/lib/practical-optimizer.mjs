@@ -353,7 +353,7 @@ async function prepareCandidates({rules,input,mode,maxWindowCards,eventAdapters,
   for (const [index, m] of input.inventory.memberCardIds.entries()) {
     if (signal?.aborted) return null;
     for (const s of input.inventory.supportCardIds) {
-      const pair = { slots: [{ memberCardId: m, supportCardId: s }], modifiers: input.draft.modifiers };
+      const pair = { selectedSongId: input.draft.selectedSongId, slots: [{ memberCardId: m, supportCardId: s }], modifiers: input.draft.modifiers };
       let skill, gekisou = [];
       try {
         // Power-only work does not depend on any skill execution capability.

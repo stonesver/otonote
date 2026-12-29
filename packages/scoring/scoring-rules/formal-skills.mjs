@@ -1,3 +1,4 @@
+import { bandCondition } from './skill-condition-program.mjs';
 import { UnsupportedSkillMechanismError, requireSkillLevel } from './skill-mechanism-error.mjs';
 import { createFormationCalculator, requireInteger } from "./formation-power.mjs";
 
@@ -16,17 +17,18 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
     if (!conditionSets.has(row._group)) conditionSets.set(row._group, []);
     conditionSets.get(row._group).push(row);
   }
-  const memberActivationGroups = new Set();
+  const memberActivationGroups = new Set(), formationGroups = new Set();
   for (const [group, sets] of conditionSets) {
     if (sets.length !== 1 || sets[0]._conditionIds.length !== 1) continue;
     const trigger = conditions.get(sets[0]._conditionIds[0]);
+    if (trigger?._conditionType === 3001) formationGroups.add(group);
     if (trigger?._conditionType === 4010 && trigger._isPositive && !trigger._conditionValues.length
       && !trigger._conditionTargetIDs.length) memberActivationGroups.add(group);
   }
   const life = Number(t.LiveSettings.find((r) => r._key === "life_base")._value);
-  function conditionFor(group, bandId) {
+  function conditionFor(group, bandId, draft) {
     // The existing static path validates the release's condition vocabulary.
-    const active = matches(group, bandId);
+    const active = matches(group, bandId, draft);
     if (!group) return { kind: 'always', active: true };
     const set = conditionSets.get(group)[0];
     const condition = conditions.get(set._conditionIds[0]);
@@ -41,13 +43,17 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
       return target._judgement;
     });
   }
-  function matches(group, bandId) {
+  function matches(group, bandId, draft) {
     if (!group) return true;
     const sets = conditionSets.get(group) ?? [];
     if (!sets.length) throw new Error(`Missing skill condition group ${group}`);
     if (sets.length !== 1 || sets[0]._conditionIds.length !== 1) throw new UnsupportedSkillMechanismError(`Unsupported skill condition group ${group}`);
     const condition = conditions.get(sets[0]._conditionIds[0]);
     if (!condition) throw new Error(`Missing skill condition ${sets[0]._conditionIds[0]}`);
+    if (condition._conditionType === 3001 || condition._conditionType === 4013) {
+      if (!draft) throw new UnsupportedSkillMechanismError('Unsupported band condition role');
+      return bandCondition(condition, t, draft, calculator);
+    }
     let positive;
     if (condition?._conditionType === 2001 && condition._conditionValues.length === 1) {
       positive = life >= condition._conditionValues[0];
@@ -130,18 +136,18 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
         const program = mechanism(r, 'support');
         if (r._skillTriggerType !== 1
           || ![15000, 12006, 3001, 3003, 2001].includes(r._skillEffectType)) throw new UnsupportedSkillMechanismError(`Unsupported support effect ${r._id}`);
-        const active = matches(r._skillConditionGroup, bandId);
+        const active = matches(r._skillConditionGroup, bandId, draft);
         if (dynamic && r._skillEffectType !== 12006 && r._effectLimitCount) throw new UnsupportedSkillMechanismError(`Unsupported support limit ${r._id}`);
         // GOOD and PERFECT conversions need no additional timing window. JUST
         // still requires a note-type window capability gate.
         if (dynamic && r._skillEffectType === 12006 && ![3, 5].includes(r._effectValue)) throw new UnsupportedSkillMechanismError(`Unsupported judgement conversion ${r._id}`);
         if (dynamic && ![12006, 2001, 3003].includes(r._skillEffectType) && (r._skillTargetIDs.length || r._activationTimeSecond !== 0)) throw new UnsupportedSkillMechanismError(`Unsupported support target or duration ${r._id}`);
-        if (dynamic && r._skillEffectType === 15000 && conditionFor(r._skillConditionGroup, bandId).kind === 'life_at_least') throw new UnsupportedSkillMechanismError(`Unsupported dynamic duration condition ${r._id}`);
+        if (dynamic && r._skillEffectType === 15000 && conditionFor(r._skillConditionGroup, bandId, draft).kind === 'life_at_least') throw new UnsupportedSkillMechanismError(`Unsupported dynamic duration condition ${r._id}`);
         if (active && r._skillEffectType === 15000) extensionMs = Math.fround(extensionMs + Math.fround(r._effectValue));
         const durationRawMs = Math.fround(Math.fround(r._activationTimeSecond) * 1000);
         return { ...program, ...(program.guardAtMost ? { durationMs: Math.ceil(durationRawMs) } : {}),
           id: r._id, type: r._skillEffectType, level: r._level, value: r._effectValue, active,
-          ...(dynamic ? { condition: conditionFor(r._skillConditionGroup, bandId), durationRawMs,
+          ...(dynamic ? { condition: conditionFor(r._skillConditionGroup, bandId, draft), durationRawMs,
             limitCount: r._effectLimitCount, targets: r._skillEffectType === 12006 ? judgementTargets(r) : [],
             contribution: r._skillEffectType === 15000 ? 'duration_ms' : r._skillEffectType === 3001 ? 'life_recovery' : r._skillEffectType === 3003 ? 'life_guard' : 'judgement_conversion' } : {
             contribution: r._skillEffectType === 15000 ? "duration_ms" : "no_score_change_at_full_life_all_perfect" }) };
@@ -156,8 +162,9 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
           judgementMatches = r._skillTargetIDs.some((id) => targets.get(id)._judgement === judgement);
         } else if (r._skillTargetIDs.length) throw new UnsupportedSkillMechanismError("Unsupported score target");
         return { ...program, id: r._id, type: r._skillEffectType,
-          active: matches(r._skillConditionGroup, bandId) && judgementMatches,
-          ...(dynamic ? { condition: conditionFor(r._skillConditionGroup, bandId), targets: r._skillEffectType === 2004 ? judgementTargets(r) : [] } : {}),
+          ...(formationGroups.has(r._skillConditionGroup) ? { formationDependent: true } : {}),
+          active: matches(r._skillConditionGroup, bandId, draft) && judgementMatches,
+          ...(dynamic ? { condition: conditionFor(r._skillConditionGroup, bandId, draft), targets: r._skillEffectType === 2004 ? judgementTargets(r) : [] } : {}),
           rate: Math.fround(r._effectValue / rules.native.skillValueDivisor),
           // SkillEffectUpdater.UpdateExecuting (0x561f914): float32 duration
           // including extension, then fcvtps when emitting the end timestamp.

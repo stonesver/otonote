@@ -1,3 +1,4 @@
+import { isBandTarget } from './skill-condition-program.mjs';
 import { UnsupportedSkillMechanismError, requireSkillLevel } from './skill-mechanism-error.mjs';
 import {
   createCardPowerBP, createCardPowerInt, addCardPower,
@@ -136,13 +137,18 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
     return true;
   }
 
-  function formationTargetCount(condition, formation) {
-    if (!condition || condition._skillCumulativeConditionType !== 3000
+  function formationTargetCount(condition, formation, leaderId) {
+    const othersOnly = condition?._skillCumulativeConditionType === 3001;
+    if (!condition || (!othersOnly && condition._skillCumulativeConditionType !== 3000)
+      || (othersOnly && (condition._maxCumulativeCount !== 4 || condition._conditionTargetIDs.length !== 1
+        || !isBandTarget(targets.get(condition._conditionTargetIDs[0]))))
       || condition._conditionValues.length !== 1 || condition._conditionValues[0] !== 1
       || !condition._conditionTargetIDs.length || !Number.isInteger(condition._maxCumulativeCount) || condition._maxCumulativeCount < 1) {
       throw new UnsupportedSkillMechanismError('Unsupported leader cumulative condition');
     }
-    return Math.min(condition._maxCumulativeCount, formation.filter(row => row &&
+    // The source card stays the same for every beneficiary, including the leader.
+    const leader = othersOnly ? card(leaderId, 'member') : null;
+    return Math.min(condition._maxCumulativeCount, formation.filter(row => row && (!othersOnly || row.member._id !== leader._id) &&
       condition._conditionTargetIDs.some(id => matchesTarget(row.member, id))).length);
   }
   function leaderCondition(group, formation) {
@@ -168,7 +174,7 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
       if (countMembers && effect._skillCumulativeConditionID && !cumulative) throw new Error(`Missing leader cumulative condition ${effect._skillCumulativeConditionID}`);
       let count, active;
       try {
-        count = countMembers ? formationTargetCount(cumulative, formation) : 1;
+        count = countMembers ? formationTargetCount(cumulative, formation, leaderId) : 1;
         active = !effect._skillConditionGroup || leaderCondition(effect._skillConditionGroup, formation);
       } catch (error) {
         if (error instanceof UnsupportedSkillMechanismError) error.detail.effectId = effect._id;

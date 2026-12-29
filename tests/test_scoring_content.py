@@ -34,6 +34,14 @@ class ScoringContentTests(unittest.TestCase):
         self.assertEqual(len(rules['tables']['LiveMusic']),2)
         self.assertEqual(self.base['verificationStatus'],'code_audited')
 
+    def test_song_bands_are_not_inferred_from_tags(self):
+        song = self.base['tables']['LiveMusic'][0]
+        (self.root/'MasterLiveMusic.json').write_text(json.dumps({'_allData':[
+            song, dict(song, _id=2, _bandIDs=[]), dict(song, _id=3, _bandIDs=[4])]}))
+        songs = bind_scoring_rules(self.root, 'current', self.base)['tables']['LiveMusic']
+        self.assertNotIn('_bandIDs', songs[0])
+        self.assertEqual([s['_bandIDs'] for s in songs[1:]], [[], [4]])
+
     def test_trial_mission_is_optional_and_never_relabels_missing_tasks(self):
         path = self.root / 'MasterTryMission.json'
         path.write_text('{}')

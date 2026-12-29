@@ -125,12 +125,19 @@ class RankingCollectionTests(unittest.TestCase):
             self.assertIn('--server %i',template)
             self.assertIn('observations/%i,target=/data/observations/%i',template)
             self.assertIn('ournotes-rankings-capture/%i,target=/state',template)
-            self.assertIn('--lock-dir /lock',template)
-            self.assertIn('ExecStart=/usr/bin/flock --wait 120 /var/lib/ournotes-rankings-lock/dispatch.lock /usr/bin/docker',template)
-            self.assertIn('ReadWritePaths=/var/lib/ournotes-rankings-lock',template)
-        self.assertIn('ExecStart=/usr/bin/flock --wait 120',unit)
-        self.assertIn('ExecStart=/usr/bin/flock --wait 120',finalizer)
         self.assertIn('COPY tools/ranking_regions.py',dockerfile)
+
+    def test_event_and_arena_services_queue_before_taking_the_capture_lock(self):
+        deploy = Path(__file__).resolve().parents[1] / 'deploy'
+        for job in ('player-rankings-capture', 'player-rankings-finalize', 'arena-rankings-capture'):
+            for suffix in ('', '@'):
+                service = deploy / f'ournotes-{job}{suffix}.service'
+                with self.subTest(service=service.name):
+                    unit = service.read_text()
+                    self.assertIn('ExecStart=/usr/bin/flock --wait 120 /var/lib/ournotes-rankings-lock/dispatch.lock /usr/bin/docker run', unit)
+                    self.assertIn('ReadWritePaths=/var/lib/ournotes-rankings-lock', unit)
+                    self.assertIn('source=/var/lib/ournotes-rankings-lock,target=/lock', unit)
+                    self.assertIn('--lock-dir /lock', unit)
 
     def test_auto_event_selection_uses_verified_content_and_source_utc9_schedule(self):
         files = content_fixture()

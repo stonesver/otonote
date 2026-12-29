@@ -47,7 +47,9 @@ export function intervalState(row, now) {
   return now < arenaTime(row.validFrom) ? 'preview' : now >= arenaTime(row.validUntil) ? 'history' : 'current';
 }
 export function arenaContext(data, search = '', {now = Date.now(), region = data?.region ?? 'global', requireBand = false} = {}) {
-  const params = new URLSearchParams(search), view = params.get('view') ?? 'overview';
+  const params = new URLSearchParams(search);
+  // The site switcher carries view=page across links to keep server selection page-local.
+  const view = params.get('view') === 'page' ? 'overview' : params.get('view') ?? 'overview';
   const base = {status:'missing', view:['overview','ranks','rules'].includes(view)?view:'overview', params,
     season:null, league:null, condition:null, current:null, schedule:[], serverId:params.get('server') || null, entryReady:false};
   if (params.has('server') && gameServer(base.serverId)?.region !== region) return {...base,status:'invalid-server'};

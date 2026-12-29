@@ -13,6 +13,12 @@ GLOBAL_SERVERS = {"global-hmt", "global-en", "global-kr"}
 SERVERS = {"jp", *GLOBAL_SERVERS}
 BOARDS = {"event-points", "music", "total-music"}
 MAX_POINT_HISTORY = 14 * 24 * 6  # Two weeks at one observation every ten minutes.
+# Board field, stored sample field, and live/API sample count. Keep one day of
+# the larger multi-rank series on the hot path and the full series in archives.
+POINT_HISTORIES = {
+    "pointHistory": ("serverPoints", "points", MAX_POINT_HISTORY),
+    "cutoffHistory": ("cutoffs", "cutoffs", 24 * 6 + 1),
+}
 FINAL_EVENT_ID = re.compile(r"[1-9][0-9]*")
 FINAL_METADATA_NAME = re.compile(r"event-([1-9][0-9]*)-post-end\.meta\.json")
 SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -175,39 +181,45 @@ def _point_number(value, minimum=0):
     return type(value) is int and minimum <= value < (1 << 53)
 
 
-def point_samples(rows: list) -> dict[datetime, dict]:
-    """Index only public server totals, keeping the source timestamps."""
+def _point_value(field, value):
+    if field == "points":
+        if not _point_number(value):
+            raise ValueError("invalid server points")
+        return value
+    if not isinstance(value, list) or any(
+        not isinstance(row, dict) or not _point_number(row.get("rank"), 1) or not _point_number(row.get("score"))
+        for row in value
+    ):
+        raise ValueError("invalid event cutoffs")
+    return [{"rank": row["rank"], "score": row["score"]} for row in value]
+
+
+def point_samples(rows: list, field: str = "points") -> dict[datetime, dict]:
+    """Index public totals or rank cutoffs, keeping the source timestamps."""
     if not isinstance(rows, list) or len(rows) > MAX_POINT_HISTORY:
         raise ValueError("invalid point history")
     samples = {}
     for row in rows:
-        if (not isinstance(row, dict) or not _point_number(row.get("points"))
-                or not isinstance(row.get("observedAt"), str)):
+        if not isinstance(row, dict) or not isinstance(row.get("observedAt"), str):
             raise ValueError("invalid point sample")
         stamp = datetime.fromisoformat(row["observedAt"].replace("Z", "+00:00"))
         if stamp.tzinfo is None or (samples and stamp <= next(reversed(samples))):
             raise ValueError("invalid point sample order")
-        samples[stamp] = {"observedAt": row["observedAt"], "points": row["points"]}
+        samples[stamp] = {"observedAt": row["observedAt"], field: _point_value(field, row.get(field))}
     return samples
 
 
 def _point_board(board, observed_at):
-    if "serverPoints" in board and not _point_number(board["serverPoints"]):
-        raise ValueError("invalid server points")
     result = board.copy()
-    if "cutoffs" in board:
-        cutoffs = board["cutoffs"]
-        if not isinstance(cutoffs, list) or any(
-            not isinstance(row, dict) or not _point_number(row.get("rank"), 1) or not _point_number(row.get("score"))
-            for row in cutoffs
-        ):
-            raise ValueError("invalid event cutoffs")
-        result["cutoffs"] = [{"rank": row["rank"], "score": row["score"]} for row in cutoffs]
-    if "pointHistory" in board:
-        samples = point_samples(board["pointHistory"])
+    for history, (source, field, _) in POINT_HISTORIES.items():
+        if source in board:
+            result[source] = _point_value(field, board[source])
+        if history not in board:
+            continue
+        samples = point_samples(board[history], field)
         if samples and next(reversed(samples)) > observed_at:
             raise ValueError("point history newer than observation")
-        result["pointHistory"] = list(samples.values())
+        result[history] = list(samples.values())
     return result
 
 
@@ -300,27 +312,46 @@ def _global_progress(root, event, server, selected, data, archived):
             return None
         series.append(samples)
 
-    # Timers are staggered. Count one observation per region in each non-overlapping
-    # round so an individual region's refresh never becomes a three-server rate.
     latest = [rows[-1] for rows in series]
     newest = max(t for t, _ in latest)
     oldest = min(t for t, _ in latest)
     total = sum(p for _, p in latest)
     if not _point_number(total):
         return None
-    history = []
+    return {"points": total, "observedAt": newest.isoformat(), "oldestAt": oldest.isoformat(),
+            "expiresAt": min(expiries).isoformat() if len(expiries) == len(GLOBAL_SERVERS) else None,
+            "history": _combined_history(series, newest)}
+
+
+def _combined_history(series, newest):
+    # Timers are staggered. Use each sample at most once per complete round.
+    rounds = []
     while all(series):
         start = min(rows[-1][0] for rows in series)
         end = max(rows[-1][0] for rows in series)
-        if end < newest - timedelta(hours=1) or end - start > timedelta(minutes=10):
+        if end < newest - timedelta(hours=24) or end - start > timedelta(minutes=10):
             break
-        history.append({"observedAt": end.isoformat(), "points": sum(rows[-1][1] for rows in series)})
+        rounds.append((end, [rows[-1][1] for rows in series]))
         for rows in series:
             while rows and rows[-1][0] >= start:
                 rows.pop()
-    return {"points": total, "observedAt": newest.isoformat(), "oldestAt": oldest.isoformat(),
-            "expiresAt": min(expiries).isoformat() if len(expiries) == len(GLOBAL_SERVERS) else None,
-            "history": history[::-1]}
+
+    # Server totals can update in batches even as individual ranks keep moving.
+    # A partial batch is useful on the chart but must not set the forecast pace.
+    history, previous, baseline = [], None, None
+    for stamp, values in reversed(rounds):
+        if previous and any(v < p for v, p in zip(values, previous)):
+            history.clear()
+            baseline = None
+        sample = {"observedAt": stamp.isoformat(), "points": sum(values)}
+        if baseline is None:
+            baseline = values
+        elif all(v > p for v, p in zip(values, baseline)):
+            sample["refreshed"] = True
+            baseline = values
+        history.append(sample)
+        previous = values
+    return history
 
 
 def query_player_rankings(root: Path, *, server: str, board: str = "auto", event: str | None = None,
@@ -378,11 +409,11 @@ def query_player_rankings(root: Path, *, server: str, board: str = "auto", event
     result['coverage'] = selected.get('coverage')
     result['totalEntries'] = len(selected['entries'])
     if board == "event-points":
-        for key in ("serverPoints", "cutoffs"):
-            if key in selected:
-                result[key] = selected[key]
-        if not cursor and "pointHistory" in selected:
-            result["pointHistory"] = selected["pointHistory"]
+        for history, (source, _, count) in POINT_HISTORIES.items():
+            if source in selected:
+                result[source] = selected[source]
+            if not cursor and history in selected:
+                result[history] = selected[history][-count:]
         if not cursor and server in GLOBAL_SERVERS and ("serverPoints" in selected or selected.get("pointHistory")):
             progress = _global_progress(root, event, server, selected, data, archived)
             if progress:

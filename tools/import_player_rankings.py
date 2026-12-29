@@ -8,8 +8,8 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend.player_rankings import (MAX_POINT_HISTORY, SERVERS, final_archive_metadata, final_archive_paths,
-                                     point_samples, validate_observation)
+from backend.player_rankings import (MAX_POINT_HISTORY, POINT_HISTORIES, SERVERS, final_archive_metadata,
+                                     final_archive_paths, point_samples, validate_observation)
 
 
 def publish(source: Path, root: Path, server: str) -> Path:
@@ -45,23 +45,26 @@ def _write_json(target: Path, value, mode: int) -> None:
 
 def _with_point_history(value: dict, directory: Path, *, live: bool) -> dict:
     """A later event can replace current.json before this event is finalized."""
-    boards = []
     observed = datetime.fromisoformat(value["observedAt"].replace("Z", "+00:00"))
     for board in value["boards"]:
-        if board["type"] == "event-points":
-            path = directory / f"event-{board['eventId']}-points.json"
-            samples = point_samples(json.loads(path.read_bytes())) if path.exists() else {}
-            samples.update(point_samples(board.get("pointHistory", [])))
-            if "serverPoints" in board:
-                samples[observed] = {"observedAt": value["observedAt"], "points": board["serverPoints"]}
-            if samples:
-                stamps = sorted(samples)
-                if live and ("serverPoints" in board or "pointHistory" in board):
-                    _write_json(path, [samples[t] for t in stamps[-MAX_POINT_HISTORY:]], 0o600)
-                history = [samples[t] for t in stamps if t <= observed]
-                board = {**board, "pointHistory": history[-MAX_POINT_HISTORY:]}
-        boards.append(board)
-    return {**value, "boards": boards}
+        if board["type"] != "event-points":
+            continue
+        for history, (source, field, count) in POINT_HISTORIES.items():
+            path = directory / f"event-{board['eventId']}-{field}.json"
+            samples = point_samples(json.loads(path.read_bytes()), field) if path.exists() else {}
+            samples.update(point_samples(board.get(history, []), field))
+            if source in board:
+                # Replace the whole reading on retries, never fill missing ranks.
+                samples[observed] = {"observedAt": value["observedAt"], field: board[source]}
+            if not samples:
+                continue
+            stamps = sorted(samples)
+            if live and (source in board or history in board):
+                _write_json(path, [samples[t] for t in stamps[-MAX_POINT_HISTORY:]], 0o600)
+            rows = [samples[t] for t in stamps if t <= observed]
+            limit = count if live else MAX_POINT_HISTORY
+            board[history] = rows[-limit:]
+    return value
 
 
 def _create_immutable(path: Path, raw: bytes) -> None:

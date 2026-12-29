@@ -644,7 +644,7 @@
   gap: 5px;
 }
 
-.pr-point-summary :is(h3, p, dl, dd) {
+.pr-point-summary :is(h3, p) {
   margin: 0;
 }
 
@@ -656,15 +656,16 @@
   font: inherit;
 }
 
-.pr-point-summary strong, .pr-point-summary dd {
-  color: var(--theme-text);
+.pr-server-progress strong {
+  color: var(--pr-accent);
   font-size: 16px;
   font-weight: 700;
   line-height: 1.4;
 }
 
-.pr-server-progress strong {
-  color: var(--pr-accent);
+.pr-server-progress p strong {
+  color: var(--theme-text);
+  font-size: 14px;
 }
 
 .pr-server-progress progress {
@@ -682,15 +683,40 @@
   stroke-width: 2.5px;
 }
 
-.pr-point-cutoffs dl {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
-  gap: 8px;
+.pr-point-cutoffs h3 {
+  justify-content: space-between;
 }
 
-.pr-point-cutoffs dl div {
-  border-left: 2px solid var(--pr-line);
-  padding-left: 8px;
+.pr-point-cutoffs > div {
+  overflow-x: auto;
+}
+
+.pr-point-cutoffs table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.pr-point-cutoffs :is(th, td) {
+  padding: 3px 0 3px 8px;
+  font: inherit;
+  text-align: right;
+}
+
+.pr-point-cutoffs th:first-child {
+  text-align: left;
+  padding-left: 0;
+}
+
+.pr-point-cutoffs tbody tr {
+  border-top: 1px solid var(--pr-line);
+}
+
+.pr-point-cutoffs td:first-of-type {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--theme-text);
 }
 
 .player-rankings[data-point-board] .pr-row {

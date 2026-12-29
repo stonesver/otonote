@@ -35,23 +35,65 @@ class PlayerRankingTests(unittest.TestCase):
             self.assertNotIn("private", path.read_text())
             first = query_player_rankings(root, server="jp", limit=1)
             self.assertEqual(first["cutoffs"], [{"rank": 1000, "score": 23}])
+            self.assertEqual(first["cutoffHistory"], [{"observedAt": first["observedAt"], "cutoffs": first["cutoffs"]}])
             self.assertEqual(first["serverPoints"], 5_000_000_000)
             self.assertNotIn("globalProgress", first)
             self.assertEqual(first["pointHistory"], [{"observedAt": first["observedAt"], "points": 5_000_000_000}])
             second = query_player_rankings(root, server="jp", cursor=first["nextCursor"])
             self.assertNotIn("pointHistory", second)
+            self.assertNotIn("cutoffHistory", second)
             total = query_player_rankings(root, server="jp", board="total-music")
-            self.assertFalse({"pointHistory", "cutoffs", "globalProgress", "serverPoints"} & total.keys())
+            self.assertFalse({"pointHistory", "cutoffHistory", "cutoffs", "globalProgress", "serverPoints"} & total.keys())
+
+    def test_cutoffs_record_only_the_ranks_returned_at_each_observation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            data = self.snapshot()
+            board = data["boards"][0]
+            board.update(eventId="10", cutoffs=[{"rank": 100, "score": 30}, {"rank": 500, "score": 0}])
+            publish_observation(data, root, "jp")
+            first = {"observedAt": data["observedAt"], "cutoffs": board["cutoffs"]}
+            data["observedAt"] = "2026-09-30T00:10:00Z"
+            publish_observation(data, root, "jp")
+            board["cutoffs"] = [{"rank": 100, "score": 40}]
+            publish_observation(data, root, "jp")
+            second = {"observedAt": data["observedAt"], "cutoffs": board["cutoffs"]}
+            data["observedAt"] = "2026-09-30T00:20:00Z"
+            del board["cutoffs"]
+            publish_observation(data, root, "jp")
+            result = query_player_rankings(root, server="jp")
+            self.assertNotIn("cutoffs", result)
+            self.assertEqual(result["cutoffHistory"], [first, second])
 
     def regional_capture(self, root, server, minute, points=None, *, event="10", final=False):
         value = self.snapshot(server)
-        stamp = datetime(2026, 9, 30, 0, minute, tzinfo=timezone.utc)
+        stamp = datetime(2026, 9, 30, tzinfo=timezone.utc) + timedelta(minutes=minute)
         value.update(observedAt=stamp.isoformat(), expiresAt=(stamp + timedelta(minutes=15)).isoformat())
         board = value["boards"][0]
         board.update(eventId=event, cutoffs=[{"rank": 100, "score": minute}])
         if points is not None:
             board["serverPoints"] = points
         return (publish_final_observation if final else publish_observation)(value, root, server)
+
+    def test_global_progress_requires_all_regions_to_advance_between_refreshes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            def capture(minute, values):
+                for i, server in enumerate(("global-hmt", "global-en", "global-kr")):
+                    self.regional_capture(root, server, minute + i, values[i])
+                return query_player_rankings(root, server="global-en")["globalProgress"]["history"]
+            capture(0, (100, 20, 30))
+            capture(40, (100, 20, 30))
+            capture(50, (120, 20, 30))
+            capture(60, (120, 25, 36))
+            capture(90, (120, 25, 36))
+            capture(110, (130, 32, 36))
+            rows = capture(120, (130, 32, 40))
+            self.assertEqual([r["points"] for r in rows], [150, 150, 170, 181, 181, 198, 202])
+            self.assertEqual([r["points"] for r in rows if r.get("refreshed")], [181, 202])
+            rows = capture(130, (129, 40, 50))
+            self.assertEqual([r["points"] for r in rows], [219])
+            self.assertNotIn("refreshed", rows[0])
 
     def test_global_progress_combines_three_staggered_samples_but_not_rankings(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -65,11 +107,12 @@ class PlayerRankingTests(unittest.TestCase):
                 data = query_player_rankings(root, server=server, event="10", limit=1)
                 self.assertEqual(data["serverPoints"], 10_000_000_000 + i)
                 self.assertEqual(data["cutoffs"], [{"rank": 100, "score": i + 10}])
+                self.assertEqual([s["cutoffs"][0]["score"] for s in data["cutoffHistory"]], [i, i + 10])
                 self.assertEqual(data["globalProgress"], {
                     "points": 30_000_000_003, "oldestAt": "2026-09-30T00:10:00+00:00",
                     "observedAt": "2026-09-30T00:12:00+00:00", "expiresAt": "2026-09-30T00:25:00+00:00",
                     "history": [{"observedAt": "2026-09-30T00:02:00+00:00", "points": 300},
-                                {"observedAt": "2026-09-30T00:12:00+00:00", "points": 30_000_000_003}],
+                                {"observedAt": "2026-09-30T00:12:00+00:00", "points": 30_000_000_003, "refreshed": True}],
                 })
                 page = query_player_rankings(root, server=server, cursor=data["nextCursor"])
                 self.assertNotIn("globalProgress", page)
@@ -104,6 +147,9 @@ class PlayerRankingTests(unittest.TestCase):
                 self.regional_capture(root, server, i + 20, final=True)
             result = query_player_rankings(root, server="global-kr", event="10")
             self.assertTrue(result["isFinal"])
+            self.assertEqual([s["cutoffs"][0]["score"] for s in result["cutoffHistory"]], [2, 22])
+            live = query_player_rankings(root, server="global-kr", event="11")
+            self.assertEqual([s["cutoffs"][0]["score"] for s in live["cutoffHistory"]], [12])
             self.assertEqual(result["globalProgress"]["points"], 33)
             self.assertEqual(result["globalProgress"]["observedAt"], "2026-09-30T00:02:00+00:00")
             self.assertIsNone(result["globalProgress"]["expiresAt"])
@@ -153,9 +199,34 @@ class PlayerRankingTests(unittest.TestCase):
             self.assertEqual(rows[-1]["points"], MAX_POINT_HISTORY)
             self.assertNotIn("account", rows[0])
 
+    def test_cutoff_history_keeps_longer_archive_than_live_and_api(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            value = self.snapshot()
+            now = datetime(2026, 9, 30, tzinfo=timezone.utc)
+            history = [{"observedAt": (now - timedelta(minutes=10 * i)).isoformat(), "name": "private",
+                        "cutoffs": [{"rank": 100, "score": MAX_POINT_HISTORY - i, "playerId": "private"}]}
+                       for i in range(MAX_POINT_HISTORY, 0, -1)]
+            value["boards"][0].update(eventId="10", cutoffHistory=history,
+                                     cutoffs=[{"rank": 100, "score": MAX_POINT_HISTORY}])
+            path = publish_observation(value, root, "jp")
+            working = root / "jp" / "event-10-cutoffs.json"
+            self.assertEqual(working.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn("private", working.read_text())
+            saved = json.loads(working.read_text())
+            self.assertEqual(len(saved), MAX_POINT_HISTORY)
+            self.assertEqual(saved[0]["cutoffs"], [{"rank": 100, "score": 1}])
+            self.assertEqual(json.loads(path.read_text())["boards"][0]["cutoffHistory"], saved[-145:])
+            archive = self.regional_capture(root, "jp", 10, final=True)
+            final = json.loads(archive.read_text())["boards"][0]["cutoffHistory"]
+            self.assertEqual(final[:-1], saved[1:])
+            self.assertEqual(query_player_rankings(root, server="jp", event="10")["cutoffHistory"], final[-145:])
+
     def test_invalid_point_summaries_are_rejected(self):
         for key, bad in (("serverPoints", -1), ("serverPoints", 1 << 53), ("serverPoints", True),
                          ("cutoffs", [{"rank": 0, "score": 20}]), ("cutoffs", [{"rank": 1, "score": False}]),
+                         ("cutoffHistory", [{"observedAt": "2026-09-30T00:00:00Z", "cutoffs": [{"rank": 5, "score": -1}]}]),
+                         ("cutoffHistory", [{"observedAt": "2026-10-01T00:00:00Z", "cutoffs": []}]),
                          ("pointHistory", [{"observedAt": "2026-09-30T00:00:00", "points": 100}]),
                          ("pointHistory", [{"observedAt": "2026-10-01T00:00:00Z", "points": 100}])):
             with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):

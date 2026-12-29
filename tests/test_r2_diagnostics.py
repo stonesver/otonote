@@ -125,6 +125,14 @@ class R2DiagnosticsTests(unittest.TestCase):
                 r2_diagnostics.preserve(self.workspace, client, 'private', run_id, attempt)
         self.assertEqual(client.objects, {})
 
+    def test_invalid_target_does_not_upload_journal_or_diagnostics(self):
+        client = FakeClient()
+        self.journal.write_text(json.dumps(dict(status='failed', failedStep='input-preflight',
+                                                arenaTarget={'manifestSha256': 'private-marker'})))
+        with self.assertRaises(ValueError):
+            r2_diagnostics.preserve(self.workspace, client, 'private', '12345', '1', include_arena=True)
+        self.assertEqual(client.objects, {})
+
     def test_other_failed_step_has_no_compile_diagnostic(self):
         self.log.write_bytes(b'old contents')
         self.journal.write_text(json.dumps({'status': 'failed', 'failedStep': 'verify-client',

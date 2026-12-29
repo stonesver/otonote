@@ -189,15 +189,29 @@ def immersive(resources, release, public, data_root):
     return len(scenes)
 
 
+def note_skin_bundle(resources):
+    from tools.current_resources import ResourceLayoutError
+    atlas = resources.locate('Live/Note/skin001/skin001', 'UnityEngine.U2D.SpriteAtlas')
+    # The atlas also references shared scripts, shaders and built-in assets.
+    notes = [n for n in atlas.dependencies if n.startswith('live-note_assets_')]
+    if (len(notes) != 1 or not re.fullmatch(r'live-note_assets_[a-z0-9-]*live-note-skin001_[a-f0-9]{32}\.bundle', notes[0])
+            or not resources.locate(notes[0]).provider_id.endswith('.AssetBundleCryptProvider')):
+        raise ResourceLayoutError('missing or ambiguous note skin bundle', 'atlas')
+    return notes[0]
+
+
 def auto_stage(resources, public, data_root):
-    from tools.prepare_auto_stage import PREFIXES, export_bundles
-    bundles, sources = [], []
+    from tools.prepare_auto_stage import SKIN_COMPONENT_PREFIXES, export_bundles
+    names = [note_skin_bundle(resources)]
     for loc in resources.catalog.locations:
         name = loc.primary_key
-        if not name.startswith(PREFIXES) or not loc.provider_id.endswith('.AssetBundleCryptProvider'): continue
-        prefix = next(p for p in PREFIXES if name.startswith(p)); suffix = name[len(prefix):]
+        if not name.startswith(SKIN_COMPONENT_PREFIXES) or not loc.provider_id.endswith('.AssetBundleCryptProvider'): continue
+        prefix = next(p for p in SKIN_COMPONENT_PREFIXES if name.startswith(p)); suffix = name[len(prefix):]
         pattern = r'(lane_base|lane_tap_area|out_side_line)_[a-f0-9]{32}\.bundle' if prefix == 'live_assets_live_lane_skin001_' else r'(?:[0-9]_)?[a-f0-9]{32}\.bundle' if 'sp_combo_perfect_' in prefix else r'[a-f0-9]{32}\.bundle'
-        if not re.fullmatch(pattern, suffix): continue
+        if re.fullmatch(pattern, suffix):
+            names.append(name)
+    bundles, sources = [], []
+    for name in names:
         clear = resources.clear(name); receipt = resources.used[name]
         bundles.append((name, receipt, clear)); sources.append({'bundle': name, 'sha256': receipt['sha256']})
     destination = public / 'auto-stage/skin001'; destination.mkdir(parents=True, exist_ok=True)

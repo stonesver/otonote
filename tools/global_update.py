@@ -101,6 +101,8 @@ class Journal:
         except BaseException as exc:
             row.update(status='failed', error=f'{type(exc).__name__}: {exc}', finishedAt=utc_now())
             self.report.update(status='failed', failedStep=name, error=row['error'], finishedAt=utc_now())
+            if getattr(exc, 'arena_target', None):
+                self.report['arenaTarget'] = exc.arena_target
             self.save()
             raise
         row.update(status='passed', finishedAt=utc_now())

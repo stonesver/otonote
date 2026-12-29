@@ -134,6 +134,9 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     const variation = Math.max(1,...options.flatMap(p=>p.effects.map(e=>e.dynamic?e.updates+1:1)));
     const magnitude = budget?.magnitude??2 * absolute * variation;
     const calls = Math.min(limit, 4 * (song.timeline.events.length + commands + 1)), undo = commands * calls;
+    if (inputWindows?.maxOverlap) {
+      absolute = Math.min(absolute, inputWindows.maxOverlap * Math.max(...options.map(p => p.absolute)));
+    }
     const stateError = gamma(2 * undo + 1) * (1 + absolute)
       // Sum bucket-delta errors over their command magnitudes, then replay
       // each bucket at most calls times. Multiplying the whole-song magnitude
@@ -293,7 +296,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     if (!cache.has(key)) { if (cache.size >= 8192) cache.delete(cache.keys().next().value); cache.set(key, calculate()); }
     return cache.get(key);
   };
-  const bound = function(state, model, solution, draftForSolution, includePriority = false, cutoff = -Infinity, minimumBonus) {
+  const bound = function(state, model, solution, draftForSolution, includePriority = false, cutoff = -Infinity, minimumBonus, onPairing) {
     const fixed = new Set(state.required), banned = new Set(state.forbidden);
     const forced = solution.edges.filter(e => fixed.has(e.key));
     const used = field => new Set(forced.map(e => e[field]));
@@ -352,7 +355,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     const timedBound=(prefix,envelope)=>envelope===null?Infinity:remember(`${prefix}score:${envelopeKey}:${solution.weight}`, () => { const factors=envelope.factors; return song.upperBound(solution.weight, (_, index) => factors[index], { eventContext: input.draft.modifiers?.event }); });
     if(envelope===null)return includePriority?{upper:Infinity,priority:Infinity}:Infinity;
     if(minimumBonus)return bonusBound?bonusBound(available,forced,state.leader,solution,envelope.error,minimumBonus.forEdge,minimumBonus.value,state,cutoff):Infinity;
-    const joint=jointBound ? jointBound(available,forced,state.leader,solution,envelope.error,!state.forbidden.length,cutoff,state.supportRequired) : Infinity;
+    const joint=jointBound ? jointBound(available,forced,state.leader,solution,envelope.error,!state.forbidden.length,cutoff,state.supportRequired,state.memberRequired,onPairing) : Infinity;
     if (!includePriority && joint <= cutoff) return joint;
     const timed=timedBound('',envelope);
     const assignment=assignedGain(available,forced,state.leader,solution.weight);
@@ -365,7 +368,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
   };
   // A cutoff only skips additional SAFE bounds after one already proves
   // this partition cannot improve the incumbent. It never changes the domain.
-  bound.withCutoff=(state,model,solution,draftForSolution,cutoff)=>bound(state,model,solution,draftForSolution,false,cutoff);
+  bound.withCutoff=(state,model,solution,draftForSolution,cutoff,onPairing)=>bound(state,model,solution,draftForSolution,false,cutoff,undefined,onPairing);
   bound.withMinimumBonus=(state,model,solution,draftForSolution,forEdge,value,cutoff=-Infinity)=>{
     if(bonusBound)bonusBound.witnesses=[];
     return bound(state,model,solution,draftForSolution,false,cutoff,{forEdge,value});

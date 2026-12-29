@@ -11,6 +11,8 @@ const timingVersion = 'ournotes-performance-timing-v1';
 const frameRates = [60, 120];
 const toleranceMs = 5;
 const policies = [0,-20,-25,-30,-40,20];
+export const apPolicyWindow = { early: -Math.min(...policies) - toleranceMs, late: Math.max(...policies) + toleranceMs };
+export const apPolicyNote = (time, start, duration) => time > start + 50 && time < start + duration;
 const identity = order => order.join(',');
 const better = (a, b) => b.minimum - a.minimum || b.margin - a.margin || a.adjustments.length - b.adjustments.length;
 
@@ -137,17 +139,26 @@ export function createApTimingCalculator(rules, chart, { scorePrecision = 'full'
         // Every sampled order gets timing policies before any order is cut.
         // Full scoring checks all 120 orders; screening uses 10 balanced orders.
         const selected = [...new Map([regular.bestOrder,...skillOrdersFor(scorePrecision)].map(order=>[identity(order),order])).values()];
-        candidates = selected.flatMap(order => {
-          const windows = cumulative.map(({ slot, effect }) => ({ start: timeline.skillTimes[order.indexOf(slot)], duration: effect.durationMs }));
-          const adjustable = manual.filter(event => windows.some(w => event.timeMs > w.start + 50 && event.timeMs < w.start + w.duration));
+        // Only the positions of cumulative effects determine movable notes.
+        // Each order still has its own score and stable place in the shortlist.
+        const byPosition = new Map();
+        function policiesAt(positions) {
+          const windows = cumulative.map(({ effect }, i) => ({ start: timeline.skillTimes[positions[i]], duration: effect.durationMs }));
+          const adjustable = manual.filter(event => windows.some(w => apPolicyNote(event.timeMs, w.start, w.duration)));
           return policies.map(offset => {
             const adjustments = offset === 0 ? [] : adjustable
               .flatMap(event => {
                 const adjustment=adjustmentFor(event,offset);
                 return adjustment.apMarginMs<toleranceMs?[]:[adjustment];
               });
-            return { order, adjustments, margin: adjustments.length ? Math.min(...adjustments.map(row => row.apMarginMs)) : 50 };
+            return { adjustments, margin: adjustments.length ? Math.min(...adjustments.map(row => row.apMarginMs)) : 50 };
           });
+        }
+        candidates = selected.flatMap(order => {
+          const positions = cumulative.map(({ slot }) => order.indexOf(slot));
+          const key = identity(positions);
+          if (!byPosition.has(key)) byPosition.set(key, policiesAt(positions));
+          return byPosition.get(key).map(policy => ({ order, ...policy }));
         });
       }
       // Only the first six and the best on-time policy enter reduction.

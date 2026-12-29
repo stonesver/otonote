@@ -159,7 +159,7 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
     const match = formation.some(row => row && condition._conditionTargetIDs.some(id => matchesTarget(row.member, id)));
     return match === Boolean(condition._isPositive);
   }
-  function effectRates(member, effects, formation = [], leaderUpperBound = false, leaderId) {
+  function effectRates(member, effects, formation = [], leaderUpperBound = false, leaderId, vacancies = Infinity) {
     const values = [0, 0, 0];
     for (const effect of effects) {
       const semantics = effect._leaderSkillID != null && rules.skillSemantics
@@ -189,7 +189,7 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
       }
       if (!active && !leaderUpperBound) continue;
       if (effect._skillTargetIDs.length && !effect._skillTargetIDs.some((n) => matchesTarget(member, n))) continue;
-      const value = effect._effectValue * (countMembers && leaderUpperBound ? cumulative._maxCumulativeCount : count);
+      const value = effect._effectValue * (countMembers && leaderUpperBound ? Math.min(cumulative._maxCumulativeCount, count + vacancies) : count);
       if (type === 1000) values.forEach((_, i) => { values[i] += value; });
       else values[component] += value;
     }
@@ -242,6 +242,37 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
       return cardPowerPoints(bonus(bases.get(memberId), rates)).total;
     }
     return { pair, leaderBonus };
+  }
+
+  // One vacant slot adds at most one target. An optional member must
+  // consume its own vacancy on every edge in its row. Floor each bonus
+  // before subtraction, just as in the original event pairing weights.
+  function leaderAdjustment(draft, leaderId) {
+    const member = card(leaderId, 'member');
+    const memberGrowth = resolveGrowth(member, 'Member', draft.modifiers?.growth?.[leaderId]);
+    const effects = effectsForLeader({ member, memberGrowth });
+    const rows = new Map();
+    function rowFor(id) {
+      if (!rows.has(id)) {
+        const slots = Array.from({length: 5}, () => ({memberCardId:null, supportCardId:null}));
+        slots[0].memberCardId = id;
+        const {performance, technic, visual} = calculateSlot({...draft, slots}, 0).bonusBase;
+        const base = createCardPowerInt(performance, technic, visual);
+        const row = {member:card(id, 'member')};
+        const points = (team, upper, open) => cardPowerPoints(bonus(base,
+          effectRates(row.member, effects, team, upper, leaderId, open))).total;
+        rows.set(id, {row, points, maximum:points([row], true)});
+      }
+      return rows.get(id);
+    }
+    return members => {
+      const required = members.map(id => rowFor(id).row);
+      return id => {
+        const {row, points, maximum} = rowFor(id);
+        const team = required.includes(row) ? required : [...required, row];
+        return points(team, team.length < 5, 5 - team.length) - maximum;
+      };
+    };
   }
 
   function calculate(draft, { sourceReleaseId = rules.sourceReleaseId, slotOnly, leaderUpperBound = false } = {}) {
@@ -358,5 +389,5 @@ export function createFormationCalculator(rules, { eventAdapters = [] } = {}) {
   // uses this relaxation; displayed and scored teams always use actual counts.
   const calculateSlotUpperBound = (draft, slotIndex) => calculate(draft, { slotOnly: requireInteger(slotIndex, 'slot index', 0, 4), leaderUpperBound: true });
   const leaderDependsOnFormation = value => t.LeaderSkillEffect.some(row => row._leaderSkillID === card(value, 'member')._leaderSkillID && (row._skillConditionGroup || row._skillCumulativeConditionID));
-  return { calculate, calculateSlot, calculateSlotUpperBound, eventPairWeights, leaderDependsOnFormation, resolveGrowth, card, matchesTarget, effectRates };
+  return { calculate, calculateSlot, calculateSlotUpperBound, leaderAdjustment, eventPairWeights, leaderDependsOnFormation, resolveGrowth, card, matchesTarget, effectRates };
 }

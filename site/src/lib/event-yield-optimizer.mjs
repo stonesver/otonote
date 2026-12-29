@@ -681,6 +681,13 @@ function sparseBonusSums(rows){
  * cards. This is a relaxation of that winning subspace, not a card prefilter
  * on the actual search. Mandatory cards and character capacities are kept. */
 export function constrainBonusCards(edges,state,valueFor,min,cards=edges){
+ const allowed=bonusCardRestriction(cards,state,valueFor,min);
+ return allowed?edges.filter(edge=>allowed.members.has(edge.member)&&allowed.supports.has(edge.support)):edges;
+}
+
+// For a conditional bound, also identify cards that appear in every
+// team reaching the floor. Other grades still consider the original pool.
+export function bonusCardRestriction(cards,state,valueFor,min){
  const memberRows=new Map(),supportRows=new Map(),memberGroups=new Map();
  for(const edge of cards){
    if(!memberRows.has(edge.member)){
@@ -693,7 +700,7 @@ export function constrainBonusCards(edges,state,valueFor,min,cards=edges){
  for(const row of supportRows.values())supportGroups.set(row.id,row.value);
  const prepare=(rows,groups,required)=>{
    const chosen=new Map();let total=0;
-   const impossible={maximum:-Infinity,withCard:()=>-Infinity};
+   const impossible={maximum:-Infinity,withCard:()=>-Infinity,requiredFrom:()=>[]};
    for(const id of required){
      const row=rows.get(id);if(!row)return impossible;
      if(chosen.has(row.group)){if(chosen.get(row.group)!==id)return impossible;continue;}
@@ -701,17 +708,29 @@ export function constrainBonusCards(edges,state,valueFor,min,cards=edges){
    }
    if(chosen.size>5)return impossible;
    const remaining=5-chosen.size,top=[];
-   // Forcing a card replaces either its own group's contribution or the
-   // last selected group. Only the best five values can affect that sum.
+   // Keep one extra group as a replacement if a team omits a chosen one.
    if(remaining)for(const [group,value] of groups){
-     if(chosen.has(group)||top.length===remaining&&value<=top[remaining-1])continue;
-     let i=Math.min(top.length,remaining-1);
+     if(chosen.has(group)||top.length>remaining&&value<=top[remaining])continue;
+     let i=Math.min(top.length,remaining);
      while(i>0&&value>top[i-1]){top[i]=top[i-1];i--;}
      top[i]=value;
    }
    if(top.length<remaining)return impossible;
+   const substitute=top.length>remaining?top.pop():-Infinity;
    const sum=top.reduce((a,b)=>a+b,0),maximum=total+sum;
-   return {maximum,withCard:id=>{
+   // If replacing a group by the next-best group loses more than our
+   // margin, that group is mandatory. Only a single surviving variant
+   // forces a specific card. The same argument covers unique supports.
+   const requiredFrom=(allowed,slack)=>{
+     const singles=new Map();
+     for(const id of allowed){
+      const {group}=rows.get(id);
+      if(chosen.has(group)||groups.get(group)-substitute<=slack)continue;
+      singles.set(group,singles.has(group)?null:id);
+     }
+     return [...singles.values()].filter(id=>id!=null);
+   };
+   return {maximum,requiredFrom,withCard:id=>{
      const row=rows.get(id);if(!row)return -Infinity;
      if(chosen.has(row.group))return chosen.get(row.group)===id?maximum:-Infinity;
      if(!remaining)return -Infinity;
@@ -721,6 +740,8 @@ export function constrainBonusCards(edges,state,valueFor,min,cards=edges){
  const members=prepare(memberRows,memberGroups,state.memberRequired),supports=prepare(supportRows,supportGroups,state.supportRequired);
  const allowedMembers=new Set([...memberRows.keys()].filter(id=>members.withCard(id)+supports.maximum>=min));
  const allowedSupports=new Set([...supportRows.keys()].filter(id=>supports.withCard(id)+members.maximum>=min));
- if(allowedMembers.size===memberRows.size&&allowedSupports.size===supportRows.size)return edges;
- return edges.filter(edge=>allowedMembers.has(edge.member)&&allowedSupports.has(edge.support));
+ const slack=members.maximum+supports.maximum-min;
+ const memberRequired=members.requiredFrom(allowedMembers,slack),supportRequired=supports.requiredFrom(allowedSupports,slack);
+ if(!memberRequired.length&&!supportRequired.length&&allowedMembers.size===memberRows.size&&allowedSupports.size===supportRows.size)return null;
+ return {members:allowedMembers,supports:allowedSupports,memberRequired,supportRequired};
 }

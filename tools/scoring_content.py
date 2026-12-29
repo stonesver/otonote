@@ -126,6 +126,8 @@ def bind_scoring_rules(master: Path, release: str, baseline=None, *, client_vers
     # The event threshold calculator needs the current song rank group too.
     music = {r['_id']: r for r in json.loads((master/'MasterLiveMusic.json').read_text())['_allData']}
     for song in tables['LiveMusic']:
+        if '_bandIDs' in music[song['_id']]:
+            song['_bandIDs'] = music[song['_id']]['_bandIDs']
         if 'TryMission' in tables:
             song['_startAt'] = music[song['_id']].get('_startAt', '')
         if '_liveScoreRankGroup' in music[song['_id']]:

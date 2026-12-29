@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFormalSkillResolver } from '../../packages/scoring/scoring-rules/formal-skills.mjs';
 import { createFormationCalculator } from '../../packages/scoring/scoring-rules/formation-power.mjs';
+import { createGekisouTeamResolver } from '../../packages/scoring/scoring-rules/gekisou-song-score.mjs';
 import { compileGekisouEffects } from '../../packages/scoring/scoring-rules/gekisou-skill-runtime.mjs';
 import { inspectPublishedSkillsCompatibility } from '../../packages/scoring/scoring-rules/scoring-compatibility.mjs';
 import { skillMechanismIssue } from '../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
@@ -137,4 +138,80 @@ test('a missing or mismatched projection entry is a data failure, not a skippabl
   assert.throws(() => createFormalSkillResolver(rules)(draft), /Invalid skill data/);
   rules.skillSemantics.sourceReleaseId = 'other';
   assert.throws(() => createFormationCalculator(rules).calculate(draft), /release mismatch/);
+});
+
+function bandSkillFixture() {
+  const { rules, draft } = eventYieldOracleFixture();
+  const t = rules.tables;
+  const song = t.LiveMusic.find(m => 'music-' + m._id === draft.selectedSongId);
+  song._bandIDs = [1];
+  song._bestMusicTagIDs = [2];
+  const other = t.LiveMusic.find(m => m !== song);
+  other._bandIDs = [2];
+  other._bestMusicTagIDs = [1];
+  for (const [code, base] of [[3001, 90100], [4013, 90200]]) {
+    for (const i of [0, 1]) {
+      const id = base + i;
+      t.SkillCondition.push({ _id: id, _conditionType: code, _conditionValues: [], _conditionTargetIDs: [3], _isPositive: Boolean(i) });
+      t.SkillConditionSet.push({ _id: id, _group: id, _conditionIds: [id] });
+    }
+  }
+  for (const [family, field, values, base] of [
+    ['LiveSkill', '_liveSkillID', [5100, 8800], 90100],
+    ['SupportSkill', '_supportSkillID', [700, 1400], 90200],
+    ['GekisouSkill', '_gekisouSkillID', [2, 4], 90100],
+    ['GekisouSupportSkill', '_gekisouSupportSkillID', [150, 250], 90200],
+  ]) {
+    const effects = t[family + 'Effect'], template = effects[0];
+    const card = family.includes('Support') ? t.SupportCard[0] : t.MemberCard[0];
+    card[family.includes('Support') ? field.replace('ID', 'Id01') : field] = 90000;
+    if (family.startsWith('Gekisou')) t[family].push({ ...t[family].find(r => r._id === template[field]), _id: 90000 });
+    for (const [i, value] of values.entries()) for (let level = 1; level <= 5; level++) {
+      effects.push({ ...template, _id: 90000 + i * 5 + level, _level: level, [field]: 90000,
+        _skillConditionGroup: base + i, _effectValue: value });
+    }
+  }
+  attachSkillSemantics(rules);
+  return { rules, draft, song, other };
+}
+
+test('formation and song bands select independent, mutually exclusive ordinary and JUST effects', () => {
+  const { rules, draft, song, other } = bandSkillFixture();
+  for (const dynamic of [false, true]) {
+    const resolve = createFormalSkillResolver(rules, { dynamic });
+    for (const pure of [true, false]) for (const music of [song, other]) {
+      draft.slots[4].memberCardId = pure ? 'member-card-5' : 'member-card-6';
+      draft.selectedSongId = 'music-' + music._id;
+      const { liveEffects, extensionMs } = resolve(draft)[0];
+      assert.deepEqual(liveEffects.map(e => e.active), [!pure, pure]);
+      assert.ok(liveEffects.every(e => e.formationDependent));
+      if (dynamic) assert.deepEqual(liveEffects.map(e => e.condition.active), [!pure, pure]);
+      assert.equal(extensionMs, music === song ? 1400 : 700);
+      const effects = compileGekisouEffects(rules, draft, dynamic, [3]).filter(e => !e.slotIndex);
+      for (const e of effects) assert.equal(Boolean(e.programs._skillConditionGroup.match({})), e.active);
+      assert.deepEqual(effects.filter(e => e.active).map(e => e.definition._effectValue), [pure ? 4 : 2, music === song ? 250 : 150]);
+    }
+  }
+  const team = createGekisouTeamResolver(rules);
+  for (const music of [song, other, song]) {
+    const cached = team({ ...draft, selectedSongId: 'music-' + music._id }, [3, 3, 3], { dynamic: true, reuse: true });
+    assert.equal(cached.perfect[0].extensionMs, music === song ? 1400 : 700);
+  }
+  assert.equal(inspectPublishedSkillsCompatibility(rules, pool).status, 'compatible');
+});
+
+test('an explicitly bandless song is distinct from missing or ambiguous song data', () => {
+  const { rules, draft, song } = bandSkillFixture();
+  const resolve = createFormalSkillResolver(rules);
+  song._bandIDs = [];
+  assert.equal(resolve(draft)[0].extensionMs, 700);
+  for (const bands of [undefined, [1, 2], ['1']]) {
+    song._bandIDs = bands;
+    assert.throws(() => resolve(draft), { code: 'unsupported_skill_mechanism' });
+    assert.throws(() => compileGekisouEffects(rules, draft, true, [3]), { code: 'unsupported_skill_mechanism' });
+  }
+  song._bandIDs = [1];
+  assert.throws(() => resolve({ ...draft, selectedSongId: null }), { code: 'unsupported_skill_mechanism' });
+  rules.tables.SkillCondition.find(c => c._id === 90100)._conditionValues = [25];
+  assert.throws(() => resolve(draft), { code: 'unsupported_skill_mechanism' });
 });

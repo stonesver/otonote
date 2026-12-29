@@ -53,7 +53,10 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
   for (const [key, skill] of pairSkills) {
     const id=profileIds?.get(key);
     if(id!==undefined&&compiled.has(id)){profiles.set(key,compiled.get(id));continue;}
-    const effects = skill.liveEffects.filter(e => e.active).map(e => ({ type: e.type,
+    // A single pair does not determine the team's band. Include both possible
+    // branches in the relaxation, then resolve the actual team at scoring time.
+    const effects = skill.liveEffects.filter(e => e.active || e.formationDependent).map(e => ({ type: e.type,
+      formationDependent: e.formationDependent,
       value: Math.fround(Math.floor(Math.fround(Math.fround(e.rate) * 100000)) / 100000),
       durationRawMs: e.durationRawMs ?? e.durationMs, dynamic: Boolean(e.cumulative),
       ...(e.cumulative ? {cumulative:e.cumulative,updates:Number.isInteger(e.cumulative.maximum)&&e.cumulative.maximum>=0
@@ -281,7 +284,7 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     // All legal teams in this subspace have exactly the same command stream at
     // a given power. Positive native multiplications/floors are monotone in
     // power; the maximum-power feasible team therefore supplies an exact bound.
-    if (!inputWindows && !model.powerIsUpperBound && types.size === 1 && [...types.values()][0].effects.every(e => e.value >= 0 && !e.dynamic)) {
+    if (!inputWindows && !model.powerIsUpperBound && types.size === 1 && [...types.values()][0].effects.every(e => e.value >= 0 && !e.dynamic && !e.formationDependent)) {
       const key = `exact:${[...types.keys()][0]}:${solution.weight}`;
       const value=remember(key, () => { bound.stats.fullScoreCalculations++; return song.calculate(draftForSolution())[metric]; });
       return includePriority?{upper:value,priority:value}:value;

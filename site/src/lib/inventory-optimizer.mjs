@@ -208,7 +208,7 @@ export async function optimizeInventory({ rules, draft, scope = "selected", inve
   const calculator = createFormationCalculator(rules);
   const song = metric[objective] ? (mode === "gekisou" ? createGekisouSongCalculator(rules, chart, { scenario: gekisouScenario }) : createFormalSongCalculator(rules, chart)) : null;
   const inputHash = stableSnapshotHash({ input, objective, mode, scenario: song?.scenario, topN, chartHash: song?.timeline.chartHash,
-    placementSearchVersion: 1, boundVersion: 4, ruleSetVersion: rules.ruleSetVersion, rulesHash: stableSnapshotHash(rules) });
+    placementSearchVersion: 1, boundVersion: 5, ruleSetVersion: rules.ruleSetVersion, rulesHash: stableSnapshotHash(rules) });
   if (checkpoint && (checkpoint.inputHash !== inputHash || checkpoint.schemaVersion !== 1)) throw new Error("checkpoint input_mismatch");
   const unsupportedLeaders = [], unsupportedPairs = [];
   const leaderIds = await supportedLeaderIds(calculator, input, unsupportedLeaders, { signal, yieldControl });
@@ -226,7 +226,7 @@ export async function optimizeInventory({ rules, draft, scope = "selected", inve
     for (const member of input.inventory.memberCardIds) {
       let max = 0;
       for (const support of input.inventory.supportCardIds) {
-        const pair = { slots: [{ memberCardId: member, supportCardId: support }], modifiers: input.draft.modifiers };
+        const pair = { selectedSongId: input.draft.selectedSongId, slots: [{ memberCardId: member, supportCardId: support }], modifiers: input.draft.modifiers };
         let skill, justEffects;
         try {
           skill = resolve(pair)[0];
@@ -238,7 +238,7 @@ export async function optimizeInventory({ rules, draft, scope = "selected", inve
         }
         pairSkills.set(keyOf(member, support), skill);
         const effects = skill.liveEffects;
-        const sum = effects.filter((e, i) => e.active || justEffects[i]?.active).reduce((s, e) => s + Math.abs(Math.fround(Math.floor(Math.fround(e.rate * 100000)) / 100000)), 0);
+        const sum = effects.filter((e, i) => e.active || e.formationDependent || justEffects[i]?.active).reduce((s, e) => s + Math.abs(Math.fround(Math.floor(Math.fround(e.rate * 100000)) / 100000)), 0);
         max = Math.max(max, sum);
       }
       maxima.push(max);

@@ -110,6 +110,31 @@ class SkillProjectionTests(unittest.TestCase):
         t['LeaderSkillEffect'][-1]['_effectExecuteLimitCount'] = 2
         self.assertEqual(self.project()['LeaderSkill:99002:1']['status'], 'blocked')
 
+    def test_band_branches_need_a_reviewed_build_matching_targets_and_a_safe_bound(self):
+        t = self.tables
+        effects = duplicate_live_skill(t, 99002, 3200)
+        for group, positive in [(99003, False), (99004, True)]:
+            t['SkillCondition'].append(dict(_id=group, _conditionType=3001, _conditionValues=[],
+                                            _isPositive=positive, _conditionTargetIDs=[3]))
+            t['SkillConditionSet'].append(dict(_id=group, _group=group, _conditionIds=[group]))
+        for row in effects:
+            row['_skillConditionGroup'] = 99003
+            t['LiveSkillEffect'].append(dict(row, _id=row['_id'] + 100, _effectValue=6300,
+                                             _skillConditionGroup=99004))
+        def decision(version='global-1.4.0-132'):
+            return project_skill_semantics(t, 'test', client_version=version)['levels']['LiveSkill:99002:1']
+        self.assertEqual(decision()['status'], 'conditional')
+        self.assertEqual(decision('global-1.3.1-1')['status'], 'blocked')
+        for field, value in [('_conditionValues', [25]), ('_conditionTargetIDs', [4]),
+                             ('_conditionTargetIDs', [3, 3]), ('_isPositive', False)]:
+            condition = t['SkillCondition'][-1]
+            with self.subTest(field=field, value=value):
+                previous, condition[field] = condition[field], value
+                self.assertEqual(decision()['status'], 'blocked')
+                condition[field] = previous
+        effects[0]['_effectValue'] = 7000
+        self.assertEqual(decision()['status'], 'blocked')
+
     def test_unknowns_group_by_mechanism_only_on_affected_levels_and_public_cards(self):
         for identifier in (99001, 99002, 99003):
             rows = duplicate_live_skill(self.tables, identifier, 1234)

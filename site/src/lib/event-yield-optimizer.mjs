@@ -24,14 +24,14 @@ import {createChallengeContinuationPlanner} from './event-yield-continuation.mjs
 export {challengeContinuation,createChallengeContinuationPlanner} from './event-yield-continuation.mjs';
 
 // This cache belongs to one calculation job. Music identity/difficulty affects
-// scoring, but candidate preparation only reads effective type and favorite tags.
+// scoring, but candidate preparation reads effective type, favorite tags and song bands.
 // Keep all other inputs in the key so growth, inventory or event changes miss.
 export function eventCandidateKey(rules,draft,inventory,scope,eventAdapters,includeMusic=true,constraints={}){
  const music=createEventPipeline(rules,draft.modifiers.event,eventAdapters).apply('song_context',
    rules.tables.LiveMusic.find(m=>`music-${m._id}`===draft.selectedSongId),{draft});
  if(!music)throw Error('缺少歌曲资料');
  return JSON.stringify({source:rules.sourceReleaseId,version:rules.ruleSetVersion,native:rules.nativeSha256,
-   scope,inventory,constraints,slots:draft.slots,modifiers:draft.modifiers,...(includeMusic?{type:music._musicType,tags:music._bestMusicTagIDs}:{})});
+   scope,inventory,constraints,slots:draft.slots,modifiers:draft.modifiers,...(includeMusic?{type:music._musicType,tags:music._bestMusicTagIDs,bands:music._bandIDs}:{})});
 }
 
 // Within a search use the same fixed growth as the bonus bounds. Standalone
@@ -344,7 +344,7 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
  if(!models||signal?.aborted)return {report};
  const pairSkills=new Map(),resolver=createFormalSkillResolver(rules);
  for(const memberCardId of input.inventory.memberCardIds)for(const supportCardId of input.inventory.supportCardIds)
-   pairSkills.set(`${memberCardId}|${supportCardId}`,resolver({slots:[{memberCardId,supportCardId}],modifiers:input.draft.modifiers})[0]);
+   pairSkills.set(`${memberCardId}|${supportCardId}`,resolver({selectedSongId:input.draft.selectedSongId,slots:[{memberCardId,supportCardId}],modifiers:input.draft.modifiers})[0]);
  const song=createFormalSongCalculator(rules,chart,{eventAdapters,sparseFactors:true});
  const bound=createOrdinaryScoreBound({song,pairSkills,legacyFactor:Infinity,input,metric:basis,bonusConstraintBound:true});
  const conditionalBounds=new Map();let conditionalMatchingCalls=0;

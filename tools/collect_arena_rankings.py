@@ -145,17 +145,37 @@ class ArenaRankingClient(GameClient):
 
 
 def run_capture(plan, profile, account, password, root, *, game_factory=ArenaRankingClient,
-                sdk_factory=SdkClient, publisher=publish_observations, before_login=lambda: None):
+                sdk_factory=SdkClient, publisher=publish_observations, before_login=lambda: None,
+                progress=lambda stage: None):
     game = game_factory(plan)
+    progress('discovering')
     host = game.discover()  # Public version negotiation precedes credential use.
     before_login()
+    progress('sdk_login')
     sdk = sdk_factory(replace(profile, version=game.client_version, language=game.server['language']))
     identity = sdk.login(account, password)
     try:
-        observations = game.export(identity, sdk.device_id, host)
+        observations = game.export(identity, sdk.device_id, host, progress)
     finally:
         identity = None
+    progress('publishing')
     return publisher(observations, root, game.server_id)
+
+
+def capture_failure_reason(exc):
+    # Status files and service output must never include exception text or player data.
+    if isinstance(exc, ValueError) and str(exc) in {
+        'duplicate_arena_ranking_player', 'invalid_arena_ranking_player', 'invalid_arena_ranking_order',
+        'invalid_arena_ranking_number', 'invalid_arena_ranking_entries', 'invalid_arena_ranking_source',
+        'invalid deck number', 'invalid deck card', 'invalid deck slot', 'duplicate deck slot or order',
+        'invalid high score deck',
+    }:
+        return str(exc).replace(' ', '_')
+    if isinstance(exc, TimeoutError):
+        return 'timeout'
+    if isinstance(exc, OSError):
+        return 'io_error'
+    return 'unexpected'
 
 
 def main(argv=None):
@@ -195,6 +215,12 @@ def main(argv=None):
             if (datetime.now(timezone.utc)-attempted).total_seconds()<21600:
                 print('Arena population capture is cooling down.');return 0
         account = password = ''
+        stage = 'selecting_season'
+
+        def progress(value):
+            nonlocal stage
+            stage = value
+
         try:
             if args.projection:
                 raw = args.projection.read_bytes()
@@ -215,6 +241,7 @@ def main(argv=None):
                         temporary=population_attempt.with_suffix('.tmp')
                         temporary.write_text(json.dumps(dict(attemptedAt=datetime.now(timezone.utc).isoformat())))
                         os.chmod(temporary,0o600);temporary.replace(population_attempt)
+                stage = 'configuration'
                 credentials = os.environ.get('CREDENTIALS_DIRECTORY')
                 if credentials:
                     account = (Path(credentials) / 'account').read_text().strip()
@@ -227,14 +254,15 @@ def main(argv=None):
                     from tools.arena_population import ArenaPopulationClient,publish_populations
                     paths=run_capture(plan,Profile.from_resources(args.sdk_resources),account,password,args.root,
                                       game_factory=ArenaPopulationClient,publisher=publish_populations,
-                                      before_login=record_population_attempt)
+                                      before_login=record_population_attempt, progress=progress)
                 else:
-                    paths = run_capture(plan, Profile.from_resources(args.sdk_resources), account, password, args.root)
+                    paths = run_capture(plan, Profile.from_resources(args.sdk_resources), account, password, args.root, progress=progress)
                 result = dict(status='complete', paused=False, boards=len(paths), seasonId=plan['seasonId'])
         except LoginError as exc:
             result = dict(status='failed', paused=pause_required(str(exc)) or str(exc) == 'ranking_credentials_required', error=str(exc))
-        except Exception:
-            result = dict(status='failed', paused=False, error='arena_capture_failed')
+        except Exception as exc:
+            result = dict(status='failed', paused=False, error='arena_capture_failed',
+                          stage=stage, reason=capture_failure_reason(exc))
         finally:
             account = password = ''
         result.update(serverId=args.server)

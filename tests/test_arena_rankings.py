@@ -212,6 +212,38 @@ class ArenaRankingTests(unittest.TestCase):
             second=query_arena_rankings(folder,**args,cursor=first['nextCursor'])
             self.assertEqual(second['entries'][0]['rank'],101)
 
+    def test_failed_capture_reports_only_stage_and_bounded_reason(self):
+        from unittest.mock import patch
+        from tools import collect_arena_rankings as capture
+        def fail(*args, progress):
+            progress('reading_rankings')
+            raise ValueError('private-secret')
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.object(capture, 'read_public_projection', return_value=({}, 'a' * 64)),
+              patch.object(capture, 'read_plan', return_value={}),
+              patch.dict(capture.os.environ, CREDENTIALS_DIRECTORY=folder),
+              patch.object(capture.Profile, 'from_resources'),
+              patch.object(capture, 'run_capture', side_effect=fail), patch('builtins.print') as log):
+            for field in ('account', 'password'):
+                (Path(folder) / field).write_text('synthetic')
+            self.assertEqual(capture.main(['--root', folder, '--lock-dir', folder, '--state-dir', folder,
+                                           '--sdk-resources', 'unused']), 2)
+            status = json.loads((Path(folder) / 'arena-global-hmt-status.json').read_text())
+            self.assertEqual(status, dict(serverId='global-hmt', status='failed', paused=False,
+                                          error='arena_capture_failed', stage='reading_rankings', reason='unexpected'))
+            self.assertNotIn('private-secret', str(log.call_args_list))
+
+    def test_capture_failure_reasons_do_not_expose_raw_input(self):
+        from tools.collect_arena_rankings import capture_failure_reason
+        self.assertEqual(capture_failure_reason(ValueError('invalid deck slot')), 'invalid_deck_slot')
+        self.assertEqual(capture_failure_reason(ValueError('private-secret')), 'unexpected')
+        self.assertEqual(capture_failure_reason(OSError('private-secret')), 'io_error')
+        data = observation()
+        data['entries'][1]['playerId'] = data['entries'][0]['playerId']
+        with self.assertRaises(ValueError) as caught:
+            validate_observation(data, 'global-hmt', '1', '1')
+        self.assertEqual(capture_failure_reason(caught.exception), 'duplicate_arena_ranking_player')
+
     def test_public_content_hash_chain_and_missing_projection(self):
         raw = json.dumps(projection()).encode(); root='/content/releases/' + '1' * 24 + '/'
         manifest = dict(region='global', root=root, contentReleaseId='test-release', locales={'zh-CN': {'files': {

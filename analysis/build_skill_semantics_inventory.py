@@ -395,6 +395,7 @@ REVIEWED_COMBINATIONS = {
     '73f0d8860b694e77a4fad85d': 'all components: band + member mission',
     '093bc7e73d5f114291159b4a': 'technic: band + attribute count',
     '9c702e6cd3f9caa39f9827cc': 'visual: band + attribute count',
+    '51b5f1c0c7e1fab95f77e28e': 'technic and visual: band + attribute count',
     '00c8613934c92281ad731deb': 'visual: band + mission count',
     'c739b79c2d32f3fab6c94533': 'performance: mission, verified identity without counter',
     '172f933ce1ed027fcc30c008': 'judgement bonus with release',

@@ -224,6 +224,27 @@ test('leader cumulative counts members rather than distinct attributes and appli
   assert.equal(calc.calculateSlotUpperBound(d,0).ratesBP.leader[1],4800);
 });
 
+test('dual leader bonuses keep band targets separate from the shared team count', () => {
+  const {r, d} = conditionalLeaderFixture(), t = r.tables;
+  t.Character.find(c => c._id === 1)._bandID = 2;
+  const count = t.LeaderSkillEffect.pop();
+  const band = {...count, _skillTargetIDs:[3], _skillConditionGroup:0, _skillCumulativeConditionID:0};
+  t.LeaderSkillEffect.push(
+    {...band, _id:992, _skillEffectType:1001, _effectValue:1100},
+    {...band, _id:993, _skillEffectType:1002, _effectValue:1200},
+    count, {...count, _id:994, _skillEffectType:1502, _effectValue:1300});
+  const calc = createFormationCalculator(r);
+  for (const n of [0, 1, 2, 3, 5]) {
+    t.MemberCard.forEach(row => row._cardType = row._id <= n ? 2 : 1);
+    const rates = (base, hits) => [0, base * 1100 + hits * 2400, base * 1200 + hits * 1300];
+    calc.calculate(d).slots.forEach((slot, i) => {
+      const base = i === 0 ? 0 : 1;
+      assert.deepEqual(slot.ratesBP.leader, rates(base, Math.min(n, 2)));
+      assert.deepEqual(calc.calculateSlotUpperBound(d, i).ratesBP.leader, rates(base, 2));
+    });
+  }
+});
+
 test('conditional leader search keeps a genuine upper bound and agrees with exhaustive native-power evaluation',async()=>{
   const {r,d}=conditionalLeaderFixture(), calc=createFormationCalculator(r);
   const result=await optimizeInventory({rules:r,draft:d,scope:'owned',objective:'formation_power',topN:1,maxEvaluations:0,

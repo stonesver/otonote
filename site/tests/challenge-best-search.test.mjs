@@ -8,7 +8,7 @@ import {createFormationCalculator} from '../../packages/scoring/scoring-rules/fo
 import {createEventTeamScoreUpper} from '../src/lib/event-yield-refinement.mjs';
 import {createFormalSongCalculator} from '../../packages/scoring/scoring-rules/formal-song-score.mjs';
 import {createFormalSkillResolver} from '../../packages/scoring/scoring-rules/formal-skills.mjs';
-import {createOrdinaryScoreBound} from '../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
+import {createMixedBandCheck,createOrdinaryScoreBound} from '../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
 import {maximumPairing,partitionPairing} from '../../packages/scoring/scoring-rules/maximum-pairing.mjs';
 import {compilePairingModels,draftFromPairing,optimizeInventory} from '../src/lib/inventory-optimizer.mjs';
 import {resolveSearchInput} from '../../packages/scoring/scoring-rules/formation-input.mjs';
@@ -286,6 +286,36 @@ test('other-bandmate count excludes the leader but all five slots can benefit',(
  assert.throws(()=>power.calculate(draft),/Unsupported leader cumulative/);
  count._conditionTargetIDs=[3];count._maxCumulativeCount=5;
  assert.throws(()=>power.calculate(draft),/Unsupported leader cumulative/);
+});
+
+test('pure and mixed boosts cannot stack, but distinct band conditions can',()=>{
+ const {rules,draft,chart}=fixture(),t=rules.tables;
+ t.MemberCard[0]._liveSkillID=991;
+ for(const [id,positive] of [[991,true],[992,false]]){
+  t.SkillCondition.push({_id:id,_conditionType:3001,_conditionValues:[],_conditionTargetIDs:[3],_isPositive:positive});
+  t.SkillConditionSet.push({_id:id,_group:id,_conditionIds:[id]});
+  t.LiveSkillEffect.push({...t.LiveSkillEffect[0],_id:id,_liveSkillID:991,_skillConditionGroup:id,_effectValue:positive?12000:6000});
+ }
+ const song=createFormalSongCalculator(rules,chart);
+ const edges=draft.slots.map(({memberCardId:member,supportCardId:support})=>({member,support,key:member+'|'+support}));
+ const profiles=()=>{
+  const resolve=createFormalSkillResolver(rules);
+  return new Map(edges.map((e,i)=>[e.key,resolve({...draft,slots:[draft.slots[i]]})[0]]));
+ };
+ const upper=(pairSkills,mixedBand=false)=>createOrdinaryScoreBound({song,pairSkills,mixedBand,
+  input:{draft},metric:'maximumScore',bonusConstraintBound:true}).teamScoreUpper(100000,edges);
+ const pairs=profiles(),isMixed=createMixedBandCheck(rules,pairs);
+ assert.equal(isMixed(['member-card-1']),false);
+ assert.equal(isMixed(['member-card-6']),true);
+ const both=upper(pairs),mixed=upper(pairs,true);
+ assert.ok(mixed<both);
+ // A pure band 1 team now qualifies for both boosts.
+ t.SkillCondition.at(-1)._conditionTargetIDs=[4];
+ assert.ok(upper(profiles())>both);
+ t.SkillCondition.at(-1)._isPositive=true;
+ const twoBands=createMixedBandCheck(rules,profiles());
+ assert.equal(twoBands(['member-card-6']),false);
+ assert.equal(twoBands(['member-card-1','member-card-6']),true);
 });
 
 test('ordinary and challenge searches resolve mixed bands on the final roster and bound either skill branch',async()=>{

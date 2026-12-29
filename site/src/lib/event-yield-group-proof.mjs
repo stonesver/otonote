@@ -3,7 +3,7 @@ import {createMaximumPairing,createGridPairingFactory,partitionPairing} from './
 import {draftFromPairing} from './inventory-optimizer.mjs';
 import {createFormalSkillResolver} from './scoring-rules/formal-skills.mjs';
 import {createFormalSongCalculator,prepareFormalChart} from './scoring-rules/formal-song-score.mjs';
-import {createOrdinaryScoreBound} from '../../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
+import {createMixedBandCheck,createOrdinaryScoreBound} from '../../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
 import {createBonusConstrainedScoreEnvelopeBound} from '../../../packages/scoring/scoring-rules/bonus-constrained-score-bound.mjs';
 import {createCandidateEvaluator} from './formation-candidate-evaluator.mjs';
 import {createEventEfficiency} from './scoring-rules/event-efficiency.mjs';
@@ -147,7 +147,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   for(const support of selection.inventory.supportCardIds){
    for(const id of memberPairs.get(support).keys())supportProfiles.push([support,id]);
   }
-  return {profileIds,pairSkills,profileIndex:{memberPairs,supportProfiles}};
+  return {profileIds,pairSkills,profileIndex:{memberPairs,supportProfiles},isMixed:createMixedBandCheck(rules,pairSkills)};
  };
  for(const candidate of [...candidates].sort((a,b)=>(a.seconds??Infinity)-(b.seconds??Infinity)||a.id.localeCompare(b.id))){
   if(signal?.aborted)return finish(false,'cancelled');
@@ -181,8 +181,9 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  const songFor=entry=>entry.song??=calculatorFor(entry,'full');
  const fullFor=entry=>entry.evaluator??=createCandidateEvaluator({rules,chart:entry.chart,objective:'expected_song_score'},
   {calculator:formation,song:songFor(entry)});
- const boundFor=entry=>entry.bound??=createOrdinaryScoreBound({song:songFor(entry),...entry.group.profiles,legacyFactor:Infinity,input:entry.resolved,metric:input.basis,bonusConstraintBound:true});
- const releaseEntry=entry=>{entry.evaluator=null;entry.screenEvaluator=null;entry.bound=null;entry.song=null;entry.envelopes.clear();};
+ const boundFor=(entry,mixedBand=false)=>entry[mixedBand?'mixedBound':'bound']??=createOrdinaryScoreBound({
+  song:songFor(entry),...entry.group.profiles,legacyFactor:Infinity,input:entry.resolved,metric:input.basis,bonusConstraintBound:true,mixedBand});
+ const releaseEntry=entry=>{entry.evaluator=null;entry.screenEvaluator=null;entry.bound=null;entry.mixedBound=null;entry.song=null;entry.envelopes.clear();};
  const byId=new Map(entries.map(e=>[e.candidate.id,e]));
  const seedEntry=row=>byId.get(row.song?.id)??(allowForeignSeeds?entries[0]:null);
  const cacheFor=async entry=>{
@@ -225,8 +226,8 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  };
  const scoreField=input.basis==='minimumScore'?'minimumScore':'expectedScore';
  const verifyMaximum=individualProofs&&input.basis==='maximumScore';
- const envelopeFor=(entry,rank,requiredMembers=[],witness,requiredSupports=[])=>{
-  const bound=boundFor(entry);
+ const envelopeFor=(entry,rank,requiredMembers=[],witness,requiredSupports=[],mixedBand=false)=>{
+  const bound=boundFor(entry,mixedBand);
   const envelope=verifyMaximum&&entry.scoreFloor>0&&!witness
    ?bound.normalizedMeanEnvelope(entry.scoreFloor)
    :bound.normalizedPowerEnvelope(Math.max(entry.scoreFloor??0,entry.grades.get(rank)),requiredMembers,witness,requiredSupports);
@@ -243,7 +244,8 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  const gainCount=Math.max(...[...profilesByBand.values()].map(p=>p.pairSkills.size))*(input.basis==='minimumScore'?6:1);
  const mergedFor=(group,charts,rank,state,witness)=>{
   const members=input.basis==='minimumScore'?[...state.memberRequired].sort():[];
-  const envelopes=charts.map(e=>envelopeFor(e,rank,members,witness,state.supportRequired));
+  const mixedBand=group.profiles.isMixed(state.memberRequired);
+  const envelopes=charts.map(e=>envelopeFor(e,rank,members,witness,state.supportRequired,mixedBand));
   if(envelopes.some(e=>!e))return null;
   const key=rank+':'+charts.map((e,i)=>e.candidate.id+':'+envelopes[i].assignmentKey).join(';');
   if(group.merged.has(key))return group.merged.get(key);
@@ -741,7 +743,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      // On the final 5 x 5 grid every legal pairing is one permutation.
      // Bonus totals no longer depend on the permutation. Check their grade
      // floor once, then reject only with the actual pairing's score bound.
-     const entry=state.charts[0],winner=firstFor([entry]),bound=boundFor(entry);
+     const entry=state.charts[0],winner=firstFor([entry]),bound=boundFor(entry,group.profiles.isMixed(state.memberRequired));
      const bonus=power.edges.reduce((sum,e)=>{
       sum.rewardBP+=e.bonus.rewardBP;sum.eventPointBP+=e.bonus.eventPointBP;return sum;
      },{rewardBP:0,eventPointBP:0});
@@ -763,8 +765,8 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      stats.pairPartitions++;
     }else {
      const entry=state.charts[0],team=draftFromPairing(entry.resolved,leader,power.edges,true),fixed={...state,required:power.edges.map(e=>e.key)};
-     boundFor(entry);const before=entry.bound.stats.fullScoreCalculations;
-     const upper=tiePass?eventTeamScoreUpper(entry.bound,team,power.weight):entry.bound(fixed,{...modelRow,edges:power.edges},power,()=>team);stats.boundScoreCalculations+=entry.bound.stats.fullScoreCalculations-before;
+     const bound=boundFor(entry,group.profiles.isMixed(state.memberRequired)),before=bound.stats.fullScoreCalculations;
+     const upper=tiePass?eventTeamScoreUpper(bound,team,power.weight):bound(fixed,{...modelRow,edges:power.edges},power,()=>team);stats.boundScoreCalculations+=bound.stats.fullScoreCalculations-before;
      const maxRank=model.scoreRank(Number(entry.candidate.trackId.split('-').at(-1)),upper===Infinity?Number.MAX_VALUE:upper);
      const bonus=power.edges.reduce((s,e)=>{const b=pairBonus(e);return {rewardBP:s.rewardBP+b.rewardBP,eventPointBP:s.eventPointBP+b.eventPointBP};},{rewardBP:0,eventPointBP:0});
      let canWin=false;

@@ -17,11 +17,11 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
     if (!conditionSets.has(row._group)) conditionSets.set(row._group, []);
     conditionSets.get(row._group).push(row);
   }
-  const memberActivationGroups = new Set(), formationGroups = new Set();
+  const memberActivationGroups = new Set(), formationGroups = new Map();
   for (const [group, sets] of conditionSets) {
     if (sets.length !== 1 || sets[0]._conditionIds.length !== 1) continue;
     const trigger = conditions.get(sets[0]._conditionIds[0]);
-    if (trigger?._conditionType === 3001) formationGroups.add(group);
+    if (trigger?._conditionType === 3001) formationGroups.set(group, trigger);
     if (trigger?._conditionType === 4010 && trigger._isPositive && !trigger._conditionValues.length
       && !trigger._conditionTargetIDs.length) memberActivationGroups.add(group);
   }
@@ -161,8 +161,12 @@ export function createFormalSkillResolver(rules, { judgement = 5, dynamic = fals
           for (const id of r._skillTargetIDs) if (targets.get(id)?._skillTargetType !== 4) throw new UnsupportedSkillMechanismError("Unsupported judgement target");
           judgementMatches = r._skillTargetIDs.some((id) => targets.get(id)._judgement === judgement);
         } else if (r._skillTargetIDs.length) throw new UnsupportedSkillMechanismError("Unsupported score target");
+        const formation = formationGroups.get(r._skillConditionGroup);
         return { ...program, id: r._id, type: r._skillEffectType,
-          ...(formationGroups.has(r._skillConditionGroup) ? { formationDependent: true } : {}),
+          ...(formation ? { formationDependent: true } : {}),
+          // A single pair feeds search bounds. Keep the full team's replay
+          // and its saved timing-plan context free of search metadata.
+          ...(formation && draft.slots.length === 1 ? { bandTarget: formation._conditionTargetIDs[0], pureBand: formation._isPositive } : {}),
           active: matches(r._skillConditionGroup, bandId, draft) && judgementMatches,
           ...(dynamic ? { condition: conditionFor(r._skillConditionGroup, bandId, draft), targets: r._skillEffectType === 2004 ? judgementTargets(r) : [] } : {}),
           rate: Math.fround(r._effectValue / rules.native.skillValueDivisor),

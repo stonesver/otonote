@@ -484,6 +484,11 @@ def select_catalog_records(
             str(record.get("container_path", "")),
         )
     ]
+    gacha_banners = [
+        record for record in records
+        if re.fullmatch(r"Assets/AddressableResources/Gacha/Banner/[^/]+\.png",
+                        str(record.get("container_path", "")))
+    ]
     event_images = [
         record for record in records
         if re.fullmatch(r"Assets/AddressableResources/Image/Event/[^/]+/(?:Logo|Top)/[^/]+\.png",
@@ -505,6 +510,7 @@ def select_catalog_records(
         *character_media_images,
         *band_item_and_stamp_images,
         *event_images,
+        *gacha_banners,
     ]:
         selected[str(record["source_file"])] = record
     return list(selected.values())

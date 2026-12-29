@@ -77,7 +77,7 @@ python3 -m tools.collect_arena_rankings \
 
 认证与限流错误写入固定错误码并暂停本入口；同时尊重同一 state 目录中活动采集、归档任务已有的暂停状态。`--resume` 只解除本入口经人工处理后的暂停，不解除其他采集任务的暂停。不会因下一轮或赛季切换自动重试认证。
 
-EN／韩服使用 `ournotes-arena-rankings-capture@.service`，配套两份具体区服 timer 分别在每小时第 4／6 分开始、每 10 分钟刷新，错开港澳台的第 2 分。观察挂载和 state 按 `%i` 分隔，沿用同一只读 credentials、SDK 与共用 `capture.lock`。动态入口仍是一个共享限流服务，同时检查根目录和所选 EN／韩服子目录的既有暂停状态。不可只扩充公开 `serverScopes`，还必须逐服核验已有角色、实际接口和 Master 表；若有原生 Master 绑定，发现版本不符时在提交凭据前停止。
+EN／韩服使用 `ournotes-arena-rankings-capture@.service`，配套两份具体区服 timer 分别在每小时第 4／6 分开始、每 10 分钟刷新，错开港澳台的第 2 分。观察挂载和 state 按 `%i` 分隔，沿用同一只读 credentials、SDK 与共用 `capture.lock`。三服舞台榜定时任务与活动榜采集、归档共用宿主机的 `dispatch.lock`，最多排队 120 秒。容器内的 `capture.lock` 继续保护登录。若状态为 `arena_capture_failed`，按 `stage` 和 `reason` 区分失败阶段和校验错误。跨页出现重复玩家时整轮作废，保留上一轮快照。动态入口仍是一个共享限流服务，同时检查根目录和所选 EN／韩服子目录的既有暂停状态。不可只扩充公开 `serverScopes`，还必须逐服核验已有角色、实际接口和 Master 表；若有原生 Master 绑定，发现版本不符时在提交凭据前停止。
 
 激奏榜单采集、按需查询、人数探测与本人段位换算在 Master 版本变化时，先从所选区服的官方清单核对已审核版本与当前版本的 `MasterArenaSeason`、`MasterArenaLeague`、`MasterArenaRank` 三张表。文件摘要和长度全部一致才允许绑定受审规则；清单缺失、版本不符、重复条目、异常地址或无法核验时，公共采集停止且不登录账号，本人查询不绑定旧规则换算段位。段位名称继续使用已审核投影，未审核的新卡、文本和其他资料不会随榜单公开。采集仍绑定原公开内容身份与投影摘要，不替换内容指针或审核记录。
 

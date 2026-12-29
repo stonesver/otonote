@@ -69,10 +69,12 @@ def validate_observation(value, server, season, band):
         if not isinstance(row, dict):
             raise ValueError('invalid_arena_ranking_entry')
         player, name = row.get('playerId'), row.get('name')
-        if (not isinstance(player, str) or not 1 <= len(player) <= 128 or player in seen
+        if (not isinstance(player, str) or not 1 <= len(player) <= 128
                 or not isinstance(name, str) or len(name) > 100
                 or any(ord(c) < 32 or ord(c) == 127 for c in player + name)):
             raise ValueError('invalid_arena_ranking_player')
+        if player in seen:
+            raise ValueError('duplicate_arena_ranking_player')
         rank, point = number(row.get('rank'), 1), number(row.get('point'))
         if not start <= rank <= min(end, maximum) or rank < previous:
             raise ValueError('invalid_arena_ranking_order')

@@ -59,6 +59,32 @@ test('generated AP scores match every clock and bias with dense, reversed and si
   assert.equal(createApTimingReplay(rules,timeline,prepared),null);
 });
 
+test('on-time stretches between cumulative, activation and expiry frames retain native bucket rounding',()=>{
+  const {rules,chart,draft}=timingFixture();
+  chart.duration=16;
+  chart.skillTimings=[1,4,7,10,13];
+  chart.notes=chart.skillTimings.flatMap(t=>[-41,-1,0,1,39,40,80,411,959,960,999,1000,1001,1041,1580,2120].map(delta=>
+    ({id:String(t*1000+delta),type:'tap',tick:t*1000+delta,position:0,size:4})));
+  for(const row of rules.tables.LiveSkillEffect){
+    row._effectValue=3331;
+    row._activationTimeSecond=1;
+  }
+  const timeline=createFormalSongCalculator(rules,chart).timeline;
+  const empty={order:[0,1,2,3,4],adjustments:[]};
+  const engine=createPerformanceSongCalculator(rules,chart,{performance:apTimingPerformance(timeline,empty)});
+  const prepared=engine.prepare(draft),score=createApTimingReplay(rules,timeline,prepared);
+  for(const order of [empty.order,[1,2,3,4,0]])for(const frameRate of [60,120]){
+    // Move notes both inside and outside the count window, then return to
+    // the unmodified chart on the same replay buffers.
+    for(const indices of [[11,12],[59,60],[]]){
+      const adjustments=indices.map((scoreIndex,i)=>({scoreIndex,timingOffsetMs:i?-40:20}));
+      const condition={frameRate,phaseMs:1/6};
+      const replay=engine.withPerformance(apTimingPerformance(timeline,{order,adjustments},condition));
+      assert.equal(score({order,adjustments},condition),replay.calculate(draft).expectedScore);
+    }
+  }
+});
+
 test('complete order/policy score covers independent native replay of every declared uniform policy',()=>{
   const {rules,chart,draft}=timingFixture();
   chart.notes=chart.notes.slice(0,6);
@@ -117,14 +143,22 @@ test('AP pairing bounds and the completed certificate cover an independent compl
   const root={leader:model.leader,required:constraints.lockedPairs.map(s=>`${s.memberCardId}|${s.supportCardId}`),forbidden:[]};
   const solve=state=>maximumPairing({edges:model.edges,requiredMembers:[model.leader],required:state.required,forbidden:state.forbidden});
   const solution=solve(root);
+  const policy = createApTimingScoreBound({rules,song,pairSkills,input,legacyFactor:Infinity,
+    jointPowerBound:true,policyOnly:true});
   for(const state of [root,...partitionPairing(root,solution)]){
     const solved=solve(state);if(!solved)continue;
     const exact=Math.max(...rows.filter(r=>state.required.every(k=>r.keys.has(k))&&state.forbidden.every(k=>!r.keys.has(k))).map(r=>r.value));
     const upper=bound(state,model,solved,()=>draftFromPairing(input,state.leader,solved.edges));
     assert.ok(upper>=exact,`${upper} < ${exact}`);
+    const domain = {...state, memberRequired:inventory.memberCardIds,
+      supportRequired:constraints.lockedPairs.map(s => s.supportCardId)};
+    const robust = policy.withCutoff(domain,model,solved,()=>draftFromPairing(input,state.leader,solved.edges),exact-1);
+    assert.ok(robust>=exact,`${robust} < ${exact}`);
   }
   const result=await optimizeChallenge({rules,chart,draft,inventory,constraints,eventId:1,scope:'owned',maxEvaluations:0,yieldControl:async()=>{}});
-  assert.equal(result.results[0].value,Math.max(...rows.map(r=>r.value)));
+  assert.deepEqual(result.results.map(r=>r.value),rows.map(r=>r.value).sort((a,b)=>b-a).slice(0,3));
+  assert.equal(result.certifiedSearch.topNComplete,true);
+  assert.equal(result.certifiedSearch.certifiedCount,3);
   assert.equal(result.certifiedSearch.bestProven,true);assert.equal(result.certifiedSearch.optimalityGap,0);
   assert.equal(result.certifiedSearch.scope,'team_for_chart_ap_policies');
   const unsupported=structuredClone(pairSkills);unsupported.values().next().value.liveEffects[0].release=[5];

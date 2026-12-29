@@ -56,8 +56,9 @@ test('challenge controls remain functional after moving outside the result panel
  node('[data-challenge-opt-objective]').value='ap_timing';ui.sync();node('[data-challenge-opt-run]').listeners.click();
  assert.equal(workers.at(-1).payload.draft.modifiers.performanceScenario.profile,'ap_timing');
  workers.at(-1).listeners.message({data:{type:'result',result:{objective:'maximum_song_score',results:[],status:'completed',practical:{finalists:6},
-  certifiedSearch:{evaluated:5,expanded:42,frontier:0,bestProven:true,scope:'team_for_chart_ap_policies',optimalityGap:0}}}});
+  certifiedSearch:{evaluated:5,expanded:42,frontier:0,bestProven:true,topNComplete:true,certifiedCount:3,scope:'team_for_chart_ap_policies',optimalityGap:0}}}});
  assert.match(node('[data-challenge-opt-status]').textContent,/预设 AP 微操策略内的最佳配队/);
+ assert.match(node('[data-challenge-opt-status]').textContent,/已验证前 3 支队伍的分数排名/);
  assert.match(node('[data-challenge-opt-status]').textContent,/不包含任意逐键独立偏移/);
  assert.equal(progress.dataset.state,'complete');
  node('[data-challenge-opt-run]').listeners.click();

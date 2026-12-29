@@ -29,7 +29,7 @@ export function createJointPowerScoreBound({coefficients,spans,profileFor,metric
   // assignments, keeping each pair's power and skill together. This relaxes
   // support uniqueness but never combines one pair's power with another's
   // skill. Every lambda is independently safe; iterations only tighten it.
-  return (available, forced, leader, solution, error, priceSupports, cutoff = -Infinity, required = []) => {
+  return (available, forced, leader, solution, error, priceSupports, cutoff = -Infinity, required = [], members = [], onPairing) => {
     const maximumPower=solution.weight;
     if (!jointLinear || maximumPower <= 0) return Infinity;
     const compulsory = new Map(forced.map(e => [e.character,e]));
@@ -39,11 +39,12 @@ export function createJointPowerScoreBound({coefficients,spans,profileFor,metric
     for (const e of available) {
       largestPower=Math.max(largestPower,Math.abs(e.weight));
       const fixed = compulsory.get(e.character);
+      if (members.length===5 && !members.includes(e.member)) continue;
       if (fixed && fixed.key !== e.key || e.character === leaderCharacter && e.member !== leader) continue;
       let group = groups.get(e.character);
-      if (!group) groups.set(e.character,group={mandatory:Boolean(fixed)||e.character===leaderCharacter,profiles:new Map(),edges:[]});
+      if (!group) groups.set(e.character,group={mandatory:Boolean(fixed)||e.character===leaderCharacter||members.includes(e.member),profiles:new Map(),edges:[]});
       const data = dataFor(e), previous = group.profiles.get(data.profile);
-      if (priceSupports || required.length) group.edges.push(data);
+      if (priceSupports || required.length || members.length===5) group.edges.push(data);
       if (!previous || e.weight > previous.edge.weight) group.profiles.set(data.profile,data);
     }
     // With exactly five distinct characters every one must be picked.
@@ -121,6 +122,26 @@ export function createJointPowerScoreBound({coefficients,spans,profileFor,metric
       if (!Number.isFinite(next)||next<=0||Math.abs(next-lambda)<=lambda*1e-6)break;
       lambda=next;
     }
+    if (members.length === 5 && groups.size === 5 && forced.length < 5) {
+      // Tune lambda again with distinct supports. Repeating an unusually
+      // strong support in the relaxation can skew the power/gain ratio.
+      const columns = supportColumns(groups, required);
+      lambda = bestLambda;
+      let best;
+      for (let i = 0; i < 3; i++) {
+        const result = fixedRosterBound(columns, lambda, required.length, positional);
+        if (!result) break;
+        const value = roundedUpper(base + result.value, lambda);
+        if (value <= cutoff) return value;
+        if (!best || value < upper) best = result;
+        upper = Math.min(upper, value);
+        const next = (base + result.value) / result.weight - lambda;
+        if (!Number.isFinite(next) || next <= 0 || Math.abs(next-lambda) <= lambda*1e-6) break;
+        lambda = next;
+      }
+      if (best) onPairing?.(best);
+      return upper;
+    }
     if ((priceSupports || required.length) && forced.length < 5) {
       lambda=bestLambda;
       // Feasible matching gives a lower bound for this LINEAR objective (not
@@ -176,4 +197,70 @@ export function createJointPowerScoreBound({coefficients,spans,profileFor,metric
     }
     return upper;
   };
+}
+
+// Each row is one fixed member. A mandatory support must be consumed
+// before we can start skipping columns. Locks and bans are already applied.
+function supportColumns(groups, required) {
+  const columns = new Map(required.map(s => [s, []]));
+  let member = 0;
+  for (const group of groups.values()) {
+    for (const data of group.edges) {
+      const {support} = data.edge;
+      if (!columns.has(support)) columns.set(support, []);
+      columns.get(support)[member] = data;
+    }
+    member++;
+  }
+  return [...columns.values()];
+}
+
+// Low five bits are members, high five bits are skill positions. Only
+// masks with equal cardinalities are reachable. Process larger sets first
+// so one support can never be selected twice in the same column.
+const masksBySize = Array.from({length: 6}, () => []);
+for (let mask = 0; mask < 32; mask++) {
+  let count = 0;
+  for (let bits = mask; bits; bits &= bits - 1) count++;
+  masksBySize[count].push(mask);
+}
+const rosterMasks = masksBySize.map(masks =>
+  masks.flatMap(rows => masks.map(positions => rows | (positions << 5))));
+
+function fixedRosterBound(columns, lambda, requiredCount, positional) {
+  const scores = new Float64Array(1024).fill(-Infinity);
+  const paths = new Int32Array(1024 * 5), weights = new Float64Array(25);
+  scores[0] = 0;
+  for (const [column, entries] of columns.entries()) {
+    for (let row = 0; row < 5; row++) {
+      const data = entries[row];
+      if (!data) continue;
+      const power = lambda * data.edge.weight;
+      for (let p = 0; p < 5; p++)
+        weights[5*row+p] = power + (positional ? data.gains[p] : data.mean);
+    }
+    for (let k = Math.min(4, column); k >= Math.min(column, requiredCount); k--) {
+      for (const mask of rosterMasks[k]) {
+        if (scores[mask] === -Infinity) continue;
+        for (let row = 0; row < 5; row++) {
+          if (mask & (1<<row) || !entries[row]) continue;
+          for (let p = 0; p < 5; p++) {
+            if (mask & (32<<p)) continue;
+            const target = mask | (1<<row) | (32<<p);
+            const sum = scores[mask] + weights[5*row+p];
+            if (sum <= scores[target]) continue;
+            scores[target] = sum;
+            for (let m = 0; m < 5; m++) paths[target*5+m] = paths[mask*5+m];
+            paths[target*5+row] = column;
+          }
+        }
+      }
+    }
+  }
+  if (scores[1023] === -Infinity) return null;
+  // Match maximumPairing's stable slot order. Only the native evaluator
+  // can turn this legal witness into an incumbent score.
+  const edges = Array.from({length: 5}, (_, row) => columns[paths[1023*5+row]][row].edge);
+  edges.sort((a,b) => a.key.localeCompare(b.key));
+  return {value:scores[1023], edges, weight:edges.reduce((sum,e) => sum+e.weight, 0)};
 }

@@ -281,6 +281,20 @@ test('other-bandmate count excludes the leader but all five slots can benefit',(
    assert.deepEqual(power.calculateSlotUpperBound(draft,i).ratesBP.leader,Array(3).fill(725*4+attribute));
   }
   assert.equal(createEventTeamScoreUpper({teamScoreUpper:p=>p},power,draft)(draft),exact.total.total);
+  // Every partial roster must still cover this completion. In particular,
+  // an optional off-band member leaves one fewer vacancy on its own row.
+  const ids = draft.slots.map(slot => slot.memberCardId);
+  const adjust = power.leaderAdjustment(draft, ids[2]);
+  const order = [2, 4, 1, 3, 0].map(i => ids[i]);
+  for (let size = 1; size <= 5; size++) {
+    const correction = adjust(order.slice(0, size));
+    for (const [i, id] of ids.entries()) {
+      const upper = power.calculateSlotUpperBound(draft, i).total.total + correction(id);
+      assert.ok(upper >= exact.slots[i].total.total);
+      if (size === 5 || i === 0 && size === 4) assert.equal(upper, exact.slots[i].total.total);
+    }
+  }
+  if (n === 0) assert.ok(adjust([ids[2]])(ids[0]) < 0);
  }
  count._conditionTargetIDs=[9];
  assert.throws(()=>power.calculate(draft),/Unsupported leader cumulative/);
@@ -399,6 +413,17 @@ test('required supports with uneven growth keep a valid score bound even across 
       const value=cutoff=>bound.withCutoff(state,model,solution,()=>draftFromPairing(input,leader,solution.edges),cutoff);
       assert.ok(value(best)>=best);
       assert.equal(value(best-1),value(-Infinity),'a surviving partition retains its original priority');
+      // Now fix the five members and compare the two-mask DP against
+      // every legal support injection. The witness must itself be feasible.
+      let pairing;
+      const fixed = {...state, memberRequired:inventory.memberCardIds};
+      const upper = bound.withCutoff(fixed,model,solution,()=>draftFromPairing(input,leader,solution.edges),
+        best-1, result => { pairing = result; });
+      assert.ok(upper >= best);
+      const keys = pairing.edges.map(e => e.key);
+      assert.deepEqual(keys, [...keys].sort((a,b) => a.localeCompare(b)));
+      assert.ok(legal.some(row => row.keys.every(key => keys.includes(key))));
+      assert.equal(pairing.weight, pairing.edges.reduce((sum,e) => sum + e.weight, 0));
     }
   }
 });

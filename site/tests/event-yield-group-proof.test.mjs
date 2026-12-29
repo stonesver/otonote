@@ -177,6 +177,49 @@ test('fixed members use the actual cumulative leader count across every support 
  }
 });
 
+test('both bonus floors preserve the best mixed team under a cumulative band leader',async()=>{
+ const f=eventYieldOracleFixture(),t=f.rules.tables;
+ for(const [kind,n] of [['member',6],['member',7],['support',7]]){
+  const id=kind+'-card-'+n;
+  f.inventory[kind+'CardIds'].push(id);
+  f.inventory.growth[id]={...f.inventory.growth[kind+'-card-5']};
+ }
+ f.draft.modifiers.growth=f.inventory.growth;
+ // The off-band member earns event points but lowers everyone's leader bonus.
+ // The independent badge bonus belongs to support 6.
+ t.EventEffect[0]._memberCardId=6;
+ t.MemberCard.find(m=>m._id===3)._leaderSkillID=991;
+ t.SkillCumulativeCondition.push({_id:991,_skillCumulativeConditionType:3001,_conditionValues:[1],_conditionTargetIDs:[3],_maxCumulativeCount:4});
+ t.LeaderSkillEffect.push({_id:991,_leaderSkillID:991,_level:1,_skillEffectType:1500,_effectValue:2000,
+  _skillCumulativeConditionID:991,_skillTargetIDs:[]});
+ const constraints={leaderId:'member-card-3',lockedPairs:f.draft.slots.slice(0,3)};
+ const song=createFormalSongCalculator(f.rules,f.chart);
+ // Enumerate all 3 × 6 completions carrying both bonuses, pairing support 6
+ // with either open member. Only the best can reach the last grade.
+ let threshold=0;
+ for(const other of [4,5,7])for(const [a,b] of permutations([4,5,6,7],2)){
+  if(a!==6&&b!==6)continue;
+  const slots=[...constraints.lockedPairs,
+   {memberCardId:'member-card-6',supportCardId:'support-card-'+a},
+   {memberCardId:'member-card-'+other,supportCardId:'support-card-'+b}];
+  threshold=Math.max(threshold,song.calculate({...f.draft,slots}).minimumScore);
+ }
+ for(const r of t.LiveScoreRank)r._requiredScore=r._liveScoreRank===7?threshold:r._liveScoreRank-2;
+ const input={...f,mode:'ordinary',basis:'minimumScore',liveBoost:1,includeChallenge:false,constraints};
+ const seed={draft:f.draft,song:f.candidate,orderCount:120,reward:{mode:'ordinary'},total:{badges:0,eventPoints:0}};
+ for(const goal of ['badges','eventPoints']){
+  const proof=await proveEventYieldGroups({rules:f.rules,eventId:1,input,candidates:[f.candidate],goal,individualProofs:true,
+   initialRows:[seed],loadChart:async()=>f.chart,getScoreCache:async()=>new Map()});
+  assert.ok(proof.certificate.perChartBestProven);
+  const row=proof.results[0];
+  assert.equal(row.reward.scoreRank,7);
+  assert.equal(row.minimumScore,threshold);
+  assert.equal(row.orderCount,120);
+  assert.ok(row.draft.slots.some(s=>s.memberCardId==='member-card-6'));
+  assert.ok(row.draft.slots.some(s=>s.supportCardId==='support-card-6'));
+ }
+});
+
 test('single and grouped reward proofs retain the winning pure or mixed roster',async()=>{
  for(const strongerPure of [true,false]){
   const f=eventYieldOracleFixture(),t=f.rules.tables;

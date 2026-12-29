@@ -16,7 +16,8 @@ export async function optimizeChallenge({rules,eventId,draft,chart,scope='owned'
   const next=structuredClone(draft);
   next.modifiers??={};
   // A saved plan is a replay witness, not a reusable search certificate.
-  if (next.modifiers.performanceScenario?.profile === 'ap_timing') delete next.modifiers.apTimingPlan;
+  const apTiming = next.modifiers.performanceScenario?.profile === 'ap_timing';
+  if (apTiming) delete next.modifiers.apTimingPlan;
   next.modifiers.event={id:eventId,sourceReleaseId:rules.sourceReleaseId};
   if(scope==='owned') {
     if(!inventory)throw Error('请先导入并保存实际卡库与养成');
@@ -33,7 +34,9 @@ export async function optimizeChallenge({rules,eventId,draft,chart,scope='owned'
  let resumeExact;
  const exact=await searchEventFormations({rules,draft:next,chart,scope,inventory,constraints,objective,
    eventAdapters,modelCache,seeds:result.results,maxEvaluations,signal,onProgress,yieldControl,baselineResult:result.baselineResult,
-   scoreCache,scoreCounters:result.practical,proofCount:1,scoreBoundOptions:{jointPowerBound:true},partitionCards:true,shouldPause,
+   // A tight joint bound can find the winner on the first exact replay.
+   // Keep competing AP lineups until the other two slots are covered too.
+   scoreCache,scoreCounters:result.practical,proofCount:apTiming ? 3 : 1,scoreBoundOptions:{jointPowerBound:true},partitionCards:true,shouldPause,
    onContinuation:resume=>{resumeExact=resume;}});
  const combine=exact=>{
   const {results:exactResults,...certificate}=exact;
@@ -42,7 +45,7 @@ export async function optimizeChallenge({rules,eventId,draft,chart,scope='owned'
       [...result.warnings.filter(w=>!PRACTICAL_SEARCH_WARNINGS.includes(w) && w!=='结果限于已比较的候选队伍，未证明全局最优。'),
         '先生成实用候选，再以完整配对分区和上界搜索；只有精确阶段完成后才证明当前模型内的最优，预算耗尽仍可能改进。'],
     searchMethod:exact.searchStatus==='player_scenario_bound_unavailable'?'practical':'certified',
-    certifiedSearch:{...certificate,scope:next.modifiers.performanceScenario?.profile==='ap_timing'?'team_for_chart_ap_policies':'team_for_chart'},status:exact.searchStatus==='player_scenario_bound_unavailable'?result.status:exact.searchStatus,
+    certifiedSearch:{...certificate,scope:apTiming?'team_for_chart_ap_policies':'team_for_chart'},status:exact.searchStatus==='player_scenario_bound_unavailable'?result.status:exact.searchStatus,
     mode:'challenge',eventId});
  };
  if(resumeExact)onContinuation?.(async()=>combine(await resumeExact()));

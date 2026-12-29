@@ -85,6 +85,31 @@ class SkillProjectionTests(unittest.TestCase):
         self.assertEqual(diagnostic['status'], 'compatible')
         self.assertEqual(diagnostic['leaderChecks'], 10)
 
+    def test_dual_component_leader_uses_band_and_capped_attribute_count(self):
+        t = self.tables
+        for i, skill in enumerate((99001, 99002)):
+            targets = [8 + i, 9 + i, 10 + i, 11 + i]
+            t['MemberCard'][i]['_leaderSkillID'] = skill
+            t['SkillConditionSet'].append(dict(_id=skill, _group=skill, _conditionIds=[skill]))
+            t['SkillCondition'].append(dict(_id=skill, _conditionType=3000, _conditionValues=[],
+                                            _isPositive=True, _conditionTargetIDs=targets))
+            t['SkillCumulativeCondition'].append(dict(
+                _id=skill, _skillCumulativeConditionType=3000, _conditionValues=[1],
+                _conditionTargetIDs=targets, _maxCumulativeCount=2))
+            for j, op in enumerate((1001, 1002, 1501, 1502)):
+                t['LeaderSkillEffect'].append(dict(
+                    t['LeaderSkillEffect'][0], _id=skill * 10 + j, _leaderSkillID=skill,
+                    _skillEffectType=op, _effectValue=500 + i * 100 + j * 50,
+                    _skillTargetIDs=[3 + i] if j < 2 else [], _skillConditionGroup=0 if j < 2 else skill,
+                    _skillCumulativeConditionID=0 if j < 2 else skill))
+        levels = self.project()
+        for skill in (99001, 99002):
+            decision = levels[f'LeaderSkill:{skill}:1']
+            self.assertEqual(decision['mechanismId'], '51b5f1c0c7e1fab95f77e28e')
+            self.assertEqual(decision['status'], 'conditional')
+        t['LeaderSkillEffect'][-1]['_effectExecuteLimitCount'] = 2
+        self.assertEqual(self.project()['LeaderSkill:99002:1']['status'], 'blocked')
+
     def test_unknowns_group_by_mechanism_only_on_affected_levels_and_public_cards(self):
         for identifier in (99001, 99002, 99003):
             rows = duplicate_live_skill(self.tables, identifier, 1234)

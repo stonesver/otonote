@@ -20,6 +20,15 @@ test('edition, server, IDs and optional old snapshots fail closed',()=>{
  assert.equal(resolve(d,'',{requireBand:true}).status,'select-band');
  assert.equal(resolve(d,'server=global-hmt').entryReady,true);assert.equal(resolve(d).entryReady,false);
 });
+test('page-scoped navigation opens the arena overview without losing the selected server',()=>{
+ const d=arenaFixture(), c=resolve(d,'server=global-hmt&view=page');
+ assert.equal(c.entryReady,true);
+ assert.equal(c.view,'overview');
+ assert.equal(arenaIdentity(d,c),arenaIdentity(d,resolve(d,'server=global-hmt')));
+ assert.equal(arenaParams(c,{pin:true}).get('view'),'page');
+ assert.equal(resolve(d,'view=ranks').view,'ranks');
+ assert.equal(resolve(d,'server=jp&view=page').status,'invalid-server');
+});
 test('league maps to band, 0 and 99 survive without song-dependent guesses',()=>{
  const d=arenaFixture();const c=resolve(d,'band=2');assert.equal(c.league.id,'l9');assert.deepEqual(c.condition.missions,[3,0,1]);
  assert.equal(resolve(d).condition.attribute,99);assert.equal(resolve(d,'regulation=r0').condition.attribute,0);

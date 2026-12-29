@@ -2,6 +2,12 @@ import unittest
 
 
 class ItemPublicationTests(unittest.TestCase):
+    def test_server_reward_cards_belong_to_the_event_review_group(self):
+        from tools.publication_items import item_directory
+        event = {'id': 1, 'globalAchievements': [{'rewards': [{'resourceType': 3, 'resourceId': 7}]}]}
+        items = item_directory({'supportCards': [{'id': 'support-card-7'}]}, {'events': {'records': [event]}}, {})
+        self.assertEqual(items['support-card-7']['events'], ['event-1'])
+
     def test_configured_time_and_story_conditions_remain_distinct(self):
         from tools.publication_items import item_directory
         catalog = {'supportCards': [{'id':'support-card-7', 'startAt':'2030-04-05 15:00:00'}]}

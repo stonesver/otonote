@@ -50,6 +50,7 @@ class EventCatalogTest(unittest.TestCase):
         event = archive["records"][0]
         self.assertEqual(event["name"], "アイの奔流　AtoZ")
         self.assertEqual(event["nameLocale"], "ja")
+        self.assertNotIn("globalAchievements", event)
         self.assertEqual(event["schedule"]["startAt"], "2026/09/30 18:00:00")
         self.assertEqual(event["schedule"]["timeZone"], "Asia/Tokyo")
         self.assertEqual(event["achievements"][2]["rewards"][0]["resourceId"], 63)
@@ -100,6 +101,25 @@ class EventCatalogTest(unittest.TestCase):
         self.assertEqual([p["id"] for p in related["passes"]], [2])
         self.assertEqual(related["passes"][0]["levels"][0]["free"][0]["resourceId"], 63)
         self.assertEqual(related["missions"], [])
+
+    def test_server_milestones_keep_large_thresholds_separate_from_personal_rewards(self):
+        self.tables["MasterEventGlobalAchievementReward"] = [
+            {"_id": 2, "_eventId": 1, "_eventPoint": 40_000_000_000, "_rewardIds": [12]},
+            {"_id": 1, "_eventId": 1, "_eventPoint": 5_000_000_000, "_rewardIds": [1]},
+            {"_id": 3, "_eventId": 2, "_eventPoint": 1_000_000, "_rewardIds": [112]},
+        ]
+        self.write()
+        archive = self.build(edition="global", release="global-test")
+        event = archive["records"][0]
+        tiers = event["globalAchievements"]
+        self.assertEqual([(r["id"], r["points"]) for r in tiers], [(1, 5_000_000_000), (2, 40_000_000_000)])
+        self.assertEqual(tiers[0]["rewards"], event["achievements"][0]["rewards"])
+        self.assertEqual(tiers[1]["rewards"], event["achievements"][1]["rewards"])
+        self.assertEqual(len(event["achievements"]), 3)
+        self.assertEqual(archive["orphanAuxiliaryRowCount"], 1)
+        self.tables["MasterEventGlobalAchievementReward"] = self.tables["MasterEventGlobalAchievementReward"][-1:]
+        self.write()
+        self.assertNotIn("globalAchievements", self.build()["records"][0])
 
     def test_reward_group_is_event_group_not_common_group(self):
         event = self.build()["records"][0]

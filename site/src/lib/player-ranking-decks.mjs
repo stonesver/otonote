@@ -82,9 +82,9 @@ function node(tag, className, text) {
 
 let rowDetailsSequence = 0;
 
-export function createRankingRow(entry, {en, catalog, server, scoreLabel}) {
+export function createRankingRow(entry, {en, catalog, server, scoreLabel, points = false}) {
   const language = en ? 'en-US' : 'zh-CN', format = value => value.toLocaleString(language);
-  const deck = entry.highScoreDeck, known = Boolean(deck?.cards?.length);
+  const deck = points ? null : entry.highScoreDeck, known = Boolean(deck?.cards?.length);
   const row = node('li', 'pr-row');
   row.dataset.playerRank = String(entry.rank);
   if (entry.playerId) row.dataset.playerId = String(entry.playerId);
@@ -133,8 +133,7 @@ export function createRankingRow(entry, {en, catalog, server, scoreLabel}) {
 
   const personMeta = node('div', 'pr-person-meta');
   personMeta.append(node('span', 'pr-player-name', entry.name || (en ? 'Unnamed player' : '未命名玩家')));
-  const powerLine = node('span', 'pr-power-inline', `${en ? 'Power' : '综合力'} ${deck?.totalPower ? format(deck.totalPower) : '—'}`);
-  personMeta.append(powerLine);
+  if (!points) personMeta.append(node('span', 'pr-power-inline', `${en ? 'Power' : '综合力'} ${deck?.totalPower ? format(deck.totalPower) : '—'}`));
 
   const profileImages = entry.profile?.profileCardImages || [];
   if (profileImages.length) {
@@ -154,6 +153,16 @@ export function createRankingRow(entry, {en, catalog, server, scoreLabel}) {
     personMeta.append(namecard);
   }
   personCol.append(avatar, personMeta);
+
+  const scoreCol = node('div', 'pr-score-col');
+  const scoreBox = node('div', 'pr-score');
+  scoreBox.append(node('small', '', scoreLabel), node('strong', '', format(entry.score)));
+  scoreCol.append(scoreBox);
+  if (points) {
+    main.append(rankCol, personCol, scoreCol);
+    row.append(main);
+    return row;
+  }
 
   function portrait(card, kind, width = 104, height = 138) {
     const info = card && rankingCard(kind, card.masterId, catalog);
@@ -316,9 +325,6 @@ export function createRankingRow(entry, {en, catalog, server, scoreLabel}) {
   }
 
   // 4. Hero Score & Details Trigger
-  const scoreCol = node('div', 'pr-score-col');
-  const scoreBox = node('div', 'pr-score');
-  scoreBox.append(node('small', '', scoreLabel), node('strong', '', format(entry.score)));
   const anomaly = rankingScoreAnomaly(entry.score);
   const anomalyReason = en
     ? 'Score reaches the signed 32-bit integer limit (2,147,483,647).'
@@ -327,9 +333,7 @@ export function createRankingRow(entry, {en, catalog, server, scoreLabel}) {
     const badge = node('span', 'pr-score-warning', en ? 'Unusual score' : '成绩异常');
     badge.title = anomalyReason;
     badge.dataset.rule = anomaly;
-    scoreCol.append(scoreBox, badge);
-  } else {
-    scoreCol.append(scoreBox);
+    scoreCol.append(badge);
   }
 
   const detailsId = `pr-deck-${++rowDetailsSequence}`;

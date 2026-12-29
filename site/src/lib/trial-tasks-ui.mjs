@@ -523,10 +523,11 @@ export function openTrialTasks(host){
     d.body.append(btn('留在试炼',()=>d.close(),'ui-btn-outline'));
   }
   function stop(){
-    worker?.terminate();worker=null;finishBatch();
+    finishBatch();
     if(results.size&&!results.has(group))group=results.keys().next().value;
   }
   function finishBatch(){
+    worker?.terminate();worker=null;
     if(batchHome==null)return;
     group=batchHome;batchHome=null;song=variant=0;page='top';
   }
@@ -535,15 +536,15 @@ export function openTrialTasks(host){
     if(next<0){
       finishBatch();render();scrollTop();overview();return;
     }
-    group=next;song=variant=0;page='top';run();
+    group=next;song=variant=0;page='top';run(true);
   }
   function runRemaining(){
     batchHome=group;
     continueBatch();
   }
-  function run(){
+  function run(continuing=false){
     const active=plan.groups[group];
-    if(!active||worker)return;
+    if(!active||worker&&!continuing)return;
     try{
       check();
       const draft=activeDraft();
@@ -552,21 +553,22 @@ export function openTrialTasks(host){
       const draftId=draftKey(draft);
       if(reportDraft!==draftId)results.clear();
       reportDraft=draftId;
-      const job=worker=new Worker(new URL('./trial-worker.mjs',import.meta.url),{type:'module'});
+      const job=worker??=new Worker(new URL('./trial-worker.mjs',import.meta.url),{type:'module'});
       worker.onmessage=({data:msg})=>{
         if(worker!==job)return;
         if(msg.progress){root.querySelector('[role=status]').textContent=msg.progress;return;}
-        worker.terminate();worker=null;
         if(msg.error){finishBatch();render();showWorkbenchToast(msg.error);return;}
         results.set(group,msg.report);song=variant=0;page='top';
         if(batchHome!=null){continueBatch();return;}
-        render();scrollTop();
+        finishBatch();render();scrollTop();
       };
-      worker.onerror=()=>{if(worker!==job)return;worker.terminate();worker=null;finishBatch();render();showWorkbenchToast('试炼计算中断，请重新尝试。');};
+      worker.onerror=()=>{if(worker!==job)return;finishBatch();render();showWorkbenchToast('试炼计算中断，请重新尝试。');};
       const input=opts.scope==='owned'?{...draft,modifiers:{...profile.account}}:draft;
-      worker.postMessage({rules,group:active,settings:{...opts,bandId:active.tasks.some(isGekisouGoal)?opts.bandId:0,draft:input,inventory:profile?.inventory}});
+      const laterUrls=batchHome==null?null:new Set(plan.groups.flatMap((g,i)=>
+        i>group&&!results.has(i)?g.charts.map(c=>c.analysisDataUrl):[]));
+      worker.postMessage({rules,group:active,laterUrls,settings:{...opts,bandId:active.tasks.some(isGekisouGoal)?opts.bandId:0,draft:input,inventory:profile?.inventory}});
       render();scrollTop();
-    }catch(e){worker?.terminate();worker=null;finishBatch();render();warn(e);}
+    }catch(e){finishBatch();render();warn(e);}
   }
   function pickGroup(i){
     group=i;song=variant=0;page='top';

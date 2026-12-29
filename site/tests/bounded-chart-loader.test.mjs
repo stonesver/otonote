@@ -6,6 +6,20 @@ import {planEventSearch} from '../src/lib/event-search-plan.mjs';
 import {delayedFetch} from './helpers/event-yield-worker-network.mjs';
 const candidates=Array.from({length:60},(_,i)=>({id:'chart-'+i,trackId:'music-'+i,seconds:i,level:20,analysisDataUrl:'https://charts.invalid/'+i}));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+test('a failed challenge stage never prefetches ordinary charts',async()=>{
+ const challenge=candidates.slice(0,3),ordinary=candidates.slice(3,15);
+ const {stats,fetchImpl}=delayedFetch({delay:2,jsonDelay:1});
+ const loader=createBoundedChartLoader({candidates:[...challenge,...ordinary],fetch:fetchImpl});
+ try{
+  await assert.rejects(runEventYieldBatch({
+   rules:{tables:{LiveMusic:[]}},eventId:3,candidates:ordinary,challengeCandidates:challenge,
+   input:{mode:'ordinary',goal:'badges',includeChallenge:true,searchDepth:'full',draft:{modifiers:{}}},
+   loadChart:loader.loadChart,optimizer:async()=>{throw Error('challenge unavailable');}
+  }),/后续挑战全部计算失败/);
+  assert.deepEqual(stats.started,[0,1,2]);
+  assert.equal(stats.peak,3);
+ }finally{await loader.close();}
+});
 test('cached demands do not refill the queue; later first miss gets its own window',async()=>{
  const {stats,fetchImpl}=delayedFetch({delay:2,jsonDelay:1});const loader=createBoundedChartLoader({candidates,fetch:fetchImpl});
  try{

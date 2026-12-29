@@ -5,6 +5,33 @@ import * as scoreWorkbenchElement from "../src/lib/score-workbench-element.ts";
 
 const { createLatestChartLoader } = scoreWorkbenchElement;
 
+test("rapid difficulty switches share a pending chart and only publish the latest choice", async () => {
+  const calls = [];
+  const load = createLatestChartLoader(async url => { calls.push(url); return url; });
+  const results = await Promise.all([
+    load("expert", "/expert.json"), load("hard", "/hard.json"), load("expert", "/expert.json")
+  ]);
+  assert.deepEqual(calls, ["/expert.json", "/hard.json"]);
+  assert.deepEqual(results, [
+    { status: "stale" }, { status: "stale" }, { status: "current", chart: "/expert.json" }
+  ]);
+});
+
+test("chart failures can be retried and a different snapshot or locale gets its own response", async () => {
+  const calls = [];
+  const load = createLatestChartLoader(async url => {
+    calls.push(url);
+    if (calls.length === 1) throw Error("unavailable");
+    return url;
+  });
+  const first = "/a/zh-CN/chart.json";
+  await assert.rejects(load("same-id", first), /unavailable/);
+  for (const url of [first, first, "/a/en/chart.json", "/b/zh-CN/chart.json"]) {
+    assert.deepEqual(await load("same-id", url), { status: "current", chart: url });
+  }
+  assert.deepEqual(calls, [first, first, "/a/en/chart.json", "/b/zh-CN/chart.json"]);
+});
+
 test("a late difficulty response cannot replace the latest selection", async () => {
   const pending = new Map();
   const loadLatest = createLatestChartLoader(

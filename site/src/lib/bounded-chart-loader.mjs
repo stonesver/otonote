@@ -46,12 +46,12 @@ export function createBoundedChartLoader({candidates,fetch:fetchChart=globalThis
   const outcome=new Promise(r=>{resolve=r;});
   const entry={url,state:'queued',demanded:false,outcome,resolve};entries.set(url,entry);return entry;
  }
- async function loadChart(candidate,{prefetch=true}={}){
+ async function loadChart(candidate,{prefetch=true,remaining=lookahead}={}){
   if(closed||signal?.aborted)throw signal?.reason??cancelled();
   const entry=ensure(candidate);
   if(!entry.demanded){
    entry.demanded=true;
-   const index=positions.get(entry.url),window=!prefetch||index===undefined?[]:metadata.slice(index+1,index+1+lookahead);
+   const index=positions.get(entry.url),window=!prefetch||index===undefined?[]:metadata.slice(index+1,index+1+Math.min(lookahead,remaining));
    if(prefetch){
     const wanted=new Set(window.map(c=>c.analysisDataUrl));
     for(const prior of entries.values())if(!prior.demanded&&!wanted.has(prior.url))discard(prior);

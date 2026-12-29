@@ -177,6 +177,45 @@ test('fixed members use the actual cumulative leader count across every support 
  }
 });
 
+test('single and grouped reward proofs retain the winning pure or mixed roster',async()=>{
+ for(const strongerPure of [true,false]){
+  const f=eventYieldOracleFixture(),t=f.rules.tables;
+  t.EventEffect=[];
+  f.inventory.memberCardIds.push('member-card-6');
+  f.inventory.growth['member-card-6']={...f.inventory.growth['member-card-5']};
+  f.inventory.supportCardIds.pop();
+  f.draft.modifiers.growth=f.inventory.growth;
+  // Include notes after the last activation even in the worst skill order.
+  for(const note of f.chart.notes)note.tick*=3;
+  t.MemberCard[2]._liveSkillID=991;
+  for(const [id,pure] of [[991,true],[992,false]]){
+   t.SkillCondition.push({_id:id,_conditionType:3001,_conditionValues:[],_conditionTargetIDs:[3],_isPositive:pure});
+   t.SkillConditionSet.push({_id:id,_group:id,_conditionIds:[id]});
+   t.LiveSkillEffect.push({...t.LiveSkillEffect[0],_id:id,_liveSkillID:991,_skillConditionGroup:id,_effectValue:pure===strongerPure?30000:1000});
+  }
+  // Four locked pairs leave two legal rosters. Start from the weaker one
+  // and put the last grade exactly at the better roster's native minimum.
+  const mixed=structuredClone(f.draft);mixed.slots[4].memberCardId='member-card-6';
+  const song=createFormalSongCalculator(f.rules,f.chart);
+  const [winner,loser]=strongerPure?[f.draft,mixed]:[mixed,f.draft];
+  const threshold=song.calculate(winner).minimumScore;
+  assert.ok(threshold>song.calculate(loser).minimumScore);
+  for(const r of t.LiveScoreRank)r._requiredScore=r._liveScoreRank===7?threshold:r._liveScoreRank-2;
+  const input={...f,mode:'ordinary',basis:'minimumScore',liveBoost:1,includeChallenge:false,goal:'eventPoints',
+   constraints:{leaderId:'member-card-3',lockedPairs:f.draft.slots.slice(0,4)}};
+  const seed={draft:loser,song:f.candidate,orderCount:120,reward:{mode:'ordinary'},total:{badges:0,eventPoints:0}};
+  const grouped=await proveEventYieldGroups({rules:f.rules,eventId:1,input,candidates:[f.candidate],goal:input.goal,
+   individualProofs:true,initialRows:[seed],loadChart:async()=>f.chart,getScoreCache:async()=>new Map()});
+  const single=await optimizeEventYield(input);
+  assert.ok(grouped.certificate.perChartBestProven&&single.certifiedSearch.bestProven);
+  for(const result of [grouped,single]){
+   assert.equal(result.results[0].reward.scoreRank,7);
+   assert.equal(result.results[0].minimumScore,threshold);
+   assert.equal(result.results[0].orderCount,120);
+  }
+ }
+});
+
 test('identical type and tags do not merge different song-band skill profiles',async()=>{
  const f=eventYieldOracleFixture(),t=f.rules.tables;
  const music=t.LiveMusic.find(row=>row._id===100038);

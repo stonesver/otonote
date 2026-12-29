@@ -70,7 +70,7 @@ export function createScoreDifficultyCoordinator({
 
 export function createLatestChartLoader<T>(
   loadChart: (url: string) => Promise<T>,
-  cache: Map<string, T> = new Map()
+  cache: Map<string, Promise<T>> = new Map()
 ) {
   let generation = 0;
 
@@ -80,11 +80,16 @@ export function createLatestChartLoader<T>(
   ): Promise<LatestChartResult<T>> => {
     const requestGeneration = ++generation;
     try {
-      let chart = cache.get(chartId);
-      if (!chart) {
-        chart = await loadChart(url);
-        cache.set(chartId, chart);
+      const key = JSON.stringify([chartId, url]);
+      let pending = cache.get(key);
+      if (!pending) {
+        pending = loadChart(url).catch(error => {
+          cache.delete(key);
+          throw error;
+        });
+        cache.set(key, pending);
       }
+      const chart = await pending;
       if (requestGeneration !== generation) return { status: "stale" };
       return { status: "current", chart };
     } catch (error) {
@@ -94,7 +99,7 @@ export function createLatestChartLoader<T>(
   };
 }
 
-const chartCache = new Map<string, ChartData>();
+const chartCache = new Map<string, Promise<ChartData>>();
 
 async function fetchChart(url: string): Promise<ChartData> {
   const response = await fetch(url);

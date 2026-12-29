@@ -20,9 +20,10 @@ from tools.jp_phone_inputs import JP_APKSIG_SHA256, JP_APKSIG_URL, JP_CERTIFICAT
 from tools.jp_remote_sync import client_from_metadata
 from tools.resource_pipeline.adapters.global_public import (
     PackageIdentityMismatch, PackageLayoutChanged, PackageMirrorLagging, PackageSourceUnavailable,
-    PackageVersionMismatch, check_package_version, client_version_key)
+    PackageVersionMismatch, check_package_version, client_version_key, sha256)
 from tools.resource_pipeline.adapters.jp_public import JpClientUpdateRequired
 from tools.resource_pipeline.package_intake import build_package_set_manifest, inspect_apk
+from tools.retry_inputs import cached_client, remember_client, strong_etag
 
 LATEST_XAPK = 'https://d.apkpure.net/b/XAPK/com.bushiroad.sirius?version=latest'
 PACKAGE_HOSTS = frozenset({'d.apkpure.net', 'data.winudf.com'})
@@ -34,7 +35,7 @@ APK_FILES = {'base': 'base.apk', 'UnityDataAssetPack': 'split_UnityDataAssetPack
              'config.arm64_v8a': 'split_config.arm64_v8a.apk'}
 
 
-def download_file(url, target, *, hosts=PACKAGE_HOSTS, limit=MAX_ARCHIVE_BYTES):
+def download_file(url, target, *, hosts=PACKAGE_HOSTS, limit=MAX_ARCHIVE_BYTES, retry_source=None):
     """Bound each redirect before requesting it; do not log signed CDN URLs."""
     target = Path(target)
     if target.exists() or target.is_symlink():
@@ -42,7 +43,8 @@ def download_file(url, target, *, hosts=PACKAGE_HOSTS, limit=MAX_ARCHIVE_BYTES):
     deadline = time.monotonic() + 600
     with tempfile.TemporaryDirectory(prefix='.jp-download-', dir=target.parent) as temp:
         body, headers = Path(temp)/'body', Path(temp)/'headers'
-        for _ in range(5):
+        redirects = 0
+        while redirects < 5:
             parsed = urlsplit(url)
             if (parsed.scheme != 'https' or parsed.hostname not in hosts or parsed.port not in (None,443)
                     or parsed.username or parsed.password or parsed.fragment or '\\' in url
@@ -54,7 +56,13 @@ def download_file(url, target, *, hosts=PACKAGE_HOSTS, limit=MAX_ARCHIVE_BYTES):
             command = ['curl', '--disable', '--proto', '=https', '--silent', '--show-error',
                        '--max-time', str(remaining), '--max-filesize', str(limit),
                        '--dump-header', str(headers), '--output', str(body), '--write-out', '%{http_code}',
-                       '--user-agent', 'Android', url]
+                       '--user-agent', 'Android']
+            # Validators belong to one exact URL, including any redirect query.
+            source = dict(retry_source, resolvedSha256=sha256(url.encode())) if retry_source else None
+            cached = cached_client('jp', source) if source else None
+            if cached:
+                command.extend(['--header', 'If-None-Match: ' + cached[1]])
+            command.append(url)
             try:
                 result = subprocess.run(command, capture_output=True, timeout=remaining+5)
             except (OSError, subprocess.TimeoutExpired):
@@ -67,11 +75,27 @@ def download_file(url, target, *, hosts=PACKAGE_HOSTS, limit=MAX_ARCHIVE_BYTES):
                 if len(locations) != 1:
                     raise PackageSourceUnavailable('invalid JP package redirect')
                 url = urljoin(url, locations[0].strip())
+                redirects += 1
+                continue
+            etag = None
+            if retry_source and status in ('200', '304'):
+                tags = re.findall(r'^etag:[ \t]*([^\r\n]+)', headers.read_text(encoding='latin1'), re.I|re.M)
+                if len(tags) == 1 and strong_etag(tags[0].strip()):
+                    etag = tags[0].strip()
+            if status == '304' and cached:
+                # If-None-Match can use weak comparison. Require an exact strong response.
+                if etag and etag == cached[1]:
+                    try:
+                        os.link(cached[0], target)
+                        return
+                    except OSError:
+                        pass  # Fetch the original package below without a validator.
+                retry_source = None
                 continue
             if status != '200' or not 0 < body.stat().st_size <= limit:
                 raise PackageSourceUnavailable('JP package download unavailable or exceeds limit')
             os.replace(body, target)
-            return
+            return (source, etag) if etag else None
         raise PackageSourceUnavailable('too many JP package redirects')
 
 
@@ -108,7 +132,7 @@ def _extract_package(archive, apk_root):
     return package
 
 
-def prepare_client(archive, apksig, stage, *, anchor, expected_version, previous_code):
+def prepare_client(archive, apksig, stage, *, anchor, expected_version, previous_code, retry=None):
     """All checks run against a temporary seed; no current state is changed."""
     from analysis.crypto.deobfuscate_paged_il2cpp_metadata import decode, read_sections
     from analysis.crypto.inspect_il2cpp import MetadataV39
@@ -136,6 +160,9 @@ def prepare_client(archive, apksig, stage, *, anchor, expected_version, previous
     check_package_version(package['versionName'], expected_version)
     if package['versionCode'] <= previous_code:
         raise PackageMirrorLagging('JP mirror has no newer signed client')
+    if retry:
+        source, etag = retry
+        remember_client('jp', source, archive, etag)
     with zipfile.ZipFile(apk_root/'base.apk') as apk:
         names = [i.filename for i in apk.infolist() if i.filename.endswith('/global-metadata.dat')]
         if len(names) != 1:
@@ -197,7 +224,7 @@ def install_seed(stage, seed):
     shutil.rmtree(backup)
 
 
-def upgrade_from_archive(seed, archive, apksig, expected_version, previous_code):
+def upgrade_from_archive(seed, archive, apksig, expected_version, previous_code, *, retry=None):
     seed = Path(seed)
     if seed.is_symlink() or not seed.is_dir():
         raise ValueError('JP seed directory missing or linked')
@@ -206,7 +233,7 @@ def upgrade_from_archive(seed, archive, apksig, expected_version, previous_code)
     stage = Path(tempfile.mkdtemp(prefix='.jp-upgrade-', dir=seed.parent))
     try:
         receipt = prepare_client(archive, apksig, stage, anchor=anchor,
-                                 expected_version=expected_version, previous_code=previous_code)
+                                 expected_version=expected_version, previous_code=previous_code, retry=retry)
         client = client_from_metadata(stage/'metadata.v39.dat', authorize_builtin_credentials=True)
         observation = client.discover()
         if observation.get('clientVersion') != receipt['clientVersion']:
@@ -233,6 +260,9 @@ def ensure_current(seed):
             version = None
     with tempfile.TemporaryDirectory(prefix='.jp-acquire-', dir=seed.parent) as tmp:
         archive, apksig = Path(tmp)/'client.xapk', Path(tmp)/'apksig.jar'
-        download_file(LATEST_XAPK, archive)
+        source = None
+        if version and os.environ.get('OURNOTES_RETRY_DIR'):
+            source = {'url': LATEST_XAPK, 'version': version, 'previousCode': package['versionCode']}
+        retry = download_file(LATEST_XAPK, archive, retry_source=source)
         download_file(JP_APKSIG_URL, apksig, hosts=frozenset({'dl.google.com'}), limit=16*1024*1024)
-        return upgrade_from_archive(seed, archive, apksig, version, package['versionCode'])
+        return upgrade_from_archive(seed, archive, apksig, version, package['versionCode'], retry=retry)

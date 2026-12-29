@@ -103,13 +103,16 @@ export async function runEventYieldBatch({rules,eventId,candidates,challengeCand
    }catch(error){if(!preview){failures.push({id:c.id,mode:input.mode,title:c.title,message:error.message});failed.add(id);}}
    onMessage(snapshot('partial'));
  };
+ // A failed challenge phase cannot produce a cycle. Limit its lookahead to
+ // that phase, while keeping the shared loader for songs in both stages.
+ const loadChallenge=index=>loadChart(challengeCandidates[index],{remaining:challengeCandidates.length-index-1});
  // Show a fully scored, legal cycle before starting unbounded certificates.
  // These rows are incumbents only. They never account for a completed chart,
  // and are removed before proofs use the final challenge continuation input.
  if(cycle&&full&&input.searchMethod!=='practical'&&challengeCandidates.length&&selected.length&&!signal?.aborted){
    const c=challengeCandidates[0],stage=eventYieldStageInput(input,'challenge');
    try{
-     const chart=await loadChart(c),scoreCache=await cacheFor(c,'challenge',stage,chart),goal=eventYieldGoals(input.goal,'challenge')[0];
+     const chart=await loadChallenge(0),scoreCache=await cacheFor(c,'challenge',stage,chart),goal=eventYieldGoals(input.goal,'challenge')[0];
      const started=performance.now();
      const result=await optimizer({rules,eventId,...stage,candidate:c,chart,challengeRows:[],candidateCache,scoreCache,challengePlanCache,
        yieldControl,signal,goal,searchMethod:'practical',refineStability:false,maxEvaluations:0,includeChallenge:false,
@@ -141,12 +144,12 @@ export async function runEventYieldBatch({rules,eventId,candidates,challengeCand
    parallelChallengesDone=true;
   }
  }
- if(cycle&&!parallelChallengesDone)for(const c of challengeCandidates){
+ if(cycle&&!parallelChallengesDone)for(const [index,c] of challengeCandidates.entries()){
    if(signal?.aborted)break;
    const stage=eventYieldStageInput(input,'challenge');
    let chartProven=true;
    try{
-     const chart=await loadChart(c),scoreCache=await cacheFor(c,'challenge',stage,chart);
+     const chart=await loadChallenge(index),scoreCache=await cacheFor(c,'challenge',stage,chart);
      for(const goal of eventYieldGoals(input.goal,'challenge')){
        if(signal?.aborted)break;
        const started=performance.now();

@@ -280,6 +280,176 @@ class StateReuseTests(unittest.TestCase):
         self.assertEqual(self.bucket.objects[r2_state.pointer_key('global')], before)
 
 
+class RestorePackTests(unittest.TestCase):
+    prefix = 'state/restore-packs/v1/global/'
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / 'root'
+        self.data = self.root / 'data'
+        self.data.mkdir(parents=True)
+        (self.data / 'a').write_bytes(b'alpha')
+        os.link(self.data / 'a', self.data / 'hard')
+        (self.data / 'copy').write_bytes(b'alpha')
+        (self.data / 'b').write_bytes(b'b' * 65536)
+        (self.data / 'c').write_bytes(b'')
+        (self.data / 'large').write_bytes(b'l' * 65537)
+        self.proof = self.root.parent / 'proof'
+        self.bucket = EvidenceBucket()
+        self.objects = self.bucket.objects
+        self.initial = r2_state.checkpoint(self.bucket, self.root, 'global', ['data'], 'none')
+        self.baseline = self.initial['pointerSha256']
+        self.originals = dict(self.objects)
+
+    def fresh(self, region='global', **kwargs):
+        if self.data.exists():
+            shutil.rmtree(self.data)
+        self.proof.unlink(missing_ok=True)
+        self.bucket.download_calls.clear()
+        self.bucket.upload_calls.clear()
+        return r2_state.restore(self.bucket, self.root, region, ['data'], workers=2,
+                                verification_cache=self.proof, small_pack=True, **kwargs)['restoreMetrics']
+
+    def save(self):
+        self.bucket.verify_calls.clear()
+        return r2_state.checkpoint(self.bucket, self.root, 'global', ['data'], self.baseline,
+                                   verification_cache=self.proof)
+
+    def test_cold_and_fresh_retry_separate_pack_from_real_gets(self):
+        cold = self.fresh()
+        self.assertEqual((cold['downloadedObjects'], cold['packWrittenBytes']), (4, 65541))
+        self.assertTrue(self.originals.items() <= self.objects.items())
+        before = dict(self.objects)
+        warm = self.fresh()
+        self.assertEqual((warm['downloadedObjects'], warm['packHits'], warm['packReadBytes']), (1, 3, 65541))
+        self.assertEqual((warm['hardlinkedFiles'], warm['copiedFiles']), (1, 1))
+        self.assertTrue((self.data / 'hard').samefile(self.data / 'a'))
+        self.assertFalse((self.data / 'copy').samefile(self.data / 'a'))
+        self.assertEqual(self.objects, before)
+        self.assertFalse(self.bucket.upload_calls)
+        proof = json.loads(self.proof.read_bytes())
+        self.assertEqual(list(proof['objects']), [r2_state.object_key(r2_state.digest(b'l' * 65537))])
+        self.assertEqual(self.bucket.list_calls, 0)
+        saved = self.save()
+        self.assertEqual(saved['status'], 'unchanged')
+        self.assertEqual(saved['checkpointMetrics']['priorReadbackReuseObjects'], 3)
+        self.assertEqual(self.bucket.list_calls, 1)
+        self.assertEqual(self.bucket.verify_calls, [])
+
+    def test_changed_manifest_only_fetches_delta_and_large_objects(self):
+        self.fresh()
+        (self.data / 'b').write_bytes(b'changed')
+        (self.data / 'd').write_bytes(b'new')
+        (self.data / 'copy').rename(self.data / 'other')
+        self.baseline = self.save()['pointerSha256']
+        warm = self.fresh()
+        self.assertEqual((warm['packHits'], warm['downloadedObjects']), (2, 3))
+        self.assertEqual((self.data / 'b').read_bytes(), b'changed')
+        self.assertEqual((self.data / 'd').read_bytes(), b'new')
+        self.assertEqual((self.data / 'other').read_bytes(), b'alpha')
+        self.assertFalse((self.data / 'copy').exists())
+        self.assertFalse(self.bucket.upload_calls)
+        self.assertEqual(self.save()['checkpointMetrics']['priorReadbackReuseObjects'], 2)
+
+    def test_missing_broken_or_cross_region_pack_falls_back_before_publish(self):
+        self.fresh()
+        saved = dict(self.objects)
+        index_key = self.prefix + 'base.json'
+        for damage in ('missing', 'bad-json', 'wrong-region', 'truncated', 'wrong-member', 'old-manifest'):
+            with self.subTest(damage=damage):
+                self.objects.update(saved)
+                index = json.loads(saved[index_key])
+                blob = self.prefix + index['sha256']
+                if damage == 'missing':
+                    del self.objects[blob]
+                elif damage == 'wrong-region':
+                    index['region'] = 'jp'
+                elif damage == 'old-manifest':
+                    index['manifestSha256'] = 'f' * 64
+                elif damage == 'truncated':
+                    self.objects[blob] = b'bad'
+                elif damage == 'wrong-member':
+                    fake = self.objects[blob][:-1] + b'x'
+                    index['sha256'] = r2_state.digest(fake)
+                    self.objects[self.prefix + index['sha256']] = fake
+                self.objects[index_key] = b'{' if damage == 'bad-json' else r2_state.canonical(index)
+                result = self.fresh()
+                self.assertEqual((result['packHits'], result['downloadedObjects']), (0, 4))
+                self.assertEqual((self.data / 'b').read_bytes(), b'b' * 65536)
+                self.assertEqual(list(self.root.iterdir()), [self.data])
+
+    def test_invalid_primary_object_stops_restore_or_checkpoint_without_switch(self):
+        self.fresh()
+        key = r2_state.object_key(r2_state.digest(b'alpha'))
+        self.objects[key] = b'wrong'
+        self.fresh()
+        with self.assertRaisesRegex(ValueError, 'missing or damaged'):
+            self.save()
+        self.assertEqual(self.baseline, r2_state.current_sha(self.bucket, 'global'))
+        self.objects[r2_state.object_key(r2_state.digest(b'l' * 65537))] = b'bad'
+        with self.assertRaisesRegex(ValueError, 'missing or damaged'):
+            self.fresh()
+        self.assertFalse(self.proof.exists())
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_missing_get_etag_or_receipt_requires_original_get_at_checkpoint(self):
+        for missing in ('etag', 'receipt', 'corrupt', 'scope'):
+            with self.subTest(missing=missing):
+                self.objects.clear()
+                self.objects.update(self.originals)
+                self.bucket.include_etag = missing != 'etag'
+                self.fresh()
+                self.bucket.include_etag = True
+                self.assertEqual(self.fresh()['packHits'], 3)
+                if missing == 'scope':
+                    self.bucket.scope += '-other'
+                    self.fresh()
+                elif missing in ('receipt', 'corrupt'):
+                    key = next(k for k in self.objects if k.startswith('state/restore-readbacks/'))
+                    del self.objects[key]
+                    if missing == 'corrupt':
+                        self.objects[key] = b'{}'
+                saved = self.save()
+                self.assertEqual(saved['checkpointMetrics']['priorReadbackReuseObjects'], 0)
+                self.assertEqual(len(self.bucket.verify_calls), 3)
+
+    def test_fresh_list_still_detects_missing_and_changed_originals(self):
+        self.fresh()
+        self.fresh()
+        self.bucket.etags[r2_state.object_key(r2_state.digest(b'alpha'))] = '"replaced"'
+        del self.objects[r2_state.object_key(r2_state.digest(b''))]
+        saved = self.save()
+        self.assertEqual(saved['checkpointMetrics']['priorReadbackReuseObjects'], 1)
+        self.assertEqual((saved['uploaded'], len(self.bucket.verify_calls)), (1, 3))
+        self.bucket.list_error = OSError('list failed')
+        with self.assertRaisesRegex(OSError, 'list failed'):
+            self.save()
+        self.bucket.list_error = None
+        self.bucket.conflict_at_replace = True
+        (self.data / 'new').write_bytes(b'new')
+        with self.assertRaisesRegex(ValueError, 'pointer changed'):
+            self.save()
+        self.assertEqual(self.baseline, r2_state.current_sha(self.bucket, 'global'))
+
+    def test_pack_upload_failure_does_not_break_restore_or_create_index(self):
+        with patch.object(self.bucket, 'verify_file', return_value=False):
+            self.assertEqual(self.fresh()['packFallbacks'], 1)
+        self.assertNotIn(self.prefix + 'base.json', self.objects)
+        self.assertEqual((self.data / 'a').read_bytes(), b'alpha')
+        self.assertTrue(self.originals.items() <= self.objects.items())
+
+    def test_region_isolated_and_legacy_readers_need_no_pack(self):
+        self.fresh()
+        r2_state.checkpoint(self.bucket, self.root, 'jp', ['data'], 'none')
+        self.assertEqual(self.fresh('jp')['packHits'], 0)
+        self.assertEqual(self.fresh('jp')['packHits'], 3)
+        self.assertEqual(self.fresh()['packHits'], 3)
+        shutil.rmtree(self.data)
+        result = r2_state.restore(self.bucket, self.root, 'global', ['data'])
+        self.assertEqual(result['restoreMetrics']['downloadedObjects'], 4)
+
+
 class S3EvidenceTests(unittest.TestCase):
     def streaming_bucket(self, payloads, expected, *, http_transport=False):
         from botocore.response import StreamingBody

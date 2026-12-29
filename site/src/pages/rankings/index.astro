@@ -7,6 +7,7 @@ import type {GrowthProfile} from '../../lib/game-database';
 import {growthProfiles} from '../../lib/growth-profiles-data';
 import {gameModeDatabase} from '../../lib/game-modes';
 import {validatedEvents} from '../../lib/event-content.mjs';
+import {eventRewardGoals} from '../../lib/event-ranking-links.mjs';
 import {bandCircleIcon} from '../../lib/filter-visuals';
 import {siteHref} from '../../lib/site-context';
 import '../../styles/player-rankings.css';
@@ -64,6 +65,8 @@ const eventData = JSON.stringify({
     edition: event.edition,
     ...event.schedule,
     rankingConfigured: event.ranking?.configured,
+    rewardRanks: event.ranking?.rewards?.map(reward => reward.rankEnd),
+    pointGoals: eventRewardGoals(event),
     bandIds: [...new Set([event.story.bandId, ...event.effects.map(effect => effect.constraints.bandId)].filter(Boolean))].map(String),
     attributes: [...new Set(event.effects.map(effect => effect.constraints.cardType).filter(Boolean))]
   })),
@@ -233,7 +236,7 @@ const serverShortLabel = (id: string | null | undefined) => {
           </summary>
           <div class="ui-tip-body">
             <p class="pr-tip-update">{en ? 'Updated about every 10 minutes.' : '约每 10 分钟更新一次。'}</p>
-            <p class="pr-footnote" data-rank-footnote>{en ? 'Teams and power are saved with the highest score. Captured results may cover only part of the ranking.' : '队伍与综合力为最高分成绩对应的游戏记录。当前采集结果可能仅覆盖部分排名。'}</p>
+            <p class="pr-footnote" data-rank-footnote></p>
           </div>
         </details>
       </div>
@@ -249,6 +252,7 @@ const serverShortLabel = (id: string | null | undefined) => {
           <span data-rank-count></span>
         </span>
       </div>
+      <div class="pr-point-summary" data-rank-points hidden></div>
       <ol class="pr-rows" data-rank-rows aria-label={en ? 'Player rankings' : '玩家排名'}></ol>
       <div class="pr-empty" data-rank-empty hidden>
         <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>

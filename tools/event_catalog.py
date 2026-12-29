@@ -118,6 +118,9 @@ def build_event_archive(root: Path, release_id: str, *, edition: str | None, loc
     if definitions and edition not in ("jp", "global"):
         raise EventCatalogError("nonempty event data requires explicit jp/global edition")
     tables = {name: source.rows(name) for name in EVENT_TABLES}
+    # Older releases have no server-wide milestone table.
+    global_table = "MasterEventGlobalAchievementReward"
+    tables[global_table] = source.rows(global_table) if (root / f"{global_table}.json").is_file() else []
     identifiers = {r["_id"] for r in definitions}
     orphans = [r for rows in tables.values() for r in rows
                if "_eventId" in r and r["_eventId"] not in identifiers]
@@ -130,9 +133,12 @@ def build_event_archive(root: Path, release_id: str, *, edition: str | None, loc
             raise EventCatalogError("event IDs must be positive integers")
         related = lambda table: [r for r in tables[table] if r.get("_eventId") == identity]
         title = source.text(row.get("_nameTextId"), f"Event #{identity}")
-        achievements = [{"id": r["_id"], "points": r.get("_eventPoint"), "rewards": source.rewards(r)}
-                        for r in related("MasterEventAchievementReward")]
-        achievements.sort(key=lambda r: (r["points"] is None, r["points"] or 0, r["id"]))
+
+        def achievements(table):
+            rows = [{"id": r["_id"], "points": r.get("_eventPoint"), "rewards": source.rewards(r)}
+                    for r in related(table)]
+            return sorted(rows, key=lambda r: (r["points"] is None, r["points"] or 0, r["id"]))
+
         loops = [{"id": r["_id"], "startPoints": r.get("_loopStartEventPoint"),
                   "intervalPoints": r.get("_loopEventPoint"), "rewards": source.rewards(r)}
                  for r in related("MasterEventAchievementLoopReward")]
@@ -208,6 +214,7 @@ def build_event_archive(root: Path, release_id: str, *, edition: str | None, loc
                           "endAt": configured_time(shop.get("_endAt")), "products": products})
         flags = {name: not row[field] if type(row.get(field)) is bool else None for name, field in
                  (("eventPoints", "_isRankingDisabled"), ("music", "_isMusicRankingDisabled"), ("totalMusic", "_isTotalMusicRankingDisabled"))}
+        global_achievements = achievements(global_table)
         records.append({"id": identity, "edition": edition, "sourceReleaseId": release_id,
                         "name": title.text, "nameLocale": title.actual_locale,
                         "eventType": row.get("_eventType"),
@@ -216,7 +223,9 @@ def build_event_archive(root: Path, release_id: str, *, edition: str | None, loc
                                      "displayEndAt": configured_time(row.get("_displayEndAt")),
                                      "timeZone": "Asia/Tokyo", "status": "master_configuration"},
                         "assets": {k: row.get(f"_{k}Asset") or None for k in ("image", "logo", "background", "banner")},
-                        "achievements": achievements, "loopRewards": loops, "effects": effects,
+                        "achievements": achievements("MasterEventAchievementReward"),
+                        **({"globalAchievements": global_achievements} if global_achievements else {}),
+                        "loopRewards": loops, "effects": effects,
                         "related": build_event_relations(source, row, effects),
                         "pickupCards": [source.resource(r) for r in related("MasterEventPickUpCard")],
                         "challengeSongs": challenge, "pointRules": point_rules,
@@ -240,7 +249,8 @@ def build_event_archive(root: Path, release_id: str, *, edition: str | None, loc
             "orphanAuxiliaryRowCount": len(orphans), "records": records,
             "capabilities": {"hasStory": any(r["story"]["episodes"] for r in records),
                              "hasMode": any(r["mode"] != "unknown" for r in records),
-                             "hasRewards": any(r["achievements"] or r["loopRewards"] or r["exchanges"] or r["ranking"]["rewards"]
+                             "hasRewards": any(r["achievements"] or r.get("globalAchievements") or r["loopRewards"]
+                                               or r["exchanges"] or r["ranking"]["rewards"]
                                                or any(s["rankingRewards"] for s in r["challengeSongs"]) for r in records),
                              "hasRanking": False},
             "evidence": list(source.evidence.values()), "warnings": sorted(source.warnings),

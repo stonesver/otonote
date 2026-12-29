@@ -65,6 +65,15 @@ class RankingRegionTests(unittest.TestCase):
             verify_shared_event_tables(game, 'host', {'contentMasterVersion':'1'*32}, fetch=fetch)
         fetch.assert_not_called()
 
+    def test_cutoffs_depend_on_the_native_rank_rewards_but_not_shared_global_goals(self):
+        game, tables = self.fixture('global-en')
+        plan = {'contentMasterVersion':'1'*32, 'boards':[{'type':'event-points', 'cutoffRanks':[1000]}]}
+        fetch = Mock(return_value=tables)
+        verify_shared_event_tables(game, 'host', plan, fetch=fetch)
+        for call in fetch.call_args_list:
+            self.assertIn('MasterEventRankingReward.bin', call.kwargs['tables'])
+            self.assertNotIn('MasterEventGlobalAchievementReward.bin', call.kwargs['tables'])
+
     def test_manifest_identity_required_tables_and_duplicates_are_checked(self):
         version = '1'*32
         manifest = {'version':version,'files':[{'name':name,'hash':'a'*64,'size':123} for name in TABLES]}

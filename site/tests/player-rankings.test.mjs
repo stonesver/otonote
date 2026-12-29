@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateRankingResponse, rankingStatus, matchRankingEntry, findBestRankingMatch} from '../src/lib/player-rankings-ui.mjs';
 import {eventRankingPath} from '../src/lib/event-ranking-links.mjs';
-import {validateHighScoreDeck, orderedDeckSlots, rankingCard, rankingCardLevel, rankingScoreAnomaly} from '../src/lib/player-ranking-decks.mjs';
+import {cutoffProgress, pointCutoffs, serverProgress, showPointSummary} from '../src/lib/player-ranking-points.mjs';
+import {createRankingRow, validateHighScoreDeck, orderedDeckSlots, rankingCard, rankingCardLevel, rankingScoreAnomaly} from '../src/lib/player-ranking-decks.mjs';
+import {installProgressDom} from './helpers/progress-dom.mjs';
 
 test('score anomaly rule flags only the integer limit and clears on a corrected score',()=>{
   assert.equal(rankingScoreAnomaly(2147483647),'score-int32-max');
@@ -35,6 +37,145 @@ test('an open page changes to stale when its observation expires',()=>{
   assert.equal(rankingStatus(response(),Date.parse('2026-09-30T00:14:59Z')),'available');
   assert.equal(rankingStatus(response(),Date.parse('2026-09-30T00:15:00Z')),'stale');
   assert.equal(rankingStatus({...response(),status:'unavailable'},Infinity),'unavailable');
+});
+
+test('event points show rank, player and points without a high-score team or power', t => {
+  installProgressDom(t, {});
+  const row = createRankingRow({rank:12, name:'Player', score:234567, playerId:'A', highScoreDeck:deck()},
+    {en:true, points:true, scoreLabel:'Points'});
+  const labels = node => [node.textContent, ...node.children.flatMap(labels)].filter(Boolean);
+  assert.deepEqual(labels(row), ['12', 'P', 'Player', 'Points', '234,567']);
+});
+
+test('event reward cutoffs use only the ranks measured in this snapshot', () => {
+  const event = {rewardRanks:[20, 100, 500]};
+  const entries = [{rank:19, score:99}, {rank:20, score:85}, {rank:100, score:35}];
+  const earlier = pointCutoffs({entries:entries.slice(0, 2)}, event);
+  assert.deepEqual(earlier, [entries[1]]);
+  assert.deepEqual(pointCutoffs({entries:entries.slice(2)}, event, earlier), entries.slice(1));
+  const cutoffs = [entries[1], entries[2], {rank:500, score:12}];
+  assert.deepEqual(pointCutoffs({cutoffs, entries}, event), cutoffs);
+  assert.deepEqual(pointCutoffs({entries}, undefined), []);
+});
+
+test('all three Global servers compare the combined points to a shared goal, while JP counts its own points', () => {
+  const event = {pointGoals:[5e9, 10e9, 40e9]};
+  const globalProgress = {points:9e9, observedAt:response().observedAt};
+  for (const [serverId, serverPoints] of [['global-hmt',6e9],['global-kr',3e9],['global-en',0]]) {
+    const local = {serverId, serverPoints};
+    const incomplete = serverProgress(local, event);
+    assert.equal(incomplete.contribution, serverPoints);
+    assert.equal(incomplete.target, undefined);
+    assert.equal(incomplete.points, undefined);
+    const combined = serverProgress({...local, globalProgress}, event);
+    assert.equal(combined.contribution, serverPoints);
+    assert.equal(combined.points, 9e9);
+    assert.equal(combined.next, 10e9);
+    assert.equal(combined.target, 40e9);
+  }
+  assert.equal(serverProgress(response(), event), null);
+  const jp = serverProgress({serverId:'jp', serverPoints:0, globalProgress}, event);
+  assert.equal(jp.points, 0);
+  assert.equal(jp.next, 5e9);
+});
+
+test('two confirmed refreshes drive the milestone ETA and uncapped final total', () => {
+  const capture = Date.parse('2026-12-30T09:00:00Z');
+  const stamp = minutes => new Date(capture + minutes * 60_000).toISOString();
+  const event = {startAt:stamp(-300), endAt:stamp(400), pointGoals:[5e9, 10e9, 15e9]};
+  const globalProgress = {points:8e9, observedAt:stamp(0), oldestAt:stamp(-2), expiresAt:stamp(13),
+    history:[[-100,1e9],[-90,5e9,true],[-45,6.5e9,true],[-20,7e9],[0,8e9,true]]
+      .map(([offset,points,refreshed]) => ({observedAt:stamp(offset),points,refreshed}))};
+  const data = {serverId:'global-en', board:'event-points', status:'available', observedAt:stamp(-1), expiresAt:stamp(14),
+    serverPoints:2e9, pointHistory:[{observedAt:stamp(-15),points:1e9},{observedAt:stamp(-1),points:2e9}], globalProgress};
+  const summary = serverProgress(data, event, capture);
+  assert.equal(summary.hourly, 2e9);
+  assert.equal(summary.minutes, 45);
+  assert.equal(summary.next, 10e9);
+  assert.equal(summary.eta, Date.parse(stamp(210)));
+  assert.equal(summary.projectedFinal, 21_333_333_333);
+  assert.equal(serverProgress(data, {...event,endAt:stamp(150)}, capture).afterEnd, true);
+  const cleared = serverProgress(data, {...event,pointGoals:[8e9]}, capture);
+  assert.equal(cleared.eta, undefined);
+  assert.equal(cleared.projectedFinal, summary.projectedFinal);
+  for (const override of [{status:'stale'}, {isFinal:true}, {eventState:'ended'}, {globalProgress:undefined},
+    {globalProgress:{...globalProgress, history:globalProgress.history.slice(-1)}},
+    {globalProgress:{...globalProgress, history:globalProgress.history.slice(-2)}},
+    {globalProgress:{...globalProgress, history:[{observedAt:stamp(-10),points:8e9,refreshed:true}, globalProgress.history.at(-1)]}}]) {
+    const row = serverProgress({...data, ...override}, event, capture);
+    assert.equal(row.eta, undefined);
+    assert.equal(row.afterEnd, undefined);
+    assert.equal(row.projectedFinal, undefined);
+  }
+  for (const expiresAt of [null, stamp(0)]) {
+    const historical = serverProgress({...data, globalProgress:{...globalProgress,expiresAt}}, event, capture);
+    assert.equal(historical.fresh, false);
+    assert.equal(historical.eta, undefined);
+    assert.equal(historical.afterEnd, undefined);
+    assert.equal(historical.projectedFinal, undefined);
+  }
+  const archived = serverProgress({...data, isFinal:true, serverPoints:undefined, observedAt:stamp(420)}, event, capture);
+  assert.equal(archived.priorAt, stamp(-1));
+  assert.equal(archived.contribution, 2e9);
+  assert.equal(archived.points, 8e9);
+});
+
+test('a partial update or several identical captures do not masquerade as a three-server refresh', () => {
+  const now = Date.parse('2026-12-30T09:00:00Z');
+  const stamp = minutes => new Date(now + minutes * 60_000).toISOString();
+  const event = {startAt:stamp(-400), endAt:stamp(180), pointGoals:[40e9]};
+  const sample = (min,points,refreshed = false) => ({observedAt:stamp(min),points,refreshed});
+  const progress = history => serverProgress({serverId:'global-hmt', status:'available', serverPoints:9e9,
+    globalProgress:{points:history.at(-1).points, observedAt:stamp(0), expiresAt:stamp(14), history}}, event, now);
+  const earlier = [sample(-150,12e9),sample(-120,17e9,true)];
+  const recent = [sample(-30,20e9,true),sample(-20,20e9),sample(0,20.5e9)];
+  const summary = progress([...earlier, ...recent]);
+  assert.equal(summary.hourly, 2e9);
+  assert.equal(summary.projectedFinal, 27e9);
+  assert.equal(progress(recent).projectedFinal, undefined);
+  assert.equal(progress([sample(-180,12e9,true),sample(-121,17e9,true),sample(0,17e9)]).projectedFinal, undefined);
+  assert.equal(progress([sample(-45,17e9),sample(-30,17e9),sample(0,17e9)]).projectedFinal, undefined);
+});
+
+test('each local cutoff uses its own recent measurements even when three-server data is missing', () => {
+  const now = Date.parse('2026-12-30T09:00:00Z');
+  const stamp = minutes => new Date(now + minutes * 60_000).toISOString();
+  const event = {startAt:stamp(-300), endAt:stamp(120)};
+  const row = (offset, scores) => ({observedAt:stamp(offset),cutoffs:Object.entries(scores).map(([rank,score]) => ({rank:Number(rank),score}))});
+  const cutoffHistory = [
+    row(-70,{100:10,1000:8,2500:5}), row(-40,{100:100,1000:60,2500:25}), row(-20,{100:110,1000:90}),
+    row(-4,{5000:10}), row(0,{100:120,1000:80,2500:25,5000:15,10000:5}),
+  ];
+  const data = {status:'available', serverId:'global-kr', observedAt:stamp(0), expiresAt:stamp(14),
+    cutoffs:cutoffHistory.at(-1).cutoffs, cutoffHistory};
+  const rows = cutoffProgress(data, event, now);
+  assert.equal(rows[0].hourly, 30);
+  assert.equal(rows[0].projectedFinal, 180);
+  assert.equal(rows[1].hourly, undefined); // A score went down inside the window.
+  assert.equal(rows[2].hourly, 0);
+  assert.equal(rows[3].hourly, undefined); // The only two readings are four minutes apart.
+  assert.ok(rows.slice(1).every(row => row.projectedFinal == null));
+  for (const override of [{status:'stale'}, {expiresAt:stamp(0)}, {isFinal:true}, {eventState:'ended'},
+    {cutoffHistory:undefined}, {cutoffHistory:cutoffHistory.slice(0,-1)}]) {
+    assert.equal(cutoffProgress({...data,...override}, event, now)[0].projectedFinal, undefined);
+  }
+  assert.equal(cutoffProgress({...data,cutoffs:[]}, event, now).length, 0);
+});
+
+test('the board identifies incomplete data and historical totals even on a fresh server', t => {
+  installProgressDom(t, {});
+  const host = {replaceChildren(){this.children=[];}, append(child){this.children.push(child);},
+    get childElementCount(){return this.children.length;}};
+  const labels = node => [node.textContent, ...node.children.flatMap(labels)].filter(Boolean);
+  const data = {...response(), board:'event-points', cutoffs:[], serverPoints:123};
+  const event = {pointGoals:[500]};
+  showPointSummary(host, data, event, false);
+  assert.deepEqual(labels(host), ['本服贡献', '123 PT', '三服数据未齐，暂不显示累计进度。']);
+  showPointSummary(host, {...data, globalProgress:{points:456, observedAt:data.observedAt, expiresAt:null}}, event, false);
+  assert.ok(labels(host).some(label => label.includes('三服历史合计')));
+  assert.ok(labels(host).includes('下一档 500，还差 44 PT'));
+  showPointSummary(host, {...data, serverPoints:undefined}, event, true);
+  assert.equal(host.hidden, true);
 });
 test('an explicit final record stays final after the live snapshot TTL',()=>{
   assert.equal(rankingStatus({...response(),isFinal:true,status:'stale'},Infinity),'available');

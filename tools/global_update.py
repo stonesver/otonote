@@ -29,6 +29,7 @@ CHART_PROJECTION_SOURCES = (
     'packages/scoring/scoring-rules/formal-time.mjs', 'packages/scoring/scoring-rules/model-version.mjs',
     'tools/arena_rank.py', 'tools/build_site_catalog.py', 'catalog/evidence/arena-client.json',
     'tools/arena_content.py', 'tools/arena_review_inputs.py', 'tools/ranking_regions.py',
+    'tools/event_catalog.py',
     'tools/arena_assets.py', 'tools/arena_trends.py',
     'analysis/build_skill_semantics_inventory.py', 'tools/skill_semantics.py', 'tools/scoring_content.py',
     'tools/build_formal_scoring_rules.py', 'packages/scoring/data/formal-scoring-rules.json',

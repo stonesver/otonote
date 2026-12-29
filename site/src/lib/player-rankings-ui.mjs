@@ -1,5 +1,6 @@
 import {currentServerContext} from './game-servers.mjs';
 import {createRankingRow, validateHighScoreDeck, validatePlayerProfile} from './player-ranking-decks.mjs';
+import {pointCutoffs, showPointSummary} from './player-ranking-points.mjs';
 
 import {rankingEvents, rankingEventState, filterRankingEvents, rankingEventLabel, rankingEventForBand, isUnrankedEvent, availableRankingBoards} from './player-ranking-events.mjs';
 import {rankingPicker} from './ranking-picker.mjs';
@@ -150,6 +151,7 @@ export function installPlayerRankings(root) {
   const en = root.dataset.locale === 'en', language = en ? 'en-US' : 'zh-CN';
   const q = selector => root.querySelector(selector);
   const status = q('[data-rank-status]'), rows = q('[data-rank-rows]');
+  const pointSummary = q('[data-rank-points]');
   const empty = q('[data-rank-empty]');
   let cardCatalog = {};
   try {
@@ -263,6 +265,19 @@ export function installPlayerRankings(root) {
       bonuses.append(item);
     }
     const type=lastData?.board || board.value, selectedSong=lastData?.songs.find(item=>item.id===requestedMusic);
+    const points = type === 'event-points';
+    root.toggleAttribute('data-point-board', points);
+    if (points && lastData) showPointSummary(pointSummary, lastData, selected, en);
+    else pointSummary.hidden = true;
+    q('[data-rank-footnote]').textContent = points
+      ? (en ? 'Reward cutoffs are for this server.' : '奖励线为本服各档末位玩家当次采集的积分。')
+        + (server === 'jp' ? '' : en ? ' Combined PT uses HMT, EN and KR. Its pace is measured between the last two updates confirmed on all three servers.'
+          : '累计进度为港澳台、EN 和韩服合计，按最近两次三服均有增长的刷新间隔估算时速。')
+        + (en ? ' Cutoffs use the past hour’s pace. Final PT can exceed the last milestone.'
+          : '奖励线按近一小时内的平均增速估算，收官总 PT 可超过末档奖励门槛。')
+      : type === 'total-music'
+        ? (en?'Total scores and ordering come from the official total-score board. The attached public team is not a separate team for every song. Captures may cover only part of the ranking.':'总分与排序来自官方总分榜；附带队伍不代表每首歌曲各自的队伍。当前采集结果可能仅覆盖部分排名。')
+        : (en?'Teams and power are saved with the highest score. Captured results may cover only part of the ranking.':'队伍与综合力为最高分成绩对应的游戏记录。当前采集结果可能仅覆盖部分排名。');
     q('[data-rank-song-name]').textContent=unranked() ? (en ? 'Event rankings' : '活动排行榜')
       : !server ? (en ? 'Choose a server to begin' : '选择区服查看榜单')
       : (type==='music' ? selectedSong?.name : labels[type]?.[Number(en)]) || (en?'No board data yet':'榜单暂未收录');
@@ -296,7 +311,7 @@ export function installPlayerRankings(root) {
       value ? url.searchParams.set(key, value) : url.searchParams.delete(key);
     }
     history.replaceState(history.state, '', url);
-    if (!server) syncServerLinks(url.searchParams);
+    syncServerLinks(url.searchParams);
   };
   const noMatchingEvents=()=>{
     root.removeAttribute('data-unranked');
@@ -326,6 +341,7 @@ export function installPlayerRankings(root) {
     const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 20000);
     const type = board.value || 'auto', eventId = requestedEvent, musicId = type === 'music' ? requestedMusic : '';
     const query = new URLSearchParams({server, board:type});
+    if (type === 'event-points') query.set('limit', '100');
     if (eventId) query.set('event', eventId); if (musicId) query.set('music', musicId);
     if (append && cursor) query.set('cursor', cursor);
     if (!append) { rows.replaceChildren(); seen.clear(); cursor = null; lastData = null;showHeading(); }
@@ -356,10 +372,15 @@ export function installPlayerRankings(root) {
       if (!response.ok) throw Error('Request failed');
       const data = validateRankingResponse(await response.json(), server, type, eventId, musicId);
       if (request !== generation) return;
-      lastData = data;snapshots=data.events;
+      snapshots=data.events;
       requestedEvent = data.eventId || requestedEvent; requestedMusic = data.musicId || '';
       syncEvents();
       syncUnranked();
+      if (data.board === 'event-points') {
+        const cutoffs = pointCutoffs(data, selectedEvent(), lastData?.cutoffs);
+        // Cursors stay within one snapshot. Only its first page includes history and global progress.
+        lastData = {...lastData, ...data, cutoffs};
+      } else lastData = data;
       options(song, data.songs, data.musicId, en ? 'No song data' : '暂无歌曲数据');
       const available = availableRankingBoards(events.find(item=>item.id===requestedEvent),data.boards ?? [],data.board);
       if(data.board==='auto')available.unshift('auto');
@@ -370,17 +391,10 @@ export function installPlayerRankings(root) {
       if (data.observedAt) q('[data-rank-time]').setAttribute('datetime', data.observedAt);
       else q('[data-rank-time]').removeAttribute('datetime');
       const scoreLabel = data.board === 'event-points' ? (en ? 'Points' : '活动积分') : data.board === 'total-music' ? (en ? 'Total score' : '总分') : (en ? 'Score' : '成绩');
-      const scoreHead = q('[data-rank-score-label]');
-      if (scoreHead) scoreHead.textContent = scoreLabel;
-      const teamHead = q('[data-rank-team-label]');
-      if (teamHead) teamHead.textContent = data.board === 'total-music' ? (en ? 'Ranking team' : '榜单队伍') : (en ? 'High-score team' : '最高分队伍');
-      q('[data-rank-footnote]').textContent=data.board==='total-music'
-        ? (en?'Total scores and ordering come from the official total-score board. The attached public team is not a separate team for every song. Captures may cover only part of the ranking.':'总分与排序来自官方总分榜；附带队伍不代表每首歌曲各自的队伍。当前采集结果可能仅覆盖部分排名。')
-        : (en?'Teams and power are saved with the highest score. Captured results may cover only part of the ranking.':'队伍与综合力为最高分成绩对应的游戏记录。当前采集结果可能仅覆盖部分排名。');
       for (const entry of data.entries) {
         if (seen.has(entry.playerId)) continue;
         seen.add(entry.playerId);
-        const item=createRankingRow(entry, {en, catalog:cardCatalog, server, scoreLabel});
+        const item=createRankingRow(entry, {en, catalog:cardCatalog, server, scoreLabel, points:data.board==='event-points'});
         if(data.board==='total-music'){
           item.querySelector('.pr-team-preview')?.setAttribute('aria-label',en?'Team attached to the total-score ranking':'总分榜附带队伍');
           const details=item.querySelector('details');
@@ -521,7 +535,7 @@ export function installPlayerRankings(root) {
     if (!teaserHost || !server) return;
     cancelPendingTeaser();
     const mySeq = ++teaserSeq;
-    if (unranked()) { teaserHost.hidden = true; return; }
+    if (unranked() || root.hasAttribute('data-point-board')) { teaserHost.hidden = true; return; }
     const scope = {
       serverId: server,
       eventId: requestedEvent || lastData?.eventId || null,

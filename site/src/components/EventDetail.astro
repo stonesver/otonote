@@ -26,11 +26,19 @@ const en = locale === 'en';
 const t = (zh: string, english: string) => en ? english : zh;
 const number = (value: number | null | undefined) => value == null ? '—' : value.toLocaleString(en ? 'en-US' : 'zh-CN');
 const points = (value: number) => !en && value >= 10000 && value % 1000 === 0 ? `${value / 10000}万` : number(value);
+const serverPoints = (value: number | null) => {
+  const unit = en ? 1_000_000_000 : 100_000_000;
+  return value && value % unit === 0 ? `${number(value / unit)}${t(' 亿', 'B')}` : number(value);
+};
 
 ---
 <div class="event-archive content-shell ef-detail">
   {(archive.records ?? []).map(event => {
     const eventCards = cards[event.id] ?? [];
+    const globalRewards = event.globalAchievements ?? [];
+    const shared = event.edition === 'global';
+    const pointBoard = !globalRewards.length ? t('查看积分榜', 'Event point ranking')
+      : shared ? t('活动积分榜与三服进度', 'Event points & combined progress') : t('活动积分榜与全服进度', 'Event points & server progress');
     const dialogId = (name: string) => `event-${event.id}-${name}`;
     return <article class="ea-event">
       <a class="ea-back" href={href('/events/')}>← {copy.back}</a>
@@ -98,10 +106,22 @@ const points = (value: number) => !en && value >= 10000 && value % 1000 === 0 ? 
         <nav class="ef-player-ranking-links" aria-label={t('玩家排行榜', 'Player rankings')}>
           {(['music', 'total-music', 'event-points'] as const).map(board => {
             const path = eventRankingPath(event, board);
-            const label = board === 'music' ? t('查看单曲榜', 'Song rankings') : board === 'total-music' ? t('查看总歌曲榜', 'Total song ranking') : t('查看积分榜', 'Event point ranking');
+            const label = board === 'music' ? t('查看单曲榜', 'Song rankings') : board === 'total-music' ? t('查看总歌曲榜', 'Total song ranking') : pointBoard;
             return path && <a href={href(path)} data-player-ranking-link><EventIcon name="trophy" size={14} />{label}</a>;
           })}
         </nav>
+        {globalRewards.length > 0 && <details>
+          <summary>{shared ? t('三服累计奖励', 'Combined rewards across all three servers') : t('全服累计奖励', 'Server-wide rewards')}</summary>
+          <div class="ea-table-wrap" tabindex="0">
+            <table>
+              <thead><tr><th>{shared ? t('三服累计 PT', 'Combined PT') : t('全服累计 PT', 'Server PT')}</th><th>{t('奖励', 'Rewards')}</th></tr></thead>
+              <tbody>{globalRewards.map(row => <tr>
+                <td title={number(row.points)}>{serverPoints(row.points)}</td>
+                <td><div class="ea-reward-list">{row.rewards.map(reward => <Reward reward={reward} media={media} locale={locale} compact />)}</div></td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+        </details>}
         <div class="ef-challenge-songs">{event.challengeSongs.map(song => {
           const view = media[`8:${song.musicId}`];
           const winner = song.rankingRewards.find(row => row.rankStart === 1 && row.rankEnd === 1);

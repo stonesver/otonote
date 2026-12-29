@@ -107,11 +107,6 @@ class CompileBundleTests(unittest.TestCase):
                 write(lang / '_supplemental/card-recognition.json', index)
                 write(lang / 'bgm.json', {'tracks': []})
                 write(lang / 'media-index.json', {'records': []})
-                write(lang / 'game-modes.json', {'events': {'records': [
-                    {'id': 199},
-                    {'id': 200, 'globalAchievements': [{'id': 3}, {'id': 4}],
-                     'regionalGoals': {'global-en': [5_000_000_000, 9_000_000_000]}},
-                ]}})
             manifest['releaseRecord'] = {'sourceReleaseId': 'sample'}
             write(release / 'manifest.json', manifest)
             write(
@@ -121,9 +116,6 @@ class CompileBundleTests(unittest.TestCase):
             bucket = TrackedBucket()
             upload_release(bucket, store, 'global', shared_media=True)
             prepare(root, store, 'global', '1_1', root / 'inputs', bucket)
-            self.assertEqual(read(root / 'inputs/bundle.json')['regionalGoals'], {
-                '200': {'global-en': {'3': 5_000_000_000, '4': 9_000_000_000}},
-            })
             self.assertEqual(read(root / 'inputs/arena-verified.json'), verified)
             self.assertEqual((root / 'inputs/master/MasterEvent.json').read_bytes(), table.read_bytes())
             self.assertIn('public/media/sample.webp', read(root / 'inputs/media-blobs.json'))

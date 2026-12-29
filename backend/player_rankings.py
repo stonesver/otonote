@@ -6,10 +6,11 @@ import hashlib
 import json
 import re
 from urllib.parse import urlsplit
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-SERVERS = {"jp", "global-hmt", "global-en", "global-kr"}
+GLOBAL_SERVERS = {"global-hmt", "global-en", "global-kr"}
+SERVERS = {"jp", *GLOBAL_SERVERS}
 BOARDS = {"event-points", "music", "total-music"}
 MAX_POINT_HISTORY = 14 * 24 * 6  # Two weeks at one observation every ten minutes.
 FINAL_EVENT_ID = re.compile(r"[1-9][0-9]*")
@@ -193,10 +194,6 @@ def point_samples(rows: list) -> dict[datetime, dict]:
 def _point_board(board, observed_at):
     if "serverPoints" in board and not _point_number(board["serverPoints"]):
         raise ValueError("invalid server points")
-    goals = board.get("serverGoals", [])
-    if (not isinstance(goals, list) or not all(_point_number(g, 1) for g in goals)
-            or any(a >= b for a, b in zip(goals, goals[1:]))):
-        raise ValueError("invalid server goals")
     result = board.copy()
     if "cutoffs" in board:
         cutoffs = board["cutoffs"]
@@ -260,6 +257,72 @@ def validate_observation(value: dict, server: str) -> dict:
     return {**value, "boards": boards}
 
 
+def _read_final(root, server, event, metadata):
+    archive_path, _ = final_archive_paths(root, server, event)
+    raw = archive_path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != metadata["sha256"]:
+        raise ValueError("final ranking digest mismatch")
+    data = validate_observation(json.loads(raw), server)
+    if final_archive_metadata(data, server, raw) != metadata:
+        raise ValueError("final ranking metadata mismatch")
+    return raw, data
+
+
+def _global_progress(root, event, server, selected, data, archived):
+    """Sum each Global server once. Read only observations of this event."""
+    series, expiries = [], []
+    for region in GLOBAL_SERVERS:
+        if region == server:
+            snapshot, board, final = data, selected, archived
+        else:
+            try:
+                metadata = list_final_archives(root, region).get(event)
+                final = metadata is not None
+                if final:
+                    _, snapshot = _read_final(root, region, event, metadata)
+                else:
+                    snapshot = validate_observation(json.loads((root / region / "current.json").read_bytes()), region)
+            except (OSError, ValueError, TypeError):
+                # An unavailable peer must not take the selected ranking offline.
+                return None
+            board = next((b for b in snapshot["boards"] if b["eventId"] == event and b["type"] == "event-points"), None)
+            if board is None:
+                return None
+        samples = [(datetime.fromisoformat(s["observedAt"].replace("Z", "+00:00")), s["points"])
+                   for s in board.get("pointHistory", [])]
+        if "serverPoints" in board:
+            stamp = datetime.fromisoformat(snapshot["observedAt"].replace("Z", "+00:00"))
+            if not samples or samples[-1][0] != stamp:
+                samples.append((stamp, board["serverPoints"]))
+            if not final:
+                expiries.append(datetime.fromisoformat(snapshot["expiresAt"].replace("Z", "+00:00")))
+        if not samples:
+            return None
+        series.append(samples)
+
+    # Timers are staggered. Count one observation per region in each non-overlapping
+    # round so an individual region's refresh never becomes a three-server rate.
+    latest = [rows[-1] for rows in series]
+    newest = max(t for t, _ in latest)
+    oldest = min(t for t, _ in latest)
+    total = sum(p for _, p in latest)
+    if not _point_number(total):
+        return None
+    history = []
+    while all(series):
+        start = min(rows[-1][0] for rows in series)
+        end = max(rows[-1][0] for rows in series)
+        if end < newest - timedelta(hours=1) or end - start > timedelta(minutes=10):
+            break
+        history.append({"observedAt": end.isoformat(), "points": sum(rows[-1][1] for rows in series)})
+        for rows in series:
+            while rows and rows[-1][0] >= start:
+                rows.pop()
+    return {"points": total, "observedAt": newest.isoformat(), "oldestAt": oldest.isoformat(),
+            "expiresAt": min(expiries).isoformat() if len(expiries) == len(GLOBAL_SERVERS) else None,
+            "history": history[::-1]}
+
+
 def query_player_rankings(root: Path, *, server: str, board: str = "auto", event: str | None = None,
                           music: str = "", cursor: str | None = None, limit: int = 50, now: datetime | None = None) -> dict:
     if server not in SERVERS or board not in BOARDS | {"auto"} or not 1 <= limit <= 100 or (board != "music" and music):
@@ -290,14 +353,7 @@ def query_player_rankings(root: Path, *, server: str, board: str = "auto", event
     if event in current_ids and event not in archives:
         raw, data = current_raw, current
     elif event in archives:
-        archive_path, _ = final_archive_paths(root, server, event)
-        raw = archive_path.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != archives[event]["sha256"]:
-            raise ValueError("final ranking digest mismatch")
-        data = validate_observation(json.loads(raw), server)
-        metadata = final_archive_metadata(data, server, raw)
-        if metadata != archives[event]:
-            raise ValueError("final ranking metadata mismatch")
+        raw, data = _read_final(root, server, event, archives[event])
         archived = True
     else:
         return result
@@ -322,11 +378,15 @@ def query_player_rankings(root: Path, *, server: str, board: str = "auto", event
     result['coverage'] = selected.get('coverage')
     result['totalEntries'] = len(selected['entries'])
     if board == "event-points":
-        for key in ("serverPoints", "serverGoals", "cutoffs"):
+        for key in ("serverPoints", "cutoffs"):
             if key in selected:
                 result[key] = selected[key]
         if not cursor and "pointHistory" in selected:
             result["pointHistory"] = selected["pointHistory"]
+        if not cursor and server in GLOBAL_SERVERS and ("serverPoints" in selected or selected.get("pointHistory")):
+            progress = _global_progress(root, event, server, selected, data, archived)
+            if progress:
+                result["globalProgress"] = progress
     identity = [server, event, board, music, hashlib.sha256(raw).hexdigest()]
     offset = 0
     if cursor:

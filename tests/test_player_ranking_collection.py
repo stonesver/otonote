@@ -291,7 +291,7 @@ class RankingCollectionTests(unittest.TestCase):
                     'boards': [{'eventId': plan['eventId'], 'eventName': plan['eventName'],
                                 'type': 'event-points', 'entries': []}]}, output, 'global-hmt')
             with patch('tools.collect_player_rankings.read_current_content_plan',
-                       side_effect=lambda base, server: read_current_content_plan(base, server=server, now=datetime(2026, 10, 10, tzinfo=timezone.utc),
+                       side_effect=lambda base: read_current_content_plan(base, now=datetime(2026, 10, 10, tzinfo=timezone.utc),
                                                                             fetch_bytes=content_fixture().__getitem__)), \
                  patch('tools.collect_player_rankings.Profile.from_resources'), \
                  patch('tools.collect_player_rankings.run_capture', side_effect=fake_capture), \
@@ -337,7 +337,7 @@ class RankingCollectionTests(unittest.TestCase):
                 'boards': [{'eventId': '1', 'type': 'event-points', 'entries': []}]}, observations, 'global-hmt')
             original = previous.read_bytes()
             with patch('tools.collect_player_rankings.read_current_content_plan',
-                       side_effect=lambda base, server: read_current_content_plan(base, server=server, now=now, fetch_bytes=files.__getitem__)), \
+                       side_effect=lambda base: read_current_content_plan(base, now=now, fetch_bytes=files.__getitem__)), \
                  patch('tools.collect_player_rankings.Profile.from_resources') as profile, \
                  contextlib.redirect_stdout(io.StringIO()):
                 code = main(['--root', str(observations), '--state-dir', str(root / 'state'),
@@ -475,32 +475,30 @@ class RankingCollectionTests(unittest.TestCase):
                 'uncollectedBoards': ['total-music'], 'boards': [
                     {'type': 'music', 'musicId': '100109', 'musicName': 'Song', 'challengeMusicId': 1}]}
 
-    def test_point_plan_scopes_server_goals_and_keeps_cutoffs_for_finalization(self):
+    def test_shared_point_plan_keeps_cutoffs_for_finalization(self):
         from tools.ranking_finalizations import checked_plan
         files = content_fixture([{
             'id': 8, 'name': 'Challenge', 'schedule': {'startAt':'2026/10/09 12:00:00','endAt':'2026/10/17 20:59:59'},
             'ranking': {'configured': {'eventPoints':True, 'music':True, 'totalMusic':True},
                         'rewards': [{'rankEnd': 100}, {'rankEnd': 1200}, {'rankEnd': None}]},
-            'globalAchievements': [{'points': 5_000_000_000}], 'regionalGoals': {'global-en': [350_000_000]}
+            'globalAchievements': [{'points': 5_000_000_000}]
         }])
-        for server, goals in [('global-hmt',[5_000_000_000]), ('global-en',[350_000_000]), ('global-kr',None)]:
-            plan = read_current_content_plan('https://example.invalid', server=server,
-                now=datetime(2026,10,10,tzinfo=timezone.utc), fetch_bytes=files.__getitem__)
-            self.assertEqual([b['type'] for b in plan['boards']], ['music','event-points','total-music'])
-            self.assertTrue(plan['boards'][1]['trackServerPoints'])
+        plan = read_current_content_plan('https://example.invalid',
+            now=datetime(2026,10,10,tzinfo=timezone.utc), fetch_bytes=files.__getitem__)
+        self.assertEqual([b['type'] for b in plan['boards']], ['music','event-points','total-music'])
+        self.assertTrue(plan['boards'][1]['trackServerPoints'])
+        for server in ('global-hmt', 'global-en', 'global-kr'):
             final = checked_plan(plan, server)['boards'][1]
-            self.assertEqual(final['cutoffRanks'], [100, 1200])
-            self.assertEqual(final.get('serverGoals'), goals)
-            self.assertNotIn('trackServerPoints', final)
-            plan['boards'][1]['cutoffRanks'] = [-1]
-            with self.assertRaises(ValueError):
-                checked_plan(plan, server)
+            self.assertEqual(final, {'type':'event-points', 'cutoffRanks':[100, 1200]})
+        plan['boards'][1]['cutoffRanks'] = [-1]
+        with self.assertRaises(ValueError):
+            checked_plan(plan, 'global-hmt')
 
     def test_points_capture_keeps_only_public_cutoffs_and_total(self):
         def entry(rank, score):
             return message(1, player(f'id-{rank}', score) + integer(2, rank))
         plan = self.plan()
-        plan['boards'] = [{'type':'event-points', 'trackServerPoints':True, 'serverGoals':[10_000_000_000],
+        plan['boards'] = [{'type':'event-points', 'trackServerPoints':True,
                            'cutoffRanks':[100, 1000, 9000]}]
         session = [('private','FAKE')]
         client = RankingClient(plan)

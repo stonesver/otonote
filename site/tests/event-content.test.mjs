@@ -9,29 +9,24 @@ const event = { id:1, edition:'jp', sourceReleaseId:'jp-release', exchanges:[], 
   {id:601,number:1}, {id:602,number:2}, {id:608,number:1,isAnotherEpisode:true}
 ] } };
 const archive = { edition:'jp',sourceReleaseId:'jp-release',records:[event] };
-test('server PT rewards keep the source milestones and only add published regional goals', () => {
-  const milestones = {edition:'global', globalAchievements:[{points:5_000_000_000},{points:10_000_000_000}]};
-  const regionalGoals = {'global-en':[3_000_000_000, 6_000_000_000]};
-  assert.deepEqual(eventRewardGoals(event), {});
-  assert.deepEqual(eventRewardGoals(milestones), {'global-hmt':[5_000_000_000,10_000_000_000]});
-  assert.deepEqual(eventRewardGoals({...milestones, regionalGoals}),
-    {'global-hmt':[5_000_000_000,10_000_000_000], 'global-en':[3_000_000_000,6_000_000_000]});
-  assert.deepEqual(eventRewardGoals({...milestones, edition:'jp'}), {jp:[5_000_000_000,10_000_000_000]});
+test('international PT milestones use one combined target and preserve large totals', () => {
+  const milestones = {edition:'global', globalAchievements:[{points:5_000_000_000},{points:40_000_000_000},{points:null}]};
+  assert.deepEqual(eventRewardGoals(event), []);
+  assert.deepEqual(eventRewardGoals(milestones), [5_000_000_000,40_000_000_000]);
+  assert.deepEqual(eventRewardGoals({...event, globalAchievements:[{points:8_000_000_000}]}), [8_000_000_000]);
 });
-test('the PT link follows the selected server and only its milestone table is shown', t => {
+test('personal PT rankings still follow the selected server', t => {
   const original = {document:globalThis.document,location:globalThis.location};
   t.after(() => Object.assign(globalThis, original));
   const servers = ['global-hmt', 'global-en', 'global-kr', 'jp'];
-  const tiers = servers.map(eventRewardServer => ({dataset:{eventRewardServer}, hidden:true}));
   const path = eventRankingPath({id:1, ranking:{configured:{eventPoints:true}}}, 'event-points');
   const link = {getAttribute:() => location.pathname.split('/events/')[0] + path};
-  globalThis.document = {querySelectorAll:selector => selector === '[data-player-ranking-link]' ? [link] : tiers};
+  globalThis.document = {querySelectorAll:selector => selector === '[data-player-ranking-link]' ? [link] : []};
   for (const server of servers) {
     const region = server === 'jp' ? 'jp' : 'global';
     globalThis.location = new URL(`https://example.org/${region}/en/events/1/?server=${server}`);
     installEventRankingLinks();
     assert.equal(link.href, `/${region}/en/rankings/?event=1&board=event-points&server=${server}`);
-    assert.deepEqual(tiers.map(row => row.hidden), servers.map(id => id !== server));
   }
 });
 test('already published archives do not mix exchanges and reward cards when currency is reused', () => {

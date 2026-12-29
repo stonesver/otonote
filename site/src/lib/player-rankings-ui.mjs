@@ -270,7 +270,9 @@ export function installPlayerRankings(root) {
     if (points && lastData) showPointSummary(pointSummary, lastData, selected, en);
     else pointSummary.hidden = true;
     q('[data-rank-footnote]').textContent = points
-      ? (en ? 'Reward cutoffs show the points held at each captured rank. The final goal estimate uses the most recent hour of server progress.' : '奖励线为各档末位玩家当次采集的积分。末档时间按最近一小时内的全服增速估算。')
+      ? (en ? 'Reward cutoffs are for this server.' : '奖励线为本服各档末位玩家当次采集的积分。')
+        + (server === 'jp' ? '' : en ? ' Progress combines HMT, EN and KR points.' : '累计进度为港澳台、EN 和韩服三服合计。')
+        + (en ? ' The final goal estimate uses the most recent hour of progress.' : '末档时间按最近一小时内的增速估算。')
       : type === 'total-music'
         ? (en?'Total scores and ordering come from the official total-score board. The attached public team is not a separate team for every song. Captures may cover only part of the ranking.':'总分与排序来自官方总分榜；附带队伍不代表每首歌曲各自的队伍。当前采集结果可能仅覆盖部分排名。')
         : (en?'Teams and power are saved with the highest score. Captured results may cover only part of the ranking.':'队伍与综合力为最高分成绩对应的游戏记录。当前采集结果可能仅覆盖部分排名。');
@@ -374,7 +376,8 @@ export function installPlayerRankings(root) {
       syncUnranked();
       if (data.board === 'event-points') {
         const cutoffs = pointCutoffs(data, selectedEvent(), lastData?.cutoffs);
-        lastData = {...data, cutoffs, pointHistory:data.pointHistory ?? lastData?.pointHistory};
+        // Cursors stay within one snapshot. Only its first page includes history and global progress.
+        lastData = {...lastData, ...data, cutoffs};
       } else lastData = data;
       options(song, data.songs, data.musicId, en ? 'No song data' : '暂无歌曲数据');
       const available = availableRankingBoards(events.find(item=>item.id===requestedEvent),data.boards ?? [],data.board);

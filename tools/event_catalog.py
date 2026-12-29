@@ -110,19 +110,6 @@ class EventSource:
         return result
 
 
-def project_regional_goals(build, by_event):
-    """Project only milestones that survived the current publication filter."""
-    if not by_event:
-        return
-    for event in build.artifacts.game_modes["events"]["records"]:
-        goals = by_event.get(str(event["id"]))
-        if goals and event.get("globalAchievements"):
-            event["regionalGoals"] = {
-                server: [by_id[str(row["id"])] for row in event["globalAchievements"]]
-                for server, by_id in goals.items()
-            }
-
-
 def build_event_archive(root: Path, release_id: str, *, edition: str | None, locale="zh-CN") -> dict:
     source = EventSource(root, locale)
     definitions = source.rows("MasterEvent")

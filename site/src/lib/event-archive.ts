@@ -27,7 +27,6 @@ export interface EventDefinition extends EditionRecord {
   schedule: { startAt: string | null; endAt: string | null; displayEndAt: string | null; timeZone: string | null; status: string };
   achievements: { id: number; points: number | null; rewards: EventReward[] }[];
   globalAchievements?: { id: number; points: number | null; rewards: EventReward[] }[];
-  regionalGoals?: Partial<Record<'global-en' | 'global-kr', number[]>>;
   loopRewards: { id: number; startPoints: number | null; intervalPoints: number | null; rewards: EventReward[] }[];
   effects: { id: number; bonusType: number; bonusKind: string; targetNames: string[];
     constraints: Record<string, number | null>; rankValues: (number | null)[]; valueUnit: string }[];

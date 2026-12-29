@@ -12,15 +12,25 @@ export function pointCutoffs(data, event, previous = []) {
 
 export function serverProgress(data, event, now = Date.now()) {
   const prior = data.serverPoints == null ? data.pointHistory?.at(-1) : null;
-  const points = prior?.points ?? data.serverPoints;
-  if (!Number.isSafeInteger(points) || points < 0) return null;
-  const goals = data.serverGoals ?? event?.pointGoals?.[data.serverId];
+  const local = prior?.points ?? data.serverPoints;
+  const jp = data.serverId === 'jp';
+  const total = jp ? {
+    points:local, observedAt:prior?.observedAt ?? data.observedAt,
+    expiresAt:prior ? null : data.expiresAt, history:data.pointHistory,
+  } : data.globalProgress;
+  const contribution = jp ? undefined : local;
+  const priorAt = prior?.observedAt;
+  if (!total) return contribution == null ? null : {contribution, priorAt};
+  const {points, observedAt, oldestAt, expiresAt, history} = total;
+  if (points == null) return null;
+  const goals = event?.pointGoals;
   const target = goals?.at(-1);
   const next = goals?.find(goal => goal > points);
-  const captured = Date.parse(prior?.observedAt ?? data.observedAt);
-  const samples = (data.pointHistory ?? []).map(row => ({time:Date.parse(row.observedAt), points:row.points}))
+  const captured = Date.parse(observedAt);
+  const samples = (history ?? []).map(row => ({time:Date.parse(row.observedAt), points:row.points}))
     .filter(row => row.time >= captured - HOUR && row.time <= captured);
-  const result = {points, target, next, samples, priorAt:prior?.observedAt};
+  const fresh = Date.parse(expiresAt) > now && data.status !== 'stale' && !data.isFinal;
+  const result = {points, target, next, samples, contribution, priorAt, observedAt, oldestAt, fresh};
   const first = samples[0], last = samples.at(-1);
   if (samples.length < 2 || last.time !== captured || first.time >= captured || last.points !== points) return result;
 
@@ -29,8 +39,8 @@ export function serverProgress(data, event, now = Date.now()) {
   if (rate < 0) return result;
   result.hourly = Math.round(rate);
   result.minutes = Math.round(elapsed / 60_000);
-  if (rate > 0 && next && !prior && data.status === 'available' && !data.isFinal && data.eventState !== 'ended'
-      && Date.parse(data.expiresAt) > now && rankingEventState(event, now) === 'active') {
+  if (rate > 0 && next && fresh && data.status === 'available' && data.eventState !== 'ended'
+      && rankingEventState(event, now) === 'active') {
     const end = eventTimestamp(event.endAt, event.edition, event.timeZone);
     const eta = captured + (target - points) * HOUR / rate;
     if (end && eta > now) {
@@ -59,7 +69,9 @@ function trend(samples, label) {
 
 export function showPointSummary(host, data, event, en) {
   host.replaceChildren();
-  const fmt = value => value.toLocaleString(en ? 'en-US' : 'zh-CN');
+  const locale = en ? 'en-US' : 'zh-CN';
+  const fmt = value => value.toLocaleString(locale);
+  const time = value => new Date(value).toLocaleString(locale, {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
   const add = (parent, tag, text) => {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -68,32 +80,41 @@ export function showPointSummary(host, data, event, en) {
   };
   const progress = serverProgress(data, event);
   if (progress) {
-    const {points, target, next, samples, hourly, minutes, eta, afterEnd, priorAt} = progress;
+    const {points, target, next, samples, hourly, minutes, eta, afterEnd, contribution, priorAt, observedAt, oldestAt, fresh} = progress;
     const section = add(host, 'section', '');
     section.className = 'pr-server-progress';
-    const heading = add(section, 'h3', en ? 'Server-wide PT' : '全服累计 PT');
-    add(heading, 'strong', fmt(points));
-    if (priorAt) {
-      const date = new Date(priorAt).toLocaleString(en ? 'en-US' : 'zh-CN');
-      add(section, 'p', en ? `Last recorded at ${date}` : `上次采集于 ${date}`);
+    const jp = data.serverId === 'jp';
+    const localLabel = en ? 'This server' : '本服贡献';
+    const totalLabel = jp ? (en ? 'Server-wide PT' : '全服累计 PT') : (en ? 'Combined PT across 3 servers' : '三服累计 PT');
+    const heading = add(section, 'h3', points == null ? localLabel : totalLabel);
+    add(heading, 'strong', points == null ? `${fmt(contribution)} PT` : fmt(points));
+    if (points == null) {
+      add(section, 'p', en ? 'Waiting for data from all three servers.' : '三服数据未齐，暂不显示累计进度。');
+    } else if (!jp) {
+      const meta = add(section, 'div', '');
+      if (contribution != null) add(meta, 'span', `${localLabel} ${fmt(contribution)} PT`);
+      const stamp = fresh ? (en ? 'Combined as of' : '三服采集于') : (en ? 'Historical total' : '三服历史合计');
+      const range = !fresh && oldestAt && time(oldestAt) !== time(observedAt) ? `${time(oldestAt)} – ` : '';
+      add(meta, 'span', `${stamp} ${range}${time(observedAt)}`);
     }
+    if (priorAt) add(section, 'p', en ? `This server last recorded at ${time(priorAt)}` : `本服上次采集于 ${time(priorAt)}`);
     if (target) {
       add(heading, 'span', `/ ${fmt(target)}`);
       const bar = add(section, 'progress', '');
       bar.max = target;
       bar.value = Math.min(points, target);
-      bar.setAttribute('aria-label', en ? 'Progress to the final goal' : '全服最终目标进度');
+      bar.setAttribute('aria-label', totalLabel);
       add(section, 'p', !next ? (en ? 'All goals reached' : '全部档位已达成') : en
         ? `${fmt(next - points)} PT to the next goal of ${fmt(next)}`
         : `下一档 ${fmt(next)}，还差 ${fmt(next - points)} PT`);
     }
     if (hourly != null) {
       const pace = add(section, 'div', '');
-      const label = en ? `Last ${minutes} min` : `近 ${minutes} 分钟`;
-      pace.append(trend(samples, en ? `Server points · ${label}` : `${label}全服积分趋势`));
+      const label = en ? `Last ${minutes} min` : `采集前 ${minutes} 分钟`;
+      pace.append(trend(samples, `${totalLabel} · ${label}`));
       add(pace, 'span', en ? `${label} · ${fmt(hourly)} PT/h` : `${label} · ${fmt(hourly)} PT/小时`);
       if (eta) {
-        const date = new Date(eta).toLocaleString(en ? 'en-US' : 'zh-CN', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
+        const date = time(eta);
         add(pace, 'span', en ? `Final goal ETA ${date} (local)` : `预计 ${date}（本地时间）达成末档`);
       } else if (afterEnd) {
         add(pace, 'span', en ? 'Below the final goal at this pace' : '按目前速度预计无法在结束前达成末档');
@@ -103,7 +124,7 @@ export function showPointSummary(host, data, event, en) {
   if (data.cutoffs.length) {
     const section = add(host, 'section', '');
     section.className = 'pr-point-cutoffs';
-    add(section, 'h3', en ? 'Reward cutoffs · PT' : '奖励线 · PT');
+    add(section, 'h3', en ? 'Server reward cutoffs · PT' : '本服奖励线 · PT');
     const tiers = add(section, 'dl', '');
     for (const {rank, score} of data.cutoffs) {
       const tier = add(tiers, 'div', '');

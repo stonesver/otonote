@@ -29,7 +29,7 @@ CHART_PROJECTION_SOURCES = (
     'packages/scoring/scoring-rules/formal-time.mjs', 'packages/scoring/scoring-rules/model-version.mjs',
     'tools/arena_rank.py', 'tools/build_site_catalog.py', 'catalog/evidence/arena-client.json',
     'tools/arena_content.py', 'tools/arena_review_inputs.py', 'tools/ranking_regions.py',
-    'tools/event_catalog.py', 'tools/regional_event_goals.py',
+    'tools/event_catalog.py',
     'tools/arena_assets.py', 'tools/arena_trends.py',
     'analysis/build_skill_semantics_inventory.py', 'tools/skill_semantics.py', 'tools/scoring_content.py',
     'tools/build_formal_scoring_rules.py', 'packages/scoring/data/formal-scoring-rules.json',
@@ -329,7 +329,7 @@ def run_update(config, journal, client, *, rebuild=False):
         from tools.content_publication import publish_content
         if not candidate.exists():
             journal.command('compile-data', [sys.executable, 'tools/release_candidates.py', '--plan', str(plan),
-                                            '--output', str(candidate), '--keep-failed', '--regional-event-goals',
+                                            '--output', str(candidate), '--keep-failed',
                                             '--conversion-cache', str(workspace / 'cache/image-conversions')])
         def publish_data():
             if read_json(candidate / 'candidate.json')['inputPlanSha256'] != plan_sha:

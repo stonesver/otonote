@@ -42,12 +42,11 @@ def checked_plan(plan, server):
             raise ValueError('invalid_remembered_ranking_plan')
         keys = ('type', 'musicId', 'musicName', 'challengeMusicId')
         if board['type'] == 'event-points':
-            keys = ('type', 'cutoffRanks', 'serverGoals')
-            for key, maximum in (('cutoffRanks', 2**31 - 1), ('serverGoals', 2**53 - 1)):
-                numbers = board.get(key, [])
-                if (not isinstance(numbers, list) or len(numbers) > 100
-                        or any(type(n) is not int or not 1 <= n <= maximum for n in numbers)):
-                    raise ValueError('invalid_remembered_ranking_plan')
+            keys = ('type', 'cutoffRanks')
+            ranks = board.get('cutoffRanks', [])
+            if (not isinstance(ranks, list) or len(ranks) > 100
+                    or any(type(n) is not int or not 1 <= n <= 2**31 - 1 for n in ranks)):
+                raise ValueError('invalid_remembered_ranking_plan')
         saved.append({key: board[key] for key in keys if key in board})
     return {key: plan[key] for key in PLAN_KEYS if key in plan} | {'serverId': server, 'boards': saved}
 

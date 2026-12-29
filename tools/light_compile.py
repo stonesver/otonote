@@ -16,7 +16,6 @@ from tools.compile_bundle import read, unpack
 from tools.content_publication import inventory, rewrite, write
 from tools.costume_catalog import project_costumes
 from tools.database_shards import write_database_shards
-from tools.event_catalog import project_regional_goals
 from tools.formal_chart_projection import project_formal_charts
 from tools.gallery import project_gallery
 from tools.gallery_sources import TABLES as GALLERY_TABLES
@@ -250,7 +249,6 @@ def compile_locale(
         sealed_audio=audio,
         generated_at=sealed['generatedAt'],
     )
-    project_regional_goals(build, meta.get('regionalGoals'))
     project_formal_charts(build)
     catalog = build.catalog
     for asset in catalog['assets']:

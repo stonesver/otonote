@@ -174,17 +174,6 @@ def prepare(root, store, region, publication, directory, public_bucket):
     if file_hash(asset_manifest) != binding['objects']['assetManifest']['sha256']:
         raise ValueError('asset manifest differs')
     locales = sorted(manifest['locales'])
-    # Regional thresholds are locale-independent. Keep milestone IDs because
-    # the review filter can remove an individual reward from an approved event.
-    regional_goals = {}
-    modes = release / locales[0] / 'game-modes.json'
-    if region == 'global' and modes.is_file():
-        for event in read(modes)['events']['records']:
-            if event.get('regionalGoals'):
-                regional_goals[str(event['id'])] = {
-                    server: {str(row['id']): goal for row, goal in zip(event['globalAchievements'], goals)}
-                    for server, goals in event['regionalGoals'].items()
-                }
     media = media_inventory(public_bucket, release, manifest, files)
     write(directory / 'media-blobs.json', media)
     ownership = {}
@@ -265,7 +254,6 @@ def prepare(root, store, region, publication, directory, public_bucket):
             releaseRecord=manifest['releaseRecord'],
             hasScores=scores is not None,
             hasStories=stories is not None,
-            **({'regionalGoals': regional_goals} if regional_goals else {}),
         ),
     )
 

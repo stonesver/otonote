@@ -98,6 +98,7 @@ jobs:
       OURNOTES_MASTER_IV_HEX: ${{ secrets.OURNOTES_MASTER_IV_HEX }}
       OURNOTES_UPDATE_IMAGE: ${{ vars.OURNOTES_UPDATE_IMAGE }}
       OURNOTES_ARENA_REVIEW_BUNDLE_SHA256: ${{ (matrix.region == 'global' && vars.OURNOTES_ARENA_REVIEW_BUNDLE_SHA256) || (matrix.region == 'jp' && vars.OURNOTES_JP_ARENA_REVIEW_BUNDLE_SHA256) || '' }}
+      SAVE_ARENA_CHANGES: ${{ matrix.region == 'global' && github.event_name == 'workflow_dispatch' && inputs.mode == 'shadow' && inputs.scheduled_for == '' }}
       GLOBAL_STATE_PATHS: ${{ vars.R2_GLOBAL_STATE_PATHS }}
       GLOBAL_CONFIG_PATH: ${{ vars.R2_GLOBAL_CONFIG_PATH }}
       GLOBAL_DECODER_PROFILE_PATH: ${{ vars.R2_GLOBAL_DECODER_PROFILE_PATH }}
@@ -439,8 +440,6 @@ jobs:
       - name: Load optional digest-pinned Arena review
         id: arena
         if: steps.light_gate.outputs.skip != 'true' && steps.production_gate.outputs.skip != 'true' && env.OURNOTES_ARENA_REVIEW_BUNDLE_SHA256 != ''
-        env:
-          SAVE_ARENA_CHANGES: ${{ matrix.region == 'global' && github.event_name == 'workflow_dispatch' && inputs.mode == 'shadow' && inputs.scheduled_for == '' }}
         run: |
           args=()
           if [[ "$REGION" == global ]]; then args+=(--renew-unchanged); fi
@@ -559,14 +558,16 @@ jobs:
           cd "$STABLE_ROOT"
           python -m tools.jp_state_retention --root "$STABLE_ROOT" \
             --production-result "$RUNNER_TEMP/production.json" > "$RUNNER_TEMP/jp-retention.json"
-      - name: Preserve failed Global compiler log privately
+      - name: Preserve failed Global build diagnostics privately
         if: ${{ failure() && env.REGION == 'global' }}
         continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
           cd "$STABLE_ROOT"
-          python -m tools.r2_diagnostics \
+          args=()
+          if [[ "$SAVE_ARENA_CHANGES" == true && "${{ steps.produce.outcome }}" == failure ]]; then args+=(--include-arena); fi
+          python -m tools.r2_diagnostics "${args[@]}" \
             --workspace "$STABLE_ROOT/output/global-update-workflow" \
             --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
             >> "$GITHUB_STEP_SUMMARY"

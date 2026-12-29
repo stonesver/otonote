@@ -166,6 +166,14 @@ class ArenaReviewRenewalTests(unittest.TestCase):
         self.assertEqual(result['renewal'], 'renewed')
         self.assertTrue(all(not payload and not auth for _,payload,auth in self.rpc_calls))
 
+    def test_repeated_master_renewal_keeps_the_first_behavior_reference(self):
+        original = self.release.replace(self.old['global-hmt'], '0'*32)
+        self.review['renewedFrom'] = original
+        _, binding = self.prepare()
+        renewed = json.loads((self.root / binding['OURNOTES_ARENA_REVIEW_PATH']).read_bytes())
+        self.assertEqual(renewed['renewedFrom'], original)
+        self.assertIn(self.new['global-hmt'], renewed['sourceReleaseId'])
+
     def test_unchanged_versions_keep_original_review_bytes(self):
         self.new = dict(self.old)
         result, binding = self.prepare()
@@ -447,6 +455,28 @@ class ArenaClientReviewTests(unittest.TestCase):
                         self.assertTrue(projected['capabilities']['conditions'])
                         self.assertNotIn('behaviorEvidence', json.dumps(projected))
                     self.assertEqual((plan.root / 'review.json').read_bytes(), canonical(review))
+
+    def test_shadow_can_recover_the_verified_target_without_publishing_it(self):
+        from tools.release_preflight import inspect_plan
+        from tools.r2_diagnostics import preserve
+        from tests.test_r2_diagnostics import FakeClient
+        from tools.client_compatibility import producer_failure
+        for version in (14, 21):
+            plan, review, _ = self.inputs('global', version)
+            del review['behaviorEvidence']
+            workspace = (plan.root / 'work').resolve()
+            journal = global_update.Journal(workspace, 'run')
+            with self.binding(plan, review), self.assertRaises(ReviewRenewalRequired) as caught:
+                journal.step('sync-inputs', lambda: inspect_plan(plan.plan, root=plan.root, require_production=True))
+            target = dict(priorReleaseId=review['sourceReleaseId'], contentReleaseId=plan.entry['contentReleaseId'],
+                          manifestSha256=plan.entry['manifestSha256'])
+            client = FakeClient()
+            self.assertEqual(preserve(workspace, client, 'private', '123', '1')['status'], 'unavailable')
+            result = preserve(workspace, client, 'private', '123', '1', include_arena=True)
+            key = 'diagnostics/global/123/1/arena-target.json'
+            self.assertEqual(json.loads(client.objects[('private', key)][0]), target)
+            for value in target.values():
+                self.assertNotIn(value, json.dumps([result, producer_failure('global', caught.exception)]))
 
     def test_missing_stale_or_different_behavior_blocks_before_subprocess(self):
         from tools.release_preflight import inspect_plan

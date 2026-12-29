@@ -11,13 +11,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from tools.current_resources import ResourceLayoutError
 from analysis.crypto.decrypt_global_formal_scores import (
     CatalogAdapter, MetadataV39, UnityPy, CATALOG_SHA256, METADATA_SHA256,
     KEY_FIELD_USAGE, NONCE_SEED_FIELD_USAGE, decrypt_header, field_bytes, sha256,
 )
 
-PREFIXES = (
-    'live-note_assets_everythinglive-note-skin001_',
+SKIN_COMPONENT_PREFIXES = (
     'live_assets_live_lane_skin001_',
     'live_assets_live_uispriteassets_atlassources_livecomboatlas_sp_combo_perfect_',
     'live_assets_live_uispriteassets_atlassources_judgementatlas_judgment_perfect_',
@@ -28,6 +28,7 @@ PREFIXES = (
     'live_assets_live_uispriteassets_atlas_livecomboatlas_',
     'live_assets_live_uispriteassets_atlas_judgementatlas_',
 )
+PREFIXES = ('live-note_assets_everythinglive-note-skin001_', *SKIN_COMPONENT_PREFIXES)
 
 
 def main():
@@ -105,11 +106,11 @@ def export_bundles(bundles, sources, destination, catalog_output, catalog_sha256
                      'height': texture.height, 'bytes': target.stat().st_size,
                      'sha256': sha256(target), 'bundle': name, 'pathId': obj.path_id}
             if label in images and images[label]['sha256'] != entry['sha256']:
-                raise ValueError(f'Ambiguous texture: {label}')
+                raise ResourceLayoutError(f'Ambiguous texture: {label}', 'atlas')
             images[label] = entry
     missing = names - images.keys()
     if missing:
-        raise ValueError(f'Missing textures: {sorted(missing)}')
+        raise ResourceLayoutError(f'Missing textures: {sorted(missing)}', 'atlas')
     payload = {'schemaVersion': 1, 'id': 'global-skin001', 'catalogSha256': catalog_sha256,
                'images': images, 'sources': sources}
     catalog_output.parent.mkdir(parents=True, exist_ok=True)

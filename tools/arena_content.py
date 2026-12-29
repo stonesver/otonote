@@ -414,7 +414,14 @@ def _registry_review(source, root, review, report):
         changed = True
     behavior = "not_checked"
     if changed:
-        behavior = _require_behavior(review, source)
+        try:
+            behavior = _require_behavior(review, source)
+        except ReviewRenewalRequired as exc:
+            # Private recovery input only. Never include these IDs in report().
+            if region == "global" and source.get("manifest"):
+                exc.arena_target = dict(priorReleaseId=original, contentReleaseId=release,
+                                        manifestSha256=source["manifestSha256"])
+            raise
         scopes = SERVERS[region]
         bindings = review.get("serverMasters", {})
         primary = "global-hmt" if region == "global" else "jp"

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from tools.content_master import MasterSchemaError
 from tools.current_content_inputs import core_image_targets, extract_images, extract_scores, extract_stories
-from tools.current_content_media import immersive, scene_inputs
+from tools.current_content_media import immersive, note_skin_bundle, scene_inputs
 from tools.current_resources import CurrentResources, ResourceLayoutError
 from tools.gallery import project_gallery
 from tools.gallery_sources import TABLES
@@ -67,6 +67,24 @@ def member(i):
 
 
 class CurrentContentTests(unittest.TestCase):
+    def test_note_skin_uses_the_typed_atlas_and_one_note_bundle_per_edition(self):
+        key = 'Live/Note/skin001/skin001'
+        names = ['live-note_assets_everything' + tag + 'live-note-skin001_' + digit * 32 + '.bundle'
+                 for tag, digit in (('', 'a'), ('initialdownload', 'b'))]
+        for region, cls in EDITIONS:
+            with TemporaryDirectory() as folder:
+                bundles = [dict(bundle(n, region), providerId='Fwk.Crypt.AssetBundleCryptProvider') for n in names]
+                for name in names:
+                    atlas = asset(key, name, 'UnityEngine.U2D.SpriteAtlas')
+                    atlas['dependencies'] = ['shared_monoscripts.bundle', name, 'shader.bundle']
+                    rows = [*bundles, asset(key, names[0]), atlas]
+                    self.assertEqual(note_skin_bundle(inputs(Path(folder), cls, {}, rows)), name)
+                    with self.assertRaises(ResourceLayoutError):
+                        note_skin_bundle(inputs(Path(folder), cls, {}, [bundle(name, region), atlas]))
+                    for deps in ([], names, [name.replace('skin001', 'skin002')]):
+                        with self.assertRaises(ResourceLayoutError):
+                            note_skin_bundle(inputs(Path(folder), cls, {}, [*bundles, dict(atlas, dependencies=deps)]))
+
     def test_scene_prefab_and_mesh_can_share_an_address_in_both_editions(self):
         spot = dict(_id=7, _bandId=1, _nameTextId='label', _thumbnailAssetPath='Spot/thumbnail',
                     _backgroundAssetPath='Spot/bg', _situationAssetPath='Spot/scene')

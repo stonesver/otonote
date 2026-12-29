@@ -13,6 +13,8 @@ class SummaryTests(unittest.TestCase):
             (root/'state-restore.json').write_text(json.dumps({
                 'status': 'restored', 'root': 'private-path',
                 'restoreMetrics': {'workers': 8, 'downloadedObjects': 123, 'downloadedBytes': 456,
+                                   'packHits': 20, 'packReadBytes': 300, 'packWrittenBytes': 0,
+                                   'packFallbacks': 0, 'packReadSeconds': 0.15,
                                    'logicalBytes': True, 'hardlinkedFiles': -1, 'copiedFiles': 2**100,
                                    'prepareSeconds': float('nan'), 'stageSeconds': float('inf'),
                                    'downloadVerifySeconds': 12.34, 'materializeSeconds': 'private-secret',
@@ -21,7 +23,7 @@ class SummaryTests(unittest.TestCase):
             result = summarize(root, 'success')
             self.assertIn('Private state restore: `restored`', result)
             for expected in ('workers: `8`', 'downloadedObjects: `123`', 'downloadedBytes: `456`',
-                             'downloadVerifySeconds: `12.340`'):
+                             'packHits: `20`', 'packReadSeconds: `0.150`', 'downloadVerifySeconds: `12.340`'):
                 self.assertIn(expected, result)
             for hidden in ('private-', 'logicalBytes', 'hardlinkedFiles', 'copiedFiles', 'prepareSeconds',
                            'stageSeconds', 'materializeSeconds', 'publishProofSeconds', 'totalSeconds', 'unreviewedField'):
@@ -32,7 +34,7 @@ class SummaryTests(unittest.TestCase):
             root = Path(folder)
             (root/'state-after.json').write_text(json.dumps({
                 'status': 'checkpointed', 'checkpointMetrics': {
-                    'workers': 8, 'uniqueObjects': 123, 'verifiedReuseObjects': 120,
+                    'workers': 8, 'uniqueObjects': 123, 'verifiedReuseObjects': 120, 'priorReadbackReuseObjects': 75,
                     'objectVerifyCalls': 6, 'objectPutCalls': 3, 'uploadedBytes': 456,
                     'inventorySeconds': 4.5, 'reuseLookupSeconds': 6.7,
                     'sourceVerifySeconds': 8.9, 'totalSeconds': 20,
@@ -40,7 +42,7 @@ class SummaryTests(unittest.TestCase):
                     'prepareSeconds': float('nan'), 'transferVerifySeconds': float('inf'),
                     'commitSeconds': 'private-secret', 'privatePath': 'private-secret'}}))
             result = summarize(root, 'success')
-            for expected in ('uniqueObjects: `123`', 'verifiedReuseObjects: `120`',
+            for expected in ('uniqueObjects: `123`', 'verifiedReuseObjects: `120`', 'priorReadbackReuseObjects: `75`',
                              'objectVerifyCalls: `6`', 'objectPutCalls: `3`',
                              'inventorySeconds: `4.500`', 'reuseLookupSeconds: `6.700`',
                              'sourceVerifySeconds: `8.900`', 'totalSeconds: `20.000`'):

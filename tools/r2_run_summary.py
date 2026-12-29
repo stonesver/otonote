@@ -42,11 +42,13 @@ REASONS = frozenset({
 
 METRIC_FIELDS = {
     'state-restore.json': ('restoreMetrics',
-        ('workers', 'downloadedObjects', 'downloadedBytes', 'logicalBytes', 'hardlinkedFiles', 'copiedFiles', 'peakResidentBytes'),
-        ('prepareSeconds', 'stageSeconds', 'downloadVerifySeconds', 'materializeSeconds', 'publishProofSeconds', 'totalSeconds')),
+        ('workers', 'downloadedObjects', 'downloadedBytes', 'packHits', 'packReadBytes', 'packWrittenBytes',
+         'packFallbacks', 'logicalBytes', 'hardlinkedFiles', 'copiedFiles', 'peakResidentBytes'),
+        ('prepareSeconds', 'stageSeconds', 'packReadSeconds', 'packWriteSeconds', 'downloadVerifySeconds',
+         'materializeSeconds', 'publishProofSeconds', 'totalSeconds')),
     'state-after.json': ('checkpointMetrics',
         ('workers', 'uniqueObjects', 'uniqueBytes', 'logicalBytes', 'verifiedReuseObjects',
-         'objectVerifyCalls', 'objectPutCalls', 'uploadedBytes', 'peakResidentBytes',
+         'priorReadbackReuseObjects', 'objectVerifyCalls', 'objectPutCalls', 'uploadedBytes', 'peakResidentBytes',
          'inventoryHashCalls', 'inventoryHashBytes', 'sourceVerifyHashCalls', 'sourceVerifyHashBytes'),
         ('prepareSeconds', 'inventorySeconds', 'reuseLookupSeconds', 'transferVerifySeconds',
          'sourceVerifySeconds', 'commitSeconds', 'totalSeconds')),

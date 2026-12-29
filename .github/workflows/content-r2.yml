@@ -341,7 +341,7 @@ jobs:
               raise SystemExit('Runner disk is too small for the selected private state and production reserve')
           PY
           python -m tools.r2_state restore --root "$STABLE_ROOT" --region "$REGION" --workers "$RESTORE_WORKERS" \
-            --verification-cache "$RUNNER_TEMP/r2-state-restore-proof.json" "${args[@]}" \
+            --small-pack --verification-cache "$RUNNER_TEMP/r2-state-restore-proof.json" "${args[@]}" \
             | tee "$RUNNER_TEMP/state-restore.json"
       - name: Validate restored input and runner capacity
         id: capacity

@@ -413,7 +413,40 @@ def pending_matches(bucket, region, pointer, current_sha):
     return bool(active and digest(active[0]) == current_sha and json.loads(active[0]) == value['public'])
 
 
-def queue_allowlist(bucket, row, etag, action, keys, stamp):
+def recompile_scope(bucket, row, ledger):
+    # Common projections must already have been published from this batch.
+    # Only entirely new, invisible items may remain undecided.
+    if (row.get('remaining') != 'published' or not row.get('public')
+            or row['status'] not in ('published', 'pending') or row.get('publishAt') is not None
+            or read_revocations(bucket, row['region'])[0].get('pendingWithdrawal')):
+        raise ValueError('recompilation requires fully published common projections and no outstanding decisions')
+    candidates = set(row['candidateItems'])
+    published = set()
+    for key, item in row['summary']['items'].items():
+        entry = ledger['entities'][key]
+        if item.get('update') or item.get('at') is not None or entry.get('decision') or entry.get('publishAt') is not None:
+            raise ValueError('recompilation cannot include updates or scheduled decisions')
+        if item['state'] == 'published' and item['visible'] is True and entry['status'] == 'approved':
+            published.add(key)
+        elif not (item['state'] == 'pending' and item['visible'] is False and entry['status'] == 'pending'
+                  and key in candidates):
+            raise ValueError('recompilation only permits unpublished new items to remain pending')
+    if published != {k for k, v in ledger['entities'].items() if v['status'] == 'approved' and k in candidates}:
+        raise ValueError('recompilation cannot change the approved item scope')
+    return published
+
+
+def verify_recompiled_scope(bucket, row, pointer, published):
+    from tools.item_publication import remote_items_by_locale
+    region = row['region']
+    old = remote_items_by_locale(bucket, row['public'], region)
+    new = remote_items_by_locale(bucket, pointer, region)
+    if (set().union(*old.values()) != published
+            or any(old[locale].keys() != new[locale].keys() for locale in old)):
+        raise ValueError('recompilation changed the published item scope')
+
+
+def queue_allowlist(bucket, row, etag, action, keys, stamp, *, recompile=False):
     allowlist, _ = read_allowlist(bucket, row['region'])
     if allowlist['revision'] != row['allowlistRevision']:
         raise ValueError('finish registering the newer candidate before deciding')
@@ -426,6 +459,9 @@ def queue_allowlist(bucket, row, etag, action, keys, stamp):
                         'allowRevision': allowlist['revision'],
                         'before': {k: allowlist['entities'][k] for k in keys},
                         'id': f"{row['publication']}-{row['revision']}-{action}"}
+    if recompile:
+        recompile_scope(bucket, row, allowlist)
+        row['operation']['recompile'] = True
     row['summary']['processing'] = True
     allowlist_timing(row)
     return save(bucket, row['region'], row, etag)
@@ -440,9 +476,9 @@ def decide_allowlist(bucket, row, etag, action, target, stamp, early, updates, n
     items = row['summary']['items']
     if target == 'recompile-approved':
         # Rebuild derived data after a compiler update without selecting any entities.
-        if action != 'publish' or row['status'] != 'published' or row.get('remaining') != 'published':
-            raise ValueError('recompilation requires a fully published batch')
-        return queue_allowlist(bucket, row, etag, action, [], stamp)
+        if action != 'publish':
+            raise ValueError('recompilation requires a fully published scope and publish action')
+        return queue_allowlist(bucket, row, etag, action, [], stamp, recompile=True)
     keys = validated_release_keys(row, action, target, early, updates, now)
     if action in ('publish', 'schedule'):
         keys = {k for k in keys if items[k]['state'] != 'published'}
@@ -614,7 +650,7 @@ def cancel_allowlist(bucket, row, etag, ledger, ledger_etag, now):
     region, keys, identity = row['region'], op['keys'], op['id']
     items, entries = row['summary']['items'], ledger['entities']
     require_cancelable(bucket, row)
-    if ledger.get('operationId') != identity + '-cancel':
+    if not op.get('recompile') and ledger.get('operationId') != identity + '-cancel':
         if ledger['revision'] != op['allowRevision'] and ledger.get('operationId') != identity:
             raise ValueError('allowlist changed during cancellation')
         entries.update(op['before'])
@@ -696,7 +732,13 @@ def process_allowlist(bucket, row, etag, source_run, private_bucket):
     if op.get('canceling'):
         return cancel_allowlist(bucket, row, etag, ledger, ledger_etag, now)
     sigs = load_signatures(bucket, region, row['candidate'])
-    changed = apply_allowlist_decision(ledger, op, sigs, now)
+    recompile = op.get('recompile', False)
+    if recompile:
+        published = recompile_scope(bucket, row, ledger)
+        if (keys or action != 'publish' or ledger['revision'] != op['allowRevision']
+                or {k: sigs.get(k) for k in published} != load_signatures(bucket, region, row['public'])):
+            raise ValueError('recompilation cannot change approved signatures')
+    changed = not recompile and apply_allowlist_decision(ledger, op, sigs, now)
     revoking = action in ('withdraw', 'withdraw-cover')
 
     def persist_decision():
@@ -729,9 +771,13 @@ def process_allowlist(bucket, row, etag, source_run, private_bucket):
             # and shared bodies before granting access or lifting any denies.
             manifest, _ = snapshot_manifest(bucket, region, pointer)
             verify_charts(bucket, manifest, pointer['sha256'])
+        if recompile:
+            verify_recompiled_scope(bucket, row, pointer, published)
+            if bucket.get(pointer_key(region)) != current:
+                raise ValueError('public pointer changed during recompilation')
         if active != pointer:
             grant(bucket, pointer, region)
-            if action in ('publish', 'allow-cover'):
+            if not recompile and action in ('publish', 'allow-cover'):
                 restore_references(bucket, region, pointer)
             result = _promote_verified_pointer(bucket, canonical(pointer), region,
                                                digest(current[0]) if current else 'none', source_run=source_run)
@@ -744,7 +790,7 @@ def process_allowlist(bucket, row, etag, source_run, private_bucket):
         ledger_changed = False
         for key, sig in confirmed.items():
             entry = entries[key]
-            if entry.get('signature') != sig or items[key].get('update'):
+            if not recompile and (entry.get('signature') != sig or items[key].get('update')):
                 entry['signature'] = sig
                 for field in ('decision', 'publishAt', 'scheduledSignature'):
                     entry.pop(field, None)

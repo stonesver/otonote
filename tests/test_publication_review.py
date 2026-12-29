@@ -358,6 +358,62 @@ class AllowlistChartTests(AllowlistFixture):
 
 
 class AllowlistPublicationTests(AllowlistFixture):
+    def test_recompile_preserves_pending_new_items_and_all_decisions(self):
+        from tools.item_publication import remote_items
+        self.decide('publish', 'item-0')
+        self.process()
+        row = review.read(self.public, 'global')[0]
+        before = review.read_allowlist(self.public, 'global')
+        self.assertEqual((row['status'], row['remaining']), ('pending', 'published'))
+        queued = self.decide('publish', 'recompile-approved')
+        self.assertEqual(queued['operation']['keys'], [])
+        with patch.object(review, 'grant', side_effect=OSError('interrupted')), self.assertRaises(OSError):
+            self.process()
+        self.assertEqual(review.read_allowlist(self.public, 'global'), before)
+        self.assertEqual(self.process()['status'], 'published')
+        after = review.read(self.public, 'global')[0]
+        self.assertNotEqual(after['public'], row['public'])
+        self.assertEqual(after['summary']['items'], row['summary']['items'])
+        self.assertEqual(after['status'], 'pending')
+        self.assertEqual(set(remote_items(self.public, after['public'], 'global')), {'member-card-1'})
+        self.assertEqual(review.read_allowlist(self.public, 'global'), before)
+
+    def test_recompile_rejects_changed_scope_before_grant_and_on_retry(self):
+        self.decide('publish', 'item-0')
+        self.process()
+        before = self.public.get('content/current.json')
+        ledger = review.read_allowlist(self.public, 'global')
+        row = self.decide('publish', 'recompile-approved')
+        # A faulty compiler returns the full candidate, including unapproved cards.
+        with patch('tools.light_compile.light_compile', return_value=row['candidate']), patch.object(review, 'grant') as grant:
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, 'published item scope'):
+                    self.process()
+            grant.assert_not_called()
+        self.decide('cancel', None)
+        self.process()
+        self.assertEqual(self.public.get('content/current.json'), before)
+        self.assertEqual(review.read_allowlist(self.public, 'global'), ledger)
+
+    def test_recompile_rejects_visible_updates_holds_schedules_and_withdrawals(self):
+        self.decide('publish', 'item-0')
+        self.process()
+        baseline = review.read(self.public, 'global')[0]
+        for changes in (dict(visible=True), dict(update=True), dict(state='held'),
+                        dict(state='scheduled', at=300), dict(state='withdrawing')):
+            with self.subTest(changes=changes):
+                row, etag = review.read(self.public, 'global')
+                row['summary']['items']['member-card-87'] = {**baseline['summary']['items']['member-card-87'], **changes}
+                review.save(self.public, 'global', row, etag)
+                with self.assertRaisesRegex(ValueError, 'recompilation'):
+                    self.decide('publish', 'recompile-approved', confirmApprovedUpdates=True)
+        row, etag = review.read(self.public, 'global')
+        review.save(self.public, 'global', baseline, etag)
+        policy, etag = review.read_revocations(self.public, 'global')
+        review.save_revocations(self.public, policy, etag, pendingWithdrawal={'id': 'unresolved', 'paths': [], 'blobs': []})
+        with self.assertRaisesRegex(ValueError, 'recompilation'):
+            self.decide('publish', 'recompile-approved')
+
     def test_update_hold_and_explicit_selection(self):
         self.decide('hold', 'item-0')
         self.process()

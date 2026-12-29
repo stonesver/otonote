@@ -59,6 +59,23 @@ test('AP policies leave automatic long events on time and preserve all-perfect j
   }
 });
 
+test('overlapping cumulative windows with different durations preserve the winning order and reduced inputs',()=>{
+  const {rules,chart,draft}=timingFixture();
+  rules.tables.SupportCard.find(row=>row._id===2)._supportSkillId01=991;
+  rules.tables.SupportSkillEffect.push({...rules.tables.SupportSkillEffect.find(row=>row._id===990),
+    _id:991,_supportSkillID:991,_skillConditionGroup:0,_activationTimeSecond:1.111});
+  for(const row of rules.tables.LiveSkillEffect)row._effectValue=3331;
+  const calculator=createApTimingCalculator(rules,chart);
+  const plan=calculator.calculate(draft).apTimingPlan;
+  assert.deepEqual(plan.order,[0,2,1,3,4]);
+  assert.deepEqual(plan.adjustments.map(row=>row.scoreIndex),[2,4,6,8,10,12,20,22,24,26,28]);
+  assert.ok(plan.adjustments.every(row=>row.timingOffsetMs===-20));
+  for(const rate of plan.rates){
+    const performance=apTimingPerformance(calculator.timeline,plan,{frameRate:rate.frameRate,...rate.minimumCondition});
+    assert.equal(createPerformanceSongCalculator(rules,chart,{performance}).calculate(draft).expectedScore,rate.minimumScore);
+  }
+});
+
 test('saved offsets without a mechanism or a score benefit return to the same on-time order',()=>{
   for(const kind of ['fixed','inactive','no_gain']){
     const {rules,chart,draft}=timingFixture();

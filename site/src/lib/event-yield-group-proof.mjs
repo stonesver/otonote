@@ -12,7 +12,7 @@ import {createEventScoreCacheBinding,bindEventCandidateCache} from './event-sear
 import {compareEventPlans,compareEventRewards} from './event-yield-goals.mjs';
 import {createEventTeamScoreUpper,eventTeamScoreUpper,refineEventYieldTeams} from './event-yield-refinement.mjs';
 import {createFormationCalculator} from './scoring-rules/formation-power.mjs';
-import {eventBonusCeiling,createMinimumBonus,eventCandidateKey,createChallengeContinuationPlanner,createEventYieldRewardTransform,attainableBonusSums,constrainBonusCards} from './event-yield-optimizer.mjs';
+import {eventBonusCeiling,createMinimumBonus,eventCandidateKey,createChallengeContinuationPlanner,createEventYieldRewardTransform,attainableBonusSums,bonusCardRestriction} from './event-yield-optimizer.mjs';
 
 import {skillOrdersFor} from '../../../packages/scoring/scoring-rules/skill-order-sampling.mjs';
 
@@ -74,8 +74,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
   if(!cardBonuses.has(id))cardBonuses.set(id,model.cardBonus(kind,Number(id.split('-').at(-1)),draft.modifiers.growth?.[id]?.rank??1));
   return cardBonuses.get(id);
  };
- const bonusOf={rewardBP:e=>e.bonus.rewardBP,eventPointBP:e=>e.bonus.eventPointBP};
- const combinedBonus=e=>e.bonus.rewardBP+e.bonus.eventPointBP;
+ const bonusOf={rewardBP:e=>e.bonus.rewardBP,eventPointBP:e=>e.bonus.eventPointBP,both:e=>e.bonus.rewardBP+e.bonus.eventPointBP};
  const pairBonus=e=>{
   if(e.bonus)return e.bonus;
   const a=cardBonus('member',e.member),b=cardBonus('support',e.support);
@@ -112,6 +111,29 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
  const pairingFor=(edges,state)=>state.required.length||state.forbidden.length
   ?createMaximumPairing({edges,required:state.required,requiredMembers:state.memberRequired,requiredSupports:state.supportRequired,compact:true})
   :gridPairing(edges,state.memberRequired,state.supportRequired);
+ // Apply both floors before flattening the grid. Any cards forced by
+ // a floor are mandatory for this matching and its skill envelope only.
+ const solveGrid=(domain,state,allowed=[])=>{
+  let {matrix,columns,edges}=domain;
+  if(edges){
+   if(allowed.length)edges=edges.filter(e=>allowed.every(a=>a.members.has(e.member)&&a.supports.has(e.support)));
+  }else{
+   for(const a of allowed){
+    matrix=matrix.filter(row=>a.members.has(row[0].member));
+    columns=columns.filter(i=>a.supports.has(domain.matrix[0][i].support));
+   }
+   edges=new Array(matrix.length*columns.length);
+   let index=0;
+   for(const row of matrix)for(const column of columns)edges[index++]=row[column];
+  }
+  if(allowed.length)state={...state,
+   memberRequired:[...new Set([...state.memberRequired,...allowed.flatMap(a=>a.memberRequired)])],
+   supportRequired:[...new Set([...state.supportRequired,...allowed.flatMap(a=>a.supportRequired)])],
+  };
+  stats.powerMatchingCalls++;
+  const solve=pairingFor(edges,state);
+  return {edges,solve,memberRequired:state.memberRequired,supportRequired:state.supportRequired,power:solve(),unrestricted:!allowed.length,matchingKeys:{rewardBP:{},eventPointBP:{},both:{}}};
+ };
  const groups=new Map(),entries=[];
  const loadEntry=async entry=>{
   const {candidate}=entry,chart=await loadChart(candidate);
@@ -406,7 +428,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
    if(member!==leader&&characterFor.get(member)===characterFor.get(leader))continue;
    rows.push(row);bonuses.push(weights.leaderBonus(member,leader));
   }
-  models.push({leader,rows,bonuses,powerIsUpperBound:formation.leaderDependsOnFormation(leader)});
+  models.push({leader,rows,bonuses,adjust:formation.leaderDependsOnFormation(leader)?formation.leaderAdjustment(draft,leader):null});
   onProgress({phase:'leader_weights',stage:'准备队长加成',completed:models.length,total:leaders.length});
   await yieldControl();
  }
@@ -495,15 +517,12 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
        return !state.memberExcluded.includes(member)&&(!requiredCharacters.has(character)||requiredCharacters.get(character)===member)
         &&(state.memberRequired.length<5||state.memberRequired.includes(member));
       });
-      // Ordinary leader conditions and cumulative counts read members only.
-      // Once the five members are fixed, the excess in the leader upper
-      // bound is an additive constant per member across all support choices.
-      if(modelRow.powerIsUpperBound&&state.memberRequired.length===5&&matrix.length===5){
-       const team=draftFromPairing(baseInput,leader,matrix.map((row,i)=>row[i]),true);
-       const exact=formation.calculate(team);
-       const weights=new Map(exact.slots.map(slot=>[slot.memberCardId,slot.total.total]));
-       matrix=matrix.map((row,i)=>{
-        const delta=weights.get(row[i].member)-row[i].weight;
+      // Leader counts are independent of the paired support. Bound
+      // vacant slots only, using exact rates with all five members.
+      if(modelRow.adjust){
+       const adjustment=modelRow.adjust(state.memberRequired);
+       matrix=matrix.map(row=>{
+        const delta=adjustment(row[0].member);
         return delta?row.map(edge=>({...edge,weight:edge.weight+delta})):row;
        });
       }
@@ -543,21 +562,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      if(comparison<0||tiePass&&comparison===0){cheapCanWin=true;break;}
     }
     if(!cheapCanWin){stats.prunedPartitions++;continue;}
-    // The independent bonus ceiling needs no assignment graph. Build and
-    // solve one only if this domain could still improve the reward tuple.
-    if(!domain.edges){
-     const {matrix,columns}=domain;
-     domain.edges=new Array(matrix.length*columns.length);
-     let index=0;
-     for(const row of matrix)for(const column of columns)domain.edges[index++]=row[column];
-    }
-    const {edges}=domain;
-    if(!domain.solve){
-     stats.powerMatchingCalls++;
-     domain.solve=pairingFor(edges,state);
-     domain.power=domain.solve();
-    }
-    const power=domain.power;if(!power)continue;
+    const fullGrid=()=>domain.full??=solveGrid(domain,state);
     let unresolved=false,splitEdges;
     const proofOnly=tiePass||individualProofs&&state.charts.length===1
      &&state.charts[0].heuristicScores>=HEURISTIC_SCORES_PER_CHART;
@@ -587,45 +592,42 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      for(const {required,charts} of domains){
       let excluded=false;
       splitEdges=null;
-      const relaxation=mergedFor(group,charts,rank,state,verifyMaximum?undefined:power.edges);
+      // Either reward floor excludes every team using a disallowed
+      // card. Apply both before solving, even for a one-currency probe.
+      const bonusKey=required.join(':');
+      let bonusDomain=domain.constrained.get(bonusKey);
+      if(bonusDomain)stats.bonusDomainCacheHits++;
+      else{
+       const allowed=[];
+       for(const [kind,floor] of [[primary,required[0]],[secondary,required[1]]]){
+        if(floor<=(attainable[kind]?.[0]??0))continue;
+        const filter=bonusCardRestriction(domain.cards,state,(name,id)=>cardBonus(name,id)[kind],floor);
+        if(filter)allowed.push(filter);
+       }
+       bonusDomain=allowed.length?solveGrid(domain,state,allowed):fullGrid();
+       if(domain.constrained.size>=8)domain.constrained.delete(domain.constrained.keys().next().value);
+       domain.constrained.set(bonusKey,bonusDomain);
+      }
+      const {edges:available,power:constrainedPower}=bonusDomain;
+      if(!constrainedPower)continue;
+      const relaxation=mergedFor(group,charts,rank,bonusDomain,verifyMaximum?undefined:constrainedPower.edges);
       const directions=!required[0]&&!required[1]?[[1,1]]
        : !required[1]?[[1,0]]
        : !required[0]?[[0,1]]
-       : attainable[primary]?.length===1
-       ? [required[1]?[0,1]:required[0]?[1,0]:[1,1]]
-       : attainable[secondary]?.length===1
-       ? [required[0]?[1,0]:required[1]?[0,1]:[1,1]]
+       : attainable[primary]?.length===1?[[0,1]]
+       : attainable[secondary]?.length===1?[[1,0]]
        : [[1,0],[0,1],[1,1]];
       for(const [a,b] of directions){
-       if(!a&&!required[1]||!b&&!required[0])continue;
        const threshold=a*required[0]+b*required[1];if(!Number.isSafeInteger(threshold))continue;
-       const bonusKey=a+':'+b+':'+threshold;
-       let bonusDomain=domain.constrained.get(bonusKey);
-       if(bonusDomain)stats.bonusDomainCacheHits++;
-       else {
-        const guaranteed=a*(attainable[primary]?.[0]??0)+b*(attainable[secondary]?.[0]??0);
-        const constrained=threshold<=guaranteed?edges:constrainBonusCards(edges,state,(kind,id)=>{const bp=cardBonus(kind,id);return a*bp[primary]+b*bp[secondary];},threshold,domain.cards);
-        // constrainBonusCards only filters this ordered edge list. If no edge
-        // was removed, the exact power matching and its tie order are unchanged.
-        let constrainedPower=power,solve=domain.solve;
-        if(constrained.length!==edges.length){
-         stats.powerMatchingCalls++;
-         solve=pairingFor(constrained,state);
-         constrainedPower=solve();
-        }
-        bonusDomain={constrained,constrainedPower,solve};
-        if(domain.constrained.size>=8)domain.constrained.delete(domain.constrained.keys().next().value);
-        domain.constrained.set(bonusKey,bonusDomain);
-       }
-       const {constrained,constrainedPower}=bonusDomain;
-       if(!constrainedPower){excluded=true;break;}
        if(relaxation){
-        const available=constrained,forced=constrainedPower.edges.filter(e=>state.required.includes(e.key));
-        const bonusFor=a&&b?combinedBonus:bonusOf[a?primary:secondary];
-        // A bonus domain fixes edges, leader, mandatory vertices and bonuses.
-        // Reuse topology across chart envelopes, with a small per-leader cap.
-        let matchingCache=matchingDomains.get(bonusDomain);
-        if(matchingCache)matchingDomains.delete(bonusDomain);
+        const forced=constrainedPower.edges.filter(e=>state.required.includes(e.key));
+        // The solver is shared. Its numeric cache includes bonus values
+        // and must remain separate for each probe direction.
+        const direction=a&&b?'both':a?primary:secondary;
+        const bonusFor=bonusOf[direction];
+        const matchingKey=bonusDomain.matchingKeys[direction];
+        let matchingCache=matchingDomains.get(matchingKey);
+        if(matchingCache)matchingDomains.delete(matchingKey);
         else {
          matchingCache={solve:bonusDomain.solve,buffer:buffers.pop()};
          if(matchingDomains.size>=4){
@@ -635,7 +637,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
          }
         }
         matchingCache.lastWitnessOnly=proofOnly;
-        matchingDomains.set(bonusDomain,matchingCache);
+        matchingDomains.set(matchingKey,matchingCache);
         const before=relaxation.stats.matchingCalls;
         const upper=relaxation(available,forced,leader,constrainedPower,0,bonusFor,threshold,state,1,matchingCache);
         stats.jointBoundMatchingCalls+=relaxation.stats.matchingCalls-before;
@@ -644,14 +646,14 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
          if(witnesses[0])await scoreWitness(group,charts,leader,witnesses[0],required,rank);
         }
         if(upper<1){
-         excluded=true;gradeExcluded=proofOnly&&available===edges&&relaxation.unconstrainedUpper<1;
+         excluded=true;gradeExcluded=proofOnly&&bonusDomain.unrestricted&&relaxation.unconstrainedUpper<1;
          break;
         }
         if(individualProofs)splitEdges=relaxation.witnesses.at(-1)?.edges;
         if(verifyMaximum&&charts.length===1&&splitEdges){
          // A team must reach both the grade and the incumbent's mean.
          // The first probe supplies positions, never a score.
-         const next=mergedFor(group,charts,rank,state,splitEdges);
+         const next=mergedFor(group,charts,rank,bonusDomain,splitEdges);
          if(next){
           const before=next.stats.matchingCalls;
           const tightened=next(available,forced,leader,constrainedPower,0,bonusFor,threshold,state,1,matchingCache);
@@ -663,11 +665,11 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
         if(input.basis==='minimumScore'&&(state.memberRequired.length===5||state.supportRequired.length===5
           ||proofOnly&&(state.memberRequired.length===4||state.supportRequired.length===4))){
          let current=relaxation;
-         const tried=new Set([power.edges.map(e=>e.key).join(';')]);
+         const tried=new Set([constrainedPower.edges.map(e=>e.key).join(';')]);
          for(let attempt=0;attempt<5;attempt++){
           const witness=current.witnesses.at(-1);if(!witness)break;
           const key=witness.edges.map(e=>e.key).join(';');if(tried.has(key))break;tried.add(key);
-          const next=mergedFor(group,charts,rank,state,witness.edges);if(!next)break;
+          const next=mergedFor(group,charts,rank,bonusDomain,witness.edges);if(!next)break;
           if(individualProofs)splitEdges=witness.edges;
           if(next===current)break;
           const previous=current.envelope,target=next.envelope;
@@ -678,7 +680,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
           const tightened=current(available,forced,leader,constrainedPower,0,bonusFor,threshold,state,1,matchingCache);
           stats.jointBoundMatchingCalls+=current.stats.matchingCalls-before;
           if(tightened<1){
-           excluded=true;gradeExcluded=proofOnly&&available===edges&&current.unconstrainedUpper<1;
+           excluded=true;gradeExcluded=proofOnly&&bonusDomain.unrestricted&&current.unconstrainedUpper<1;
            break;
           }
          }
@@ -729,6 +731,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      // remain in the search, including low-power high-bonus cards.
      let id=bonusChoice?.id;
      if(!id){
+      const {power,edges}=fullGrid();if(!power)continue;
       domain.strengths??={};let strengths=domain.strengths[kind];
       if(!strengths){
        strengths=new Map();for(const edge of edges)strengths.set(edge[kind],Math.max(strengths.get(edge[kind])??-Infinity,edge.weight));
@@ -743,6 +746,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      // On the final 5 x 5 grid every legal pairing is one permutation.
      // Bonus totals no longer depend on the permutation. Check their grade
      // floor once, then reject only with the actual pairing's score bound.
+     const {power,edges}=fullGrid();if(!power)continue;
      const entry=state.charts[0],winner=firstFor([entry]),bound=boundFor(entry,group.profiles.isMixed(state.memberRequired));
      const bonus=power.edges.reduce((sum,e)=>{
       sum.rewardBP+=e.bonus.rewardBP;sum.eventPointBP+=e.bonus.eventPointBP;return sum;
@@ -764,6 +768,7 @@ export async function proveEventYieldGroups({rules,eventId,input,candidates,chal
      }
      stats.pairPartitions++;
     }else {
+     const {power}=fullGrid();if(!power)continue;
      const entry=state.charts[0],team=draftFromPairing(entry.resolved,leader,power.edges,true),fixed={...state,required:power.edges.map(e=>e.key)};
      const bound=boundFor(entry,group.profiles.isMixed(state.memberRequired)),before=bound.stats.fullScoreCalculations;
      const upper=tiePass?eventTeamScoreUpper(bound,team,power.weight):bound(fixed,{...modelRow,edges:power.edges},power,()=>team);stats.boundScoreCalculations+=bound.stats.fullScoreCalculations-before;

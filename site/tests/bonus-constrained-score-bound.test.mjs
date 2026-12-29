@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createBonusConstrainedScoreBound,createBonusConstrainedScoreEnvelopeBound} from '../../packages/scoring/scoring-rules/bonus-constrained-score-bound.mjs';
 import {maximumPairing,partitionPairing} from '../../packages/scoring/scoring-rules/maximum-pairing.mjs';
-import {attainableBonusSums,constrainBonusCards} from '../src/lib/event-yield-optimizer.mjs';
+import {attainableBonusSums,constrainBonusCards,bonusCardRestriction} from '../src/lib/event-yield-optimizer.mjs';
 
 function* orders(values,n=values.length){
  if(!n){yield [];return;}
@@ -193,6 +193,15 @@ test('conditional card envelopes equal independent card-subset enumeration under
     const expected=edges.filter(e=>maximum(ms,e.member)+maximum(ss)>=threshold&&maximum(ss,e.support)+maximum(ms)>=threshold);
     assert.deepEqual(constrainBonusCards(edges,state,value,threshold),expected);
     assert.deepEqual(constrainBonusCards(edges,state,value,threshold,cards),expected);
+    if(!expected.length)continue;
+    // A floor may force a character but admit both of its variants.
+    // Only cards present in every feasible subset can be forced directly.
+    const filter=bonusCardRestriction(cards,state,value,threshold);
+    for(const [kind,teams,other] of [['member',ms,ss],['support',ss,ms]]){
+     const eligible=teams.filter(team=>sum(team)+maximum(other)>=threshold);
+     const required=eligible[0].filter(card=>!state[kind+'Required'].includes(card.id)&&eligible.every(team=>team.includes(card)));
+     assert.deepEqual(new Set(filter?.[kind+'Required']),new Set(required.map(card=>card.id)));
+    }
    }
   }
  }

@@ -1,7 +1,7 @@
 import { createOrdinaryScoreBound } from './ordinary-score-bound.mjs';
 import { createFrameClock, skillEndFrame } from './formal-frame-clock.mjs';
 import { formalJudgementType } from './formal-judgement.mjs';
-import { apTimingClocks } from './ap-timing-plan.mjs';
+import { apTimingClocks, apPolicyNote, apPolicyWindow } from './ap-timing-plan.mjs';
 
 const manual = event => [1,20,40].includes(event.type) && event.kind === 'authored';
 
@@ -40,7 +40,7 @@ function applicationLimit(events, noteLag, skillLag) {
  * every note at its earliest possible frame at/after activation, including
  * notes whose windows straddle activation. Independent choices overestimate
  * concurrent counters; they never remove a legal timing plan. */
-export function createApTimingScoreBound({ rules, ...options }) {
+export function createApTimingScoreBound({ rules, policyOnly = false, ...options }) {
   const { song, pairSkills } = options;
   const { events } = song.timeline;
   const maximumLife = Number(rules.tables.LiveSettings.find(r => r._key === 'life_base')._value);
@@ -54,24 +54,46 @@ export function createApTimingScoreBound({ rules, ...options }) {
       e.condition?.kind === 'life_at_least' && e.condition.positive && e.condition.threshold <= 2 * maximumLife}));
     relaxedSkills.set(key, {...skill,liveEffects});
   }
+  const durations = new Set();
+  let duration = 0;
+  for (const {liveEffects} of relaxedSkills.values()) for (const effect of liveEffects) {
+    durations.add(effect.durationRawMs);
+    if (effect.cumulative) duration = Math.max(duration, effect.durationMs);
+  }
   function compile(clock, policy) {
     let noteLag = 0, skillLag = 0;
     const choices = events.map(event => {
       const window = manual(event) ? rules.tables.LiveJudgementTiming.find(row => row._assistLevel === 0
         && row._noteSimulateJudgement === 5 && row._noteJudgementType === formalJudgementType(event.type,event.critical)) : null;
-      const first = clock.indexAt(Math.max(0,event.timeMs-(window?._beforeMs??0)));
-      const last = clock.indexAt(event.timeMs+(window?._afterMs??0));
+      let early = window?._beforeMs ?? 0, late = window?._afterMs ?? 0;
+      // At the tested positive bias, an adjusted key stays within these
+      // extrema. A removed adjustment or an unadjusted key stays at zero.
+      if (policy && window) {
+        if (song.timeline.skillTimes.some(start => apPolicyNote(event.timeMs, start, duration))) {
+          early = Math.min(early, apPolicyWindow.early);
+          late = Math.min(late, apPolicyWindow.late);
+        } else early = late = 0;
+      }
+      const first = clock.indexAt(Math.max(0,event.timeMs-early));
+      const last = clock.indexAt(event.timeMs+late);
       noteLag = Math.max(noteLag,clock.at(last).timeMs-event.timeMs);
       return {first,last};
     });
-    for (const start of song.timeline.skillTimes) for (const skill of relaxedSkills.values()) for (const effect of skill.liveEffects) {
-      const end = skillEndFrame(clock,start,effect.durationRawMs);
+    const starts = song.timeline.skillTimes;
+    const lastFrames = starts.map(start => clock.indexAt(start));
+    for (const [i, start] of starts.entries()) for (const raw of durations) {
+      const end = skillEndFrame(clock,start,raw);
+      lastFrames[i] = Math.max(lastFrames[i], end.frame);
       skillLag = Math.max(skillLag,clock.at(end.frame).timeMs-end.timeMs,clock.at(end.startFrame).timeMs-start);
     }
     const lag = Math.max(noteLag, skillLag);
     const regular = events.every(e => Number.isSafeInteger(e.timeMs) && e.timeMs >= 0 && e.timeMs+lag < 2**20);
     const inputWindows = {clock, choices, applicationLimit: Infinity};
     if (regular && policy) {
+      // Even during a rewind a previous skill has expired before the
+      // next starts if its last possible end command has already arrived.
+      inputWindows.maxOverlap = Math.max(...starts.map(start => starts.filter((other,i) =>
+        other <= start && lastFrames[i] >= clock.indexAt(start)).length));
       inputWindows.applicationLimit = applicationLimit(events, noteLag, skillLag);
       inputWindows.possibleFrames = new Set();
       for (const {first,last} of choices)
@@ -82,9 +104,9 @@ export function createApTimingScoreBound({ rules, ...options }) {
     return createOrdinaryScoreBound({...options,pairSkills:relaxedSkills,metric:'maximumScore',frameRate:60,inputWindows});
   }
 
-  // Preserve the phase-zero window bound and partition ordering. Only
-  // robust policies have a minimum over phases, so use the additional
-  // clock exclusively for complete teams competing for a result slot.
+  if (policyOnly) return compile(boundClock(events), true);
+  // Independent per-key window queries keep the phase-zero bound. Only
+  // a robust policy score is bounded by any one of the tested clocks.
   const bound = compile(createFrameClock({frameRate:60}), false);
   let policyBound;
   bound.withPolicyCutoff = (...args) => {

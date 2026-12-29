@@ -263,7 +263,12 @@ export function setupChallengeOptimizer(tool){
     const certificate=result.certifiedSearch;
     const apTiming=certificate?.scope==='team_for_chart_ap_policies'||result.results?.some(row=>row.apTimingPlan);
     const counts=`候选阶段完整复算 ${result.practical?.finalists??0} 支队伍${certificate?`，上界搜索已展开 ${certificate.expanded??certificate.evaluated} 个分支、完整评估 ${certificate.evaluated} 次；${certificate.candidateBoundPruned??0} 个候选经上界排除，待检查 ${certificate.frontier??'未知'} 个分支`:''}。完整评分比较全部 120 种技能顺序。`;
-    const proof=certificate?.bestProven?(apTiming?'已证明所选卡库及预设 AP 微操策略内的最佳配队。备选仅供参考，未证明排名。':'已证明所选范围、当前模型内的最佳出分。备选仅供参考，未证明排名。'):'尚未证明所选范围、当前模型内的最优。';
+    const alternatives=certificate?.topNComplete
+      ? (certificate.certifiedCount>1 ? `已验证前 ${certificate.certifiedCount} 支队伍的分数排名。` : '')
+      : '备选仅供参考，未证明排名。';
+    const proof=certificate?.bestProven
+      ? (apTiming?'已证明所选卡库及预设 AP 微操策略内的最佳配队。':'已证明所选范围、当前模型内的最佳出分。')+alternatives
+      : '尚未证明所选范围、当前模型内的最优。';
     const label=ongoing?'正在搜索最佳配队':result.status==='budget_exhausted'?'已达本轮搜索预算，可继续搜索':result.status==='paused'?'搜索已暂停，可继续搜索':['cancelled','aborted'].includes(result.status)?'搜索已停止':'冲榜配队推荐完成';
     const bound=!certificate?.bestProven&&Number.isFinite(certificate?.upperBound)&&Number.isFinite(certificate?.optimalityGap)?`未排除的分数上界 ${fmt(certificate.upperBound)}，与当前最佳相差至多 ${fmt(certificate.optimalityGap)} 分。`:'';
     const comparison=result.trainingCurrent?'以下为满养成搜索详情。':'';

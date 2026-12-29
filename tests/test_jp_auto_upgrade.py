@@ -250,6 +250,75 @@ class RelocatedBindingTests(unittest.TestCase):
         self.assertEqual(len(result['verifiedBundleSamples']),3)
         self.assertEqual(result['binding']['networkIndices'],[2,0])
 
+    def test_signed_retry_rechecks_every_split_and_the_live_version_before_install(self):
+        import os
+        from tests.test_r2_state import FakePrivateBucket
+        from tools import jp_client_upgrade as upgrade
+        from tools.r2_retry import transfer
+        archive = self.make_archive()
+        jar = self.root/'verifier'
+        jar.write_bytes(b'fixture verifier')
+        seed = self.root/'seed'
+        seed.mkdir()
+        (seed/'metadata.v39.dat').write_bytes(self.anchor.read_bytes())
+        retry = self.root/'retry'
+        retry.mkdir()
+        transfers = []
+        probes = []
+
+        def fetch(command, **kwargs):
+            target = Path(command[command.index('--output')+1])
+            headers = Path(command[command.index('--dump-header')+1])
+            if command[-1] == upgrade.JP_APKSIG_URL:
+                target.write_bytes(jar.read_bytes())
+                return Mock(returncode=0, stdout=b'200')
+            self.assertEqual(command[-1], upgrade.LATEST_XAPK)
+            headers.write_text('ETag: "archive-v1"\r\n')
+            conditional = 'If-None-Match: "archive-v1"' in command
+            transfers.append(conditional)
+            if conditional:
+                return Mock(returncode=0, stdout=b'304')
+            target.write_bytes(archive.read_bytes())
+            return Mock(returncode=0, stdout=b'200')
+
+        def discover(client):
+            probes.append(client.client_version)
+            if client.client_version == '1.0.5':
+                raise jp_public.JpClientUpdateRequired('1.0.6')
+            if probes.count('1.0.6') == 1:
+                raise jp_public.ProtocolError('probe failed')
+            return {'clientVersion': client.client_version}
+
+        with patch.dict(os.environ, {'OURNOTES_RETRY_DIR': str(retry)}), \
+             patch.object(upgrade, 'JP_METADATA_SHA256', upgrade.file_hash(self.anchor)), \
+             patch.object(upgrade, 'JP_APKSIG_SHA256', upgrade.file_hash(jar)), \
+             patch.object(upgrade, 'validate_package', return_value=({'versionCode': 10059}, {})), \
+             patch.object(upgrade, 'subprocess', Mock(run=fetch)), \
+             patch.object(upgrade, 'verify_apk_signature') as verify, \
+             patch.object(jp_public.JpPublicClient, 'discover', discover):
+            verify.side_effect = ValueError('signature failed')
+            with self.assertRaisesRegex(ValueError, 'signature failed'):
+                upgrade.ensure_current(seed)
+            self.assertFalse((retry/'signed').exists())
+            verify.side_effect = None
+            verify.reset_mock()
+            with self.assertRaisesRegex(jp_public.ProtocolError, 'probe failed'):
+                upgrade.ensure_current(seed)
+            self.assertEqual((seed/'metadata.v39.dat').read_bytes(), self.anchor.read_bytes())
+            self.assertFalse((seed/'seed-manifest.json').exists())
+            self.assertEqual(verify.call_count, 3)
+            bucket = FakePrivateBucket()
+            self.assertEqual(transfer(bucket, retry, 'jp', 'client', 'a'*64, 'save'), ('saved', 1))
+            fresh = self.root/'fresh'
+            fresh.mkdir()
+            os.environ['OURNOTES_RETRY_DIR'] = str(fresh)
+            self.assertEqual(transfer(bucket, fresh, 'jp', 'client', 'a'*64, 'restore'), ('prepared', 1))
+            self.assertEqual(upgrade.ensure_current(seed), {'clientVersion': '1.0.6'})
+            self.assertEqual(verify.call_count, 6)
+            self.assertEqual(transfers, [False, False, True])
+            self.assertEqual(probes, ['1.0.5', '1.0.5', '1.0.6', '1.0.5', '1.0.6'])
+            self.assertEqual(json.loads((seed/'seed-manifest.json').read_bytes())['clientVersion'], '1.0.6')
+
     def test_forced_upgrade_with_stale_recommendation_still_requires_verified_new_client(self):
         import json, shutil
         from tools import jp_client_upgrade as upgrade
@@ -411,6 +480,24 @@ class ReplacementTests(unittest.TestCase):
 
 
 class DownloadTests(unittest.TestCase):
+    def test_weak_or_changed_304_validator_requires_full_download(self):
+        from tempfile import TemporaryDirectory
+        from tools import jp_client_upgrade as upgrade
+        for tag in ('W/"old"', '"changed"', ''):
+            with self.subTest(tag=tag), TemporaryDirectory() as tmp:
+                target = Path(tmp)/'client.xapk'
+                def fetch(command, **kwargs):
+                    if '--header' in command:
+                        Path(command[command.index('--dump-header')+1]).write_text('ETag: ' + tag + '\n')
+                        return Mock(returncode=0, stdout=b'304')
+                    Path(command[command.index('--output')+1]).write_bytes(b'fresh')
+                    return Mock(returncode=0, stdout=b'200')
+                with patch.object(upgrade, 'cached_client', return_value=(Path(tmp)/'old', '"old"')), \
+                     patch.object(upgrade.subprocess, 'run', side_effect=fetch) as get:
+                    upgrade.download_file(upgrade.LATEST_XAPK, target, retry_source={'version':'1.0.6'})
+                self.assertEqual(get.call_count, 2)
+                self.assertEqual(target.read_bytes(), b'fresh')
+
     def test_redirect_to_untrusted_host_stops_before_second_request(self):
         from tempfile import TemporaryDirectory
         from tools import jp_client_upgrade as upgrade

@@ -15,6 +15,7 @@ from tools.resource_pipeline.adapters.global_public import (
     PackageIdentityMismatch, PackageLayoutChanged, PackageSourceUnavailable, PackageVersionMismatch, ProtocolError,
     check_package_version, validate_package_observation, website_packages)
 from tools.resource_pipeline.transport import TransportError
+from tools.retry_inputs import cached_client, remember_client
 
 CERTIFICATE = 'bf683e367551a3f629b90e16a63b315af74e387bcc5d94f26dcd626e7eea3637'
 APKSIG_SHA256 = '7ae2e5980c77d853e3513074ee7c822bbdcdcde1668889d17faa7fe8bc8aa821'
@@ -113,7 +114,34 @@ def _candidates(package):
                 yield alternate
 
 
-def download_apk(package, directory, *, cache_by_source=False):
+def _retry_source(package):
+    return {k: package.get(k) for k in ('source', 'clientVersion', 'url', 'byteSize', 'etag', 'lastModified')}
+
+
+def _resume_apk(candidate, apk):
+    # Only use a new source observation, never a saved last-package record.
+    if (candidate.get('packageIdentityVerified') is not False or not candidate.get('clientVersion')
+            or not candidate.get('lastModified') or apk.exists() or apk.is_symlink()):
+        return
+    cached = cached_client('global', _retry_source(candidate))
+    if not cached or cached[1] != candidate['etag'] or cached[0].stat().st_size != candidate['byteSize']:
+        return
+    # Restore the download pair for acquire() to verify again. Decoder profiles
+    # and success records are deliberately absent.
+    path, etag, sha = cached
+    receipt = apk.with_name(apk.name + '.receipt.json')
+    if receipt.exists() or receipt.is_symlink():
+        return
+    try:
+        write_json(receipt, dict(path=str(apk), byteSize=candidate['byteSize'], sha256=sha,
+                                 url=candidate['url'], etag=etag.strip('"'), reused=True))
+        os.link(path, apk)
+    except OSError:
+        # acquire() accepts an orphan receipt only after a new verified download.
+        return
+
+
+def download_apk(package, directory, *, cache_by_source=False, retry=False):
     """Return the actual source and bytes, switching only on transfer failures."""
     for candidate in _candidates(package):
         url = urlsplit(candidate['url'])
@@ -122,6 +150,8 @@ def download_apk(package, directory, *, cache_by_source=False):
             identity = {k: candidate[k] for k in ('url', 'byteSize', 'etag')}
             destination /= hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
         apk = destination / Path(url.path).name
+        if retry:
+            _resume_apk(candidate, apk)
         try:
             receipt = acquire(candidate['url'], apk, candidate['byteSize'], expected_etag=candidate['etag'],
                               allowed_hosts=APK_HOSTS if url.hostname in APK_HOSTS else WEBSITE_APK_HOSTS,
@@ -134,13 +164,13 @@ def download_apk(package, directory, *, cache_by_source=False):
     raise PackageSourceUnavailable('official APK download unavailable')
 
 
-def intake(package, cache, apksig):
+def intake(package, cache, apksig, *, retry=False):
     """Verify one exact client and replace the caller's discovery record with its actual source."""
     cache, apksig = Path(cache), Path(apksig)
     if file_hash(apksig) != APKSIG_SHA256:
         raise PackageIdentityMismatch('APK verifier library digest mismatch')
-    candidate, apk, _ = download_apk(package, cache / 'downloads', cache_by_source=True)
-    profile = _verify_client(candidate, apk, cache, apksig)
+    candidate, apk, _ = download_apk(package, cache / 'downloads', cache_by_source=True, retry=retry)
+    profile = _verify_client(candidate, apk, cache, apksig, retry=retry)
     if candidate is not package:
         package.clear()
         package.update(candidate)
@@ -157,7 +187,7 @@ def save_verified_package(workspace, package, decoder, observation):
     return verified
 
 
-def _verify_client(package, apk, cache, apksig):
+def _verify_client(package, apk, cache, apksig, *, retry=False):
     sha = file_hash(apk)
     profile_path = cache / sha / 'decoder.json'
     if profile_path.exists():
@@ -189,6 +219,8 @@ def _verify_client(package, apk, cache, apksig):
         raise PackageIdentityMismatch('APK signer changed')
     verify_apk_signature(apk, apksig, CERTIFICATE)
     check_package_version(identity['versionName'], package.get('clientVersion'))
+    if retry and package.get('clientVersion') and package.get('lastModified'):
+        remember_client('global', _retry_source(package), apk, package['etag'], sha=sha)
     from analysis.crypto.deobfuscate_paged_il2cpp_metadata import decode, read_sections
     from analysis.crypto.decrypt_global_formal_scores import MetadataV39
     from tools.extract_global_stories import command_enum

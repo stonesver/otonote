@@ -228,7 +228,11 @@ def probe(root: Path, region: str, image: str, *, config: str | None = None,
         # sequence. A newer APK can change the RPC client version even while
         # the private bootstrap config still names the previous version.
         if loaded.get("intakePackages"):
-            decoder = intake(package, loaded["workspace"] / "clients", root / loaded["apksigJar"])
+            # discover_package can return the saved bootstrap record without a fresh HEAD.
+            options = {}
+            if package != previous_package and os.environ.get("OURNOTES_RETRY_DIR"):
+                options["retry"] = True
+            decoder = intake(package, loaded["workspace"] / "clients", root / loaded["apksigJar"], **options)
             client = GlobalPublicClient(decoder["clientVersion"])
         observation = client.discover()
         if loaded.get("intakePackages"):

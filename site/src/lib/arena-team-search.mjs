@@ -1,8 +1,8 @@
 import { createGridPairingFactory } from './scoring-rules/maximum-pairing.mjs';
-import { arenaComboCombinations, arenaSlotReplacements } from './arena-team-replacements.mjs';
+import { arenaComboCombinations, arenaLineupReplacements, arenaSlotReplacements, arenaSupportReplacements } from './arena-team-replacements.mjs';
 import { comboReference, comboScreenOrders, compareComboTeams, scoreComboSong, screenComboSeeds, scoreComboTeams, summarizeComboPool } from './arena-combo-comparison.mjs';
 import { applyArenaContext, arenaTeamMission } from '../../../packages/scoring/scoring-rules/arena-context.mjs';
-import { createArenaRankingSampler, rankArenaCandidates } from '../../../packages/scoring/scoring-rules/arena-comparison.mjs';
+import { createArenaRankingSampler, extendArenaRanking, rankArenaCandidates } from '../../../packages/scoring/scoring-rules/arena-comparison.mjs';
 import { skillOrdersFor } from '../../../packages/scoring/scoring-rules/skill-order-sampling.mjs';
 import { createGekisouSongCalculator, createGekisouTeamResolver, gekisouOrderSeed } from './scoring-rules/gekisou-song-score.mjs';
 import { preparePlayerSamples, normalizePerformanceScenario } from '../../../packages/scoring/scoring-rules/performance-scenarios.mjs';
@@ -40,7 +40,8 @@ function teamModifiers(draft, ids) {
  * final results. This bounded search has no global optimality certificate. */
 export async function generateArenaCandidates(rules, profile, context, songs, options = {}) {
   const input = arenaInput(rules, profile, context, songs, options.cardScope ?? 'owned');
-  return generateSeeds(rules, input, songs, options);
+  const { candidates, windowTeams } = await generateSeeds(rules, input, songs, options);
+  return candidates.concat(windowTeams);
 }
 
 async function generateSeeds(rules, input, songs, { onProgress, yieldControl = async () => {}, skillPreferences, referenceIds, referenceOnly }) {
@@ -90,13 +91,21 @@ async function generateSeeds(rules, input, songs, { onProgress, yieldControl = a
   } else {
     if (settings.preference !== 'none') tasks.splice(1, 0, { name: '技能偏好起点', members: [], supports: [],
       prefer: edge => Number(policy.has(edge.member, settings.preference)) + Number(policy.has(edge.support, settings.preference)) });
-    for (const a of withEffect(13005)) for (const b of withEffect(4004)) if (a !== b)
+    const windows = new Set(withEffect(4004));
+    // Requiring a single window can leave every other slot to power.
+    // Also try several windows together with a counter or scorer.
+    if (windows.size >= 2) {
+      const prefer = edge => Number(windows.has(edge.support));
+      for (const id of members) tasks.push({ name: '计数与扩窗组合', members: [id], supports: [], prefer, windows: true });
+      for (const id of withEffect(2001)) tasks.push({ name: '得分与扩窗组合', members: [], supports: [id], prefer, windows: true });
+    }
+    for (const a of withEffect(13005)) for (const b of windows) if (a !== b)
       tasks.push({ name: '转换与扩窗组合', members: [], supports: [a, b] });
   }
   if (referenceOnly) tasks = tasks.filter(task => task.reference);
   const focusedCharacters = new Set(members.map(id => power.card(id, 'member')._characterID));
   const focused = new Set(input.inventory.memberCardIds.filter(id => members.includes(id) || !focusedCharacters.has(power.card(id, 'member')._characterID)));
-  const candidates = new Map();
+  const candidates = new Map(), extra = new Map();
   const grid = createGridPairingFactory({ compact: false });
   const seedSongs = [...new Map(songs.map(song => {
     const music = t.LiveMusic.find(m => `music-${m._id}` === song.trackId);
@@ -139,19 +148,21 @@ async function generateSeeds(rules, input, songs, { onProgress, yieldControl = a
         }
         if (best) {
           const id = stableSnapshotHash(best.draft.slots);
-          if (!candidates.has(id)) candidates.set(id, { id, name: focus ? `计数侧重 · ${task.name}` : task.name, draft: best.draft, skillCounts: best.skillCounts });
+          const target = task.windows ? extra : candidates;
+          if (!target.has(id)) target.set(id, { id, name: focus ? `计数侧重 · ${task.name}` : task.name, draft: best.draft, skillCounts: best.skillCounts });
         }
         onProgress?.({ phase: 'generate', completed: ++completed, total: seedSongs.length * tasks.length * 2, candidates: candidates.size });
         await yieldControl();
       }
     }
   }
-  return [...candidates.values()];
+  for (const id of candidates.keys()) extra.delete(id);
+  return { candidates: [...candidates.values()], windowTeams: [...extra.values()], supports, policy };
 }
 
 const screenPlan = skillOrdersFor('screen').map((order, i) => ({ order, seed: gekisouOrderSeed(i) }));
 
-// One cache per search worker. Only COMBO revisits charts during refinement.
+// One cache per search worker. Refinement revisits the same charts.
 // Count player inputs as separate histories and stream charts over budget.
 export function createArenaEvaluationCache() {
   const charts = new WeakMap(), teams = new WeakMap();
@@ -159,7 +170,7 @@ export function createArenaEvaluationCache() {
   return (rules, context, performance, song, scorePrecision) => {
     const { chart } = song;
     const cached = charts.get(chart);
-    if (cached && cached.rules === rules && cached.performance === performance && cached.context === context) return cached;
+    if (cached && (cached.combo || scorePrecision === 'full') && cached.rules === rules && cached.performance === performance && cached.context === context) return cached;
     const { timeline, inputs } = preparePlayerSamples(rules, chart, performance);
     const music = rules.tables.LiveMusic.find(row => `music-${row._id}` === timeline.trackId);
     const missions = [music._gekisouMission1, music._gekisouMission2, music._gekisouMission3];
@@ -182,7 +193,7 @@ export function createArenaEvaluationCache() {
     }));
     const setup = { rules, context, performance, calculators, combo };
     const cost = timeline.events.length * inputs.length;
-    if (combo && cost <= remaining) {
+    if ((combo || scorePrecision === 'full') && cost <= remaining) {
       remaining -= cost;
       charts.set(chart, setup);
     }
@@ -238,6 +249,44 @@ function comboFinalists(extra, proposals, reserve) {
   // subsets cannot reveal interactions absent from all ten.
   reserve.push(...extra.filter(c => !ids.has(c.id)).slice(0, 12).map(c => proposals.get(c.id)));
   return extra.filter(c => ids.has(c.id)).map(c => proposals.get(c.id));
+}
+
+// Power matching can change a counter's paired support. Expand the initial
+// winner before adding multi-window hands, so its direct swaps survive too.
+// Settle cheaper lineup changes before trying each unused JUST support.
+async function refineJust({ rules, input, seeds, songs, ranked, omitted, evaluate, yieldControl }) {
+  const power = createFormationCalculator(rules);
+  const { policy, supports, windowTeams } = seeds;
+  const seen = new Set([...seeds.candidates, ...windowTeams].map(c => c.id));
+  const expanded = new Set(), complete = new Set();
+  let round = 0;
+  while (!complete.has(ranked[0].id)) {
+    const winner = ranked[0], proposals = round ? [] : windowTeams.slice();
+    const addSupports = expanded.has(winner.id);
+    if (addSupports) complete.add(winner.id);
+    else expanded.add(winner.id);
+    for (const i of winner.draft.slots.keys()) {
+      const changes = addSupports
+        ? arenaSupportReplacements(winner.draft.slots, i, supports)
+        : arenaLineupReplacements(winner.draft.slots, i, input.inventory, power);
+      for (const { slots, name } of changes) {
+        if (input.leaderIds && !input.leaderIds.includes(slots[2].memberCardId)) continue;
+        const id = stableSnapshotHash(slots);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const skillCounts = policy?.counts(slots.map(s => ({ member: s.memberCardId, support: s.supportCardId })));
+        if (policy?.limits.some(({ kind, role, min, max }) => skillCounts[kind][role] < min || skillCounts[kind][role] > max)) continue;
+        const modifiers = teamModifiers(input.draft, slots.flatMap(s => [s.memberCardId, s.supportCardId]));
+        proposals.push({ id, name, draft: { ...winner.draft, slots, modifiers }, skillCounts });
+      }
+      await yieldControl();
+    }
+    if (!proposals.length) continue;
+    const batch = await evaluate(proposals, 'just-refine', 'full', ++round);
+    omitted.push(...batch.omitted);
+    ranked = extendArenaRanking(ranked, batch.evaluated, songs);
+  }
+  return ranked;
 }
 
 async function refineCombo({ rules, input, songs, rooms, ranked, seen, omitted, evaluate, yieldControl }) {
@@ -327,7 +376,9 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
   }
   const settings = normalizeArenaSkillPreferences(!fixedTeam && mission === 3 ? skillPreferences : undefined);
   const referenceIds = new Set();
-  const candidates = fixedTeam ? [fixedCandidate] : await generateSeeds(rules, input, songs, { onProgress, yieldControl, skillPreferences: settings, referenceIds });
+  const seeds = fixedTeam ? { candidates: [fixedCandidate] }
+    : await generateSeeds(rules, input, songs, { onProgress, yieldControl, skillPreferences: settings, referenceIds });
+  const { candidates } = seeds;
   if (!candidates.length) throw Error('当前卡库无法组成符合技能数量限制的队伍，请调整限制或切换卡库范围。');
   const cache = createArenaEvaluationCache();
   const evaluate = (teams, phase, scorePrecision, round, screenRooms) => evaluateCandidates({ rules, context, mission, songs, performance, candidates: teams, scorePrecision },
@@ -339,10 +390,14 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
   if (mission === 1) {
     // Full-card searches already scored the same count-focused seeds. Owned
     // inventories and locked teams never restrict the opposition.
-    const opponents = cardScope === 'reference' && !fixedTeam
-      ? evaluated.filter(c => referenceIds.has(c.id))
-      : (await evaluate(await generateSeeds(rules, arenaInput(rules, profile, context, songs, 'reference'), songs,
-        { yieldControl, referenceOnly: true }), 'combo-reference', 'full')).evaluated;
+    let opponents;
+    if (cardScope === 'reference' && !fixedTeam) {
+      opponents = evaluated.filter(c => referenceIds.has(c.id));
+    } else {
+      const pool = arenaInput(rules, profile, context, songs, 'reference');
+      const referenceSeeds = await generateSeeds(rules, pool, songs, { yieldControl, referenceOnly: true });
+      opponents = (await evaluate(referenceSeeds.candidates, 'combo-reference', 'full')).evaluated;
+    }
     reference = comboReference(opponents, songs, context.participantCount - 1, performance.seed);
     ranked = scoreComboTeams(evaluated, songs, reference.rooms);
     if (!fixedTeam) {
@@ -350,8 +405,11 @@ export async function searchArenaTeams({ rules: sourceRules, profile, stage, son
         seen: new Set(candidates.map(c => c.id)), omitted, evaluate, yieldControl }));
     }
     summarizeComboPool(ranked, summaries, reference.rooms);
-  } else ranked = rankArenaCandidates(evaluated, summaries);
-  const version = mission === 1 ? 8 : 4;
+  } else {
+    ranked = rankArenaCandidates(evaluated, summaries);
+    if (!fixedTeam) ranked = await refineJust({ rules, input, seeds, songs, ranked, omitted, evaluate, yieldControl });
+  }
+  const version = mission === 1 ? 8 : 5;
   return { version, sourceReleaseId: rules.sourceReleaseId, stage: context, songs: summaries, performance,
     cardScope, fixedTeam, skillPreferences: settings, preferredCandidateId: arenaPreferredCandidate(ranked, settings.preference),
     poolMode: 'one_difficulty_per_song', weightMeaning: 'evaluation_importance',

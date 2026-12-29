@@ -609,6 +609,7 @@ class ArenaTeamWorkbench extends HTMLElement {
           if (this.stopRequested) return;
           const phases = { 'combo-reference': '评估满养成计数对手', 'combo-screen': `第 ${p.round} 轮初筛换卡与队长方案`, 'combo-combine': `第 ${p.round} 轮初筛多卡组合`,
             'combo-refine': `第 ${p.round} 轮复算入围队伍`,
+            'just-refine': `第 ${p.round} 轮比较 JUST 换卡与配对`,
             'luck-reference-generate': '生成完整参考对手', 'luck-reference': '回放参考对手', 'luck-reference-validate': '复核参考对手', 'luck-screen': 'LUCK 初筛', 'luck-expand': '探索新的配队组合', 'luck-neighbours': '比较替换方案', 'luck-refine': '复算前列队伍', 'luck-validate': '独立抽样复核' };
           const progressText = p.phase === 'generate' ? `生成候选 ${p.completed} / ${p.total} · 已保留 ${p.candidates} 队`
             : `${phases[p.phase] ?? '比较队伍'} ${p.completed} / ${p.total}${p.candidates ? ` · ${p.round ? '本批' : '已比较'} ${p.candidates} 队` : ''}${p.pending ? ` · 待探索 ${p.pending} 队` : ''}`;

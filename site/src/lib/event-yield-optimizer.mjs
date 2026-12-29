@@ -12,7 +12,7 @@ import {createCandidateEvaluator} from './formation-candidate-evaluator.mjs';
 import {skillMechanismIssue} from '../../../packages/scoring/scoring-rules/skill-mechanism-error.mjs';
 import {createFormalSongCalculator} from './scoring-rules/formal-song-score.mjs';
 import {createFormalSkillResolver} from './scoring-rules/formal-skills.mjs';
-import {createOrdinaryScoreBound} from '../../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
+import {createMixedBandCheck,createOrdinaryScoreBound} from '../../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
 import {createBonusConstrainedScoreEnvelopeBound} from '../../../packages/scoring/scoring-rules/bonus-constrained-score-bound.mjs';
 import {prepareEventSearchInput} from './event-search-input.mjs';
 
@@ -346,11 +346,14 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
  for(const memberCardId of input.inventory.memberCardIds)for(const supportCardId of input.inventory.supportCardIds)
    pairSkills.set(`${memberCardId}|${supportCardId}`,resolver({selectedSongId:input.draft.selectedSongId,slots:[{memberCardId,supportCardId}],modifiers:input.draft.modifiers})[0]);
  const song=createFormalSongCalculator(rules,chart,{eventAdapters,sparseFactors:true});
- const bound=createOrdinaryScoreBound({song,pairSkills,legacyFactor:Infinity,input,metric:basis,bonusConstraintBound:true});
+ const isMixed=createMixedBandCheck(rules,pairSkills);
+ const makeBound=mixedBand=>createOrdinaryScoreBound({song,pairSkills,legacyFactor:Infinity,input,metric:basis,bonusConstraintBound:true,mixedBand});
+ const bound=makeBound(false);
+ let mixedBound;
  const conditionalBounds=new Map();let conditionalMatchingCalls=0;
- const conditionalFor=(state,power)=>{
+ const conditionalFor=(nodeBound,state,power)=>{
    if(basis!=='minimumScore'&&basis!=='maximumScore')return null;
-   const envelope=bound.normalizedPowerEnvelope(1,state.memberRequired,power.edges,state.supportRequired);
+   const envelope=nodeBound.normalizedPowerEnvelope(1,state.memberRequired,power.edges,state.supportRequired);
    if(!envelope)return null;
    if(!conditionalBounds.has(envelope.assignmentKey)){
      if(conditionalBounds.size>=64)conditionalBounds.delete(conditionalBounds.keys().next().value);
@@ -395,7 +398,11 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
    }
    await yieldControl();
  };
- const done=()=>{report.matchingCalls=bound.bonusConstraintStats.matchingCalls+conditionalMatchingCalls;report.boundScoreCalculations=bound.stats.fullScoreCalculations;return {report,bound};};
+ const done=()=>{
+   report.matchingCalls=bound.bonusConstraintStats.matchingCalls+(mixedBound?.bonusConstraintStats.matchingCalls??0)+conditionalMatchingCalls;
+   report.boundScoreCalculations=bound.stats.fullScoreCalculations+(mixedBound?.stats.fullScoreCalculations??0);
+   return {report,bound};
+ };
  const characterFor=new Map(rules.tables.MemberCard.map(r=>[`member-card-${r._id}`,r._characterID]));
  const grid=createGridPairingFactory({compact:false}),compactGrid=createGridPairingFactory();
  const bonusSumsCache=new Map(),matchingBuffers=[];
@@ -427,7 +434,8 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
    const attainable=Object.fromEntries([primary,secondary].map(kind=>[kind,attainableBonusSums(cards,state,kind,cardBonus,sums)]));
    // A conditional average bounds the minimum. For a maximum, price
    // each of the five distinct positions just as in grouped proofs.
-   const conditional=conditionalFor(state,power);
+   const nodeBound=isMixed(state.memberRequired)?mixedBound??=makeBound(true):bound;
+   const conditional=conditionalFor(nodeBound,state,power);
    const bonusDomains=new Map(),fixed=new Set(state.required),banned=new Set(state.forbidden);
    let unresolved=false;
    for(let gradeIndex=0;gradeIndex<grades.length;gradeIndex++){
@@ -475,8 +483,8 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
              constrainedPower,0,bonusFor,min,state,grade._requiredScore,domain.matchingCache);
            conditionalMatchingCalls+=conditional.stats.matchingCalls-before;witnesses=conditional.witnesses;
          }else{
-           upper=bound.withMinimumBonus(state,constrained,constrainedPower,()=>draftFromPairing(input,leader,constrainedPower.edges,true),bonusFor,min,grade._requiredScore);
-           witnesses=bound.bonusConstraintWitnesses;
+           upper=nodeBound.withMinimumBonus(state,constrained,constrainedPower,()=>draftFromPairing(input,leader,constrainedPower.edges,true),bonusFor,min,grade._requiredScore);
+           witnesses=nodeBound.bonusConstraintWitnesses;
          }
          witnesses=witnesses.filter(w=>w.bonus>=min).sort((x,y)=>y.weight-x.weight);
          if(witnesses[0])await updateWitness(leader,witnesses[0],required);
@@ -519,7 +527,7 @@ async function certifyRewardRoots({rules,input,chart,eventAdapters,basis,model,m
        await yieldControl();continue;
      }
      const fixed={...state,required:power.edges.map(e=>e.key)};
-     const scoreUpper=bound(fixed,{...nodeModel,edges:power.edges},power,()=>draftFromPairing(input,leader,power.edges,true));
+     const scoreUpper=nodeBound(fixed,{...nodeModel,edges:power.edges},power,()=>draftFromPairing(input,leader,power.edges,true));
      const actual=power.edges.reduce((sum,e)=>{const b=pairBonus(e);return {rewardBP:sum.rewardBP+b.rewardBP,eventPointBP:sum.eventPointBP+b.eventPointBP};},{rewardBP:0,eventPointBP:0});
      const candidateUpper=upperCandidate({...actual,scoreUpper,tieScoreUpper:scoreUpper});
      // The representative is removed by Lawler partitioning, so either score

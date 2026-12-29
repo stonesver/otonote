@@ -6,7 +6,7 @@ import { maximumPairing, partitionPairing, createGridPairingFactory } from './sc
 import { SearchQueue } from './scoring-rules/search-queue.mjs';
 import { compilePairingModels, draftFromPairing, compareScoredFormations } from './inventory-optimizer.mjs';
 import { createCandidateEvaluator } from './formation-candidate-evaluator.mjs';
-import { createOrdinaryScoreBound } from '../../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
+import { createMixedBandCheck, createOrdinaryScoreBound } from '../../../packages/scoring/scoring-rules/ordinary-score-bound.mjs';
 import { createApTimingScoreBound } from '../../../packages/scoring/scoring-rules/ap-timing-score-bound.mjs';
 
 export function createLeaderRestriction(rules, input, eventAdapters) {
@@ -106,12 +106,17 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
   }
   const metric = boundMetric ?? { expected_song_score:'expectedScore', maximum_song_score:'maximumScore', minimum_song_score:'minimumScore' }[objective];
   if (!['expectedScore','minimumScore','maximumScore'].includes(metric)) throw new Error('Invalid event score objective');
-  const scoreBound = (apTiming ? createApTimingScoreBound : createOrdinaryScoreBound)({ ...scoreBoundOptions, rules, song, pairSkills,
-    legacyFactor: apTiming ? Infinity : Math.fround((1+2*maxima.sort((a,b)=>b-a).slice(0,5).reduce((a,b)=>a+b,0))*1.0001), input, metric });
+  const legacyFactor = apTiming ? Infinity : Math.fround((1+2*maxima.sort((a,b)=>b-a).slice(0,5).reduce((a,b)=>a+b,0))*1.0001);
+  const makeBound = mixedBand => (apTiming ? createApTimingScoreBound : createOrdinaryScoreBound)({
+    ...scoreBoundOptions, rules, song, pairSkills, mixedBand, legacyFactor, input, metric });
+  const scoreBound = makeBound(false);
   if (!scoreBound) return {results:seeds,optimality:'practical_checked',searchStatus:'player_scenario_bound_unavailable',evaluated:0,upperBound:null,optimalityGap:null};
+  const isMixed = cardDomains && createMixedBandCheck(rules, pairSkills);
+  let mixedBound;
+  const boundFor = members => isMixed && isMixed(members) ? (mixedBound ??= makeBound(true)) : scoreBound;
   // Event grade may use minimumScore, but its final tie-break uses expectedScore.
   const tieBound = bonusFor && includeTieScoreBound && metric !== 'expectedScore'
-    ? createOrdinaryScoreBound({ song, pairSkills, legacyFactor: Math.fround((1+2*maxima.slice(0,5).reduce((a,b)=>a+b,0))*1.0001), input, metric: 'expectedScore' })
+    ? createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input, metric: 'expectedScore' })
     : scoreBound;
   const rootHints = new Map();
   // One global bonus ceiling can certify the retained reward tuples after
@@ -193,9 +198,10 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
       : maximumPairing({ ...options, edges: model.edges }));
     if (!power) return null;
     if (!bonusFor) {
+      const bound = boundFor(state.memberRequired);
       const {upper,priority}=scoreBoundOptions.jointPowerBound
-        ? {upper:scoreBound.withCutoff(state,model,power,()=>draftFromPairing(input,state.leader,power.edges),cutoff)}
-        : scoreBound.withPriority(state,model,power,()=>draftFromPairing(input,state.leader,power.edges));
+        ? {upper:bound.withCutoff(state,model,power,()=>draftFromPairing(input,state.leader,power.edges),cutoff)}
+        : bound.withPriority(state,model,power,()=>draftFromPairing(input,state.leader,power.edges));
       const inherited=Math.min(upper,state.upper?.value??Infinity);
       return { ...state, solution: power, upper: { value:inherited,expectedScore:inherited },
         priorityUpper:priority==null?null:{value:priority,expectedScore:priority} };
@@ -258,12 +264,13 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
       if (!bonusFor && scoreBoundOptions.jointPowerBound && worst) {
         const fixed = {...state, required:state.solution.edges.map(e=>e.key)};
         const team = {...byLeader.get(state.leader), edges:state.solution.edges};
-        pruned = scoreBound.withCutoff(fixed,team,state.solution,candidateDraft,worst.value) <= worst.value;
+        const bound = boundFor(state.solution.edges.map(e=>e.member));
+        pruned = bound.withCutoff(fixed,team,state.solution,candidateDraft,worst.value) <= worst.value;
         // A tighter AP bound must not discard an otherwise eligible
         // alternative just because the first place is already out of reach.
         if (!pruned && apTiming && retained.length === topN) {
           const cutoff = retained.at(-1).value;
-          pruned = scoreBound.withPolicyCutoff(fixed,team,state.solution,candidateDraft,cutoff) < cutoff;
+          pruned = bound.withPolicyCutoff(fixed,team,state.solution,candidateDraft,cutoff) < cutoff;
         }
       }
       if (pruned) candidateBoundPruned++;
@@ -320,7 +327,7 @@ export async function searchEventFormations({ rules, draft, chart, scope, invent
     const upper=remaining();
     const bestRemaining=upper??retained[0];
     return { results:retained, evaluated, expanded, candidateBoundPruned, fullScoreCalculations, scoreCacheHits,
-      boundScoreCalculations:scoreBound.stats.fullScoreCalculations+(tieBound===scoreBound?0:tieBound.stats.fullScoreCalculations), proofTarget:proofCount===1?'best':'top_n',
+      boundScoreCalculations:scoreBound.stats.fullScoreCalculations+(mixedBound?.stats.fullScoreCalculations??0)+(tieBound===scoreBound?0:tieBound.stats.fullScoreCalculations), proofTarget:proofCount===1?'best':'top_n',
       certifiedCount:complete?Math.min(proofCount,retained.length):0,
       optimality:complete?(retained.length?'proven_within_model':'infeasible'):'incomplete',
       searchStatus:complete?(retained.length?'completed':'no_feasible_formation'):signal?.aborted?'cancelled':shouldPause()?'paused':'budget_exhausted',

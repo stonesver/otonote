@@ -41,9 +41,39 @@ export function ordinaryReplayApplicationLimit(timeline, profiles, frameRate = 6
   return 2 * (Math.ceil((40 + lag) * frameRate / 1000) + 2) + 1;
 }
 
+// A pure-band condition is impossible as soon as a required member is
+// outside its band. Only switch profiles when this holds for every target.
+export function createMixedBandCheck(rules, pairSkills) {
+  const targets = new Set();
+  for (const {liveEffects} of pairSkills.values()) for (const effect of liveEffects)
+    if (effect.pureBand) targets.add(effect.bandTarget);
+  if (!targets.size) return () => false;
+  const {Character, MemberCard, SkillTarget} = rules.tables;
+  const bands = SkillTarget.filter(t => targets.has(t._id)).map(t => t._bandID);
+  const characters = new Map(Character.map(c => [c._id, c._bandID]));
+  const byCard = new Map(MemberCard.map(m => ['member-card-' + m._id, characters.get(m._characterID)]));
+  return required => bands.every(band => required.some(id => byCard.get(id) !== band));
+}
+
+// Pure-band and mixed-band versions of the same boost cannot stack.
+// One larger rectangle covers either branch, including its two commands.
+// Keep distinct durations, targets and all other effects independent.
+function upperEffects(effects) {
+  const branches = effects.filter(e => e.bandTarget != null);
+  if (branches.length === 2) {
+    const [a,b] = branches;
+    if (a.bandTarget === b.bandTarget && a.pureBand !== b.pureBand &&
+      a.type === 2000 && b.type === 2000 && a.durationRawMs === b.durationRawMs && a.rate >= 0 && b.rate >= 0) {
+      const weaker = a.rate < b.rate ? a : b;
+      return effects.filter(e => e !== weaker);
+    }
+  }
+  return effects;
+}
+
 /** Bound the ideal ordinary replay, including native float32 rewind residue.
  * This is not a bound for dynamic player inputs or Gekisou task rewards. */
-export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input, metric, frameRate = 60, localRewinds = true, assignmentBound = true, jointPowerBound = false, bonusConstraintBound = false, inputWindows = null, profileIds, profileIndex }) {
+export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input, metric, frameRate = 60, localRewinds = true, assignmentBound = true, jointPowerBound = false, bonusConstraintBound = false, inputWindows = null, profileIds, profileIndex, mixedBand = false }) {
   // Audit adapters before either the envelope or homogeneous-team shortcut.
   song.upperBound(0, 1, { eventContext: input.draft.modifiers?.event });
   const clock = inputWindows?.clock ?? createFrameClock({ frameRate }), profiles = new Map(), canonical = new Map(), cache = new Map();
@@ -53,9 +83,8 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
   for (const [key, skill] of pairSkills) {
     const id=profileIds?.get(key);
     if(id!==undefined&&compiled.has(id)){profiles.set(key,compiled.get(id));continue;}
-    // A single pair does not determine the team's band. Include both possible
-    // branches in the relaxation, then resolve the actual team at scoring time.
-    const effects = skill.liveEffects.filter(e => e.active || e.formationDependent).map(e => ({ type: e.type,
+    const eligible = skill.liveEffects.filter(e => (e.active || e.formationDependent) && !(mixedBand && e.pureBand));
+    const effects = upperEffects(eligible).map(e => ({ type: e.type,
       formationDependent: e.formationDependent,
       value: Math.fround(Math.floor(Math.fround(Math.fround(e.rate) * 100000)) / 100000),
       durationRawMs: e.durationRawMs ?? e.durationMs, dynamic: Boolean(e.cumulative),
@@ -468,7 +497,9 @@ export function createOrdinaryScoreBound({ song, pairSkills, legacyFactor, input
     if(!Number.isFinite(baseCoefficient))return null;
     // A skill has one gain here, except in a conditional minimum where
     // each of five fixed positions and the optional cards need separate slots.
-    return {baseCoefficient,gainFor:edge=>gainFor(edge)/threshold*(1+1e-10),assignmentKey,
+    // The same positions can have different gains once a required member
+    // rules out pure-band skills. Keep both versions apart in caller caches.
+    return {baseCoefficient,gainFor:edge=>gainFor(edge)/threshold*(1+1e-10),assignmentKey:mixedBand?'mixed:'+assignmentKey:assignmentKey,
       gainIndex:gainFor.gainIndex??skillIndex,gainCount:uniqueProfiles.length*(gainFor.gainIndex?6:1)};
   };
   bound.normalizedPowerEnvelope=(threshold,requiredMembers=[],witness,requiredSupports=[])=>{

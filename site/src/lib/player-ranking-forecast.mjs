@@ -6,7 +6,7 @@ function trendRate(samples, hours, minHours) {
   const since = samples.at(-1).time - hours * HOUR;
   const rows = samples.filter(row => row.time >= since);
   const span = rows.at(-1).time - rows[0].time;
-  if (rows.length < 3 || span < minHours * HOUR) return;
+  if (rows.length < 3 || span <= minHours * HOUR) return;
   const slopes = [];
   for (let i = 0; i < rows.length; i++) {
     for (let j = i + 1; j < rows.length; j++) {
@@ -16,7 +16,9 @@ function trendRate(samples, hours, minHours) {
   }
   slopes.sort((a, b) => a - b);
   const mid = Math.floor(slopes.length / 2);
-  return (slopes[mid] + slopes[slopes.length - 1 - mid]) / 2;
+  const rate = (slopes[mid] + slopes[slopes.length - 1 - mid]) / 2;
+  // Ease in a new window instead of jumping to its full weight at the threshold.
+  return {rate, coverage:(span / HOUR - minHours) / (hours - minHours)};
 }
 
 export function cutoffRate(samples, recent, hoursLeft) {
@@ -27,10 +29,11 @@ export function cutoffRate(samples, recent, hoursLeft) {
   let weight = 1 + 3 * Math.max(0, 1 - hoursLeft / 6);
   let total = recent * weight;
   for (const [hours, minHours, share] of [[6, 2, 2], [24, 8, 3]]) {
-    const rate = trendRate(history, hours, minHours);
-    if (rate == null) continue;
-    total += rate * share;
-    weight += share;
+    const trend = trendRate(history, hours, minHours);
+    if (!trend) continue;
+    const effective = share * trend.coverage;
+    total += trend.rate * effective;
+    weight += effective;
   }
   return total / weight;
 }

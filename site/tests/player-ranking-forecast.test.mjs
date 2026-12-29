@@ -30,6 +30,17 @@ test('longer measured trends damp a one-hour surge without changing the displaye
   assert.ok(late.projectedFinal - late.score < 100);
 });
 
+test('long windows gain weight gradually as observations fill their range', () => {
+  const history = Array.from({length:10}, (_, i) => [i - 9, {100:1000 + i * 10 + (i === 9 ? 90 : 0)}]);
+  const gain = hours => predict(history.slice(-hours - 1))[0].projectedFinal - 1180;
+  assert.equal(gain(2), 12 * 100);
+  // After three hours the 6h trend (40 PT/h) has just a quarter of its full weight.
+  assert.equal(gain(3), 12 * 80);
+  assert.equal(gain(6), 12 * 40);
+  assert.equal(gain(8), gain(6));
+  assert.ok(gain(9) < gain(8));
+});
+
 test('irregular samples use elapsed time, dropping pre-correction and out-of-range history', () => {
   const [row] = predict([[-25,{100:0}], [-20,{100:250}], [-8,{100:950}], [-6,{100:100}],
     [-3.25,{100:155}], [-2,{100:180}], [-.75,{100:205}], [-.2,{100:216}], [0,{100:220}]]);

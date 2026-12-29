@@ -30,7 +30,7 @@
 
 候选版本在同名加 `-candidate` 的独立 Worker 上验收。正式版本激活后会再次核对回执、页面内容和排行表。检查失败时等待 20 秒后重新打开浏览器复查，连续三次失败则回退。正式 Worker 继续使用既有域名和路由，两个 Worker 均关闭历史版本预览 URL。启用条目撤回时，静态 Worker 在读取页面和 payload 前检查两服的撤回记录。跨服目录任一来源过期，页面使用入口页，历史 payload 停止提供。撤回迁移、旧缓存和源站路由见[内容公开前审核](../docs/runbooks/content-pipeline.md#公开前审核)。
 
-`Deliver approved static site` 从默认分支的成功 push CI 读取代码候选、独立回执摘要和两个已晋级的 R2 内容指针，以同一份已验收代码在 Actions 上生成两服页面。代码包及各区域按版本保存的渲染产物位于私有桶的 `web-delivery/v1/`。界面代码和页面数据随 Worker 版本交付，同时带上上次成功发布版本的不可变资源。实时榜单入口使用客户端入口页，查询继续访问原有 API。
+`Deliver approved static site` 从默认分支的成功 push CI 读取代码候选、独立回执摘要和两个已晋级的 R2 内容指针，以同一份已验收代码在 Actions 上生成两服页面。Actions 逐语言渲染，Node 老生代堆上限为 1024 MiB。独立的 R2 预渲染容器仍使用 512 MiB 上限。代码包及各区域按版本保存的渲染产物位于私有桶的 `web-delivery/v1/`。界面代码和页面数据随 Worker 版本交付，同时带上上次成功发布版本的不可变资源。实时榜单入口使用客户端入口页，查询继续访问原有 API。
 
 1. 在源站安装 `export-static-code.py` 和同目录的 `ournotes-static-code.service`、`ournotes-static-code.path`。启用 path 单元并首次运行 service。在站点 HTTPS 配置内引入 `static-code-input.location.conf`，检查 nginx 配置后平滑加载。该入口 `/_site-delivery/code.json` 提供源站同步所需的当前版本。
 2. 在仓库配置 `STATIC_SITE_ORIGIN`（正式 HTTPS 源，不带末尾斜线）、`STATIC_WORKER_NAME`、`STATIC_WORKER_URL`（该专用 Worker 的 HTTPS 地址）。在已有内容交付环境中添加 Workers Scripts 编辑令牌 `CLOUDFLARE_API_TOKEN`。区域路由由站点管理人在面板维护。

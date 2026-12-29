@@ -324,7 +324,7 @@ def regional_render(root, public, store, region, trial):
             )
             (directory / "complete.json").write_text(json.dumps(receipt))
         else:
-            publish(root / "code", content, root / "rendered", region=region)
+            publish(root / "code", content, root / "rendered", region=region, heap_mib=1024)
         with tarfile.open(archive, "w:gz", compresslevel=3) as tar:
             for entry in directory.iterdir():
                 tar.add(entry, arcname=entry.name)

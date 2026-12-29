@@ -63,7 +63,7 @@ def switch(root, name, target):
     os.replace(temporary, root / name)
 
 
-def publish(code_root, content, output, runner=subprocess.run, region="global"):
+def publish(code_root, content, output, runner=subprocess.run, region="global", *, heap_mib=512):
     if region not in ("global", "jp"): raise ValueError("Unsupported region")
     suffix = "" if region == "global" else "-jp"
     code_root, content, output = map(lambda p: Path(p).resolve(), (code_root, content, output))
@@ -110,10 +110,9 @@ def publish(code_root, content, output, runner=subprocess.run, region="global"):
             stage = Path(tempfile.mkdtemp(prefix='.render-', dir=releases))
             try:
                 (stage / 'pointer.json').write_bytes(pointer_bytes)
-                # Measured English rendering needs more than 384 MiB; keep
-                # native/Python headroom within the 1 GiB R2 container limit.
+                # The default leaves native/Python headroom in the 1 GiB R2 container.
                 for locale in ('zh-CN','en'):
-                    runner(['node', '--max-old-space-size=512', str(renderer), str(code), str(content), str(stage), locale, str(stage/'pointer.json'), region], check=True, timeout=1200)
+                    runner(['node', f'--max-old-space-size={heap_mib}', str(renderer), str(code), str(content), str(stage), locale, str(stage/'pointer.json'), region], check=True, timeout=1200)
                     report = json.loads((stage / ('report-' + region + '-' + locale + '.json')).read_text())
                     if report['codeId'] != metadata['codeId'] or report['pointer'] != json.loads(pointer_bytes) or report.get('region') != region or report.get('locale') != locale: raise ValueError('Mismatched render result')
                     for route in ('', 'characters', 'cards/members', 'cards/supports', 'music', 'database/items', 'database/skills', 'tools/live2d'):

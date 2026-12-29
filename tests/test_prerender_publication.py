@@ -48,6 +48,16 @@ class PrerenderPublicationTests(unittest.TestCase):
             target.parent.mkdir(parents=True,exist_ok=True)
             target.write_text('<html data-prerendered="true"><main>ok</main></html>')
 
+    def test_heap_limit_is_scoped_to_the_render(self):
+        limits = []
+        def render(args, **kwargs):
+            limits.append(args[1])
+            self.render(args, **kwargs)
+
+        publish(self.code, self.content, self.output, render, heap_mib=1024)
+        publish(self.code, self.content, self.root/'container', render)
+        self.assertEqual(limits, ['--max-old-space-size=1024'] * 2 + ['--max-old-space-size=512'] * 2)
+
     def test_success_and_unchanged_skip(self):
         result = publish(self.code,self.content,self.output,self.render)
         self.assertEqual(result['status'],'published')

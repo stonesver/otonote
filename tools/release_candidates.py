@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -259,6 +260,12 @@ def main() -> int:
             # The producer captures or discards this subprocess's console output.
             from tools.client_compatibility import blocked_result
             write_json(Path(path), blocked_result(os.environ['REGION'], exc))
+            if args.keep_failed:
+                # The private journal outlives the runner. Omit raw errors, source text and paths.
+                locations = [f'{file.name}:{line}' for frame, line in traceback.walk_tb(exc.__traceback__)
+                             if (file := Path(frame.f_code.co_filename)).is_relative_to(ROOT / 'tools')]
+                print(f'Compiler failure {type(exc).__name__} at {" -> ".join(locations[-8:])}',
+                      file=sys.stderr, flush=True)
             return 1
         if isinstance(exc, (PreflightError, OSError, ValueError)):
             parser.exit(1, f'Candidate generation failed: {exc}\n')

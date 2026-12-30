@@ -92,6 +92,9 @@ export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true
     bucket.delta = null;
   }
   function apply(command, delta) {
+    // JUST orders sharing this schedule can replay the same ordered f32
+    // operations with different skill strengths. Observe the pre-add diff.
+    compact?.operations?.apply(command, delta);
     // Keep the f32 and signed-integer additions in their native lanes.
     // Direct field access avoids boxing each intermediate during rewinds.
     if (command.general !== undefined) {
@@ -139,6 +142,7 @@ export function createScoreReplay({ musicLengthMs, scoreNote, retainNotes = true
         // state snapshot, or reversing individual commands, loses f32 residue.
         if (bucket.delta) {
           const { delta } = bucket;
+          compact?.operations?.undo(delta);
           state.general = f32(state.general - delta.general);
           state.luck = (state.luck - delta.luck) | 0;
           state.combo = f32(state.combo - delta.combo);

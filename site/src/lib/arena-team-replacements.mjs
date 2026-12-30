@@ -4,6 +4,11 @@ const slotPermutations = skillOrdersFor('full');
 
 /** One legal change at a time, using the stage-filtered inventory. */
 export function* arenaSlotReplacements(base, i, inventory, power) {
+  yield* arenaLineupReplacements(base, i, inventory, power);
+  yield* arenaSupportReplacements(base, i, inventory.supportCardIds);
+}
+
+export function* arenaLineupReplacements(base, i, inventory, power) {
   if (i !== 2) {
     const slots = base.slice();
     [slots[i], slots[2]] = [slots[2], slots[i]];
@@ -22,7 +27,10 @@ export function* arenaSlotReplacements(base, i, inventory, power) {
     slots[i] = { ...base[i], memberCardId: id };
     yield { slots, name: '成员替换', id };
   }
-  for (const id of inventory.supportCardIds) {
+}
+
+export function* arenaSupportReplacements(base, i, supportCardIds) {
+  for (const id of supportCardIds) {
     if (base.some(s => s.supportCardId === id)) continue;
     const slots = base.slice();
     slots[i] = { ...base[i], supportCardId: id };

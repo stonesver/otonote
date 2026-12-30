@@ -34,73 +34,105 @@ export function sectionRegret(candidate, alternative) {
   return { loss, ranks };
 }
 
-// Orders share immutable section tuples. Remember just the most recent
-// opponent for each left tuple, scoped to one candidate and one song.
-function comparisonRows(samples) {
-  const entries = new Map();
-  function entry(section) {
-    let cached = entries.get(section);
-    if (!cached) {
-      cached = { section, other: null, forward: 0, reverse: 0 };
-      entries.set(section, cached);
+// Bound the loss against a fixed rival before comparing individual orders.
+// Initially allow the rival its highest bonus and us our lowest. If we
+// cannot place below it, rival rank r forces our rank into the prefix 0..r.
+// Both margins below are minima over the orders, including nonmonotone tables.
+function songBounds(samples) {
+  const sections = samples[0].sections.map(section => ({
+    weakest: section, strongest: section,
+    cost: section.bonuses.map(() => Infinity), discount: section.bonuses.map(() => Infinity)
+  }));
+  let low = 0, high = 0, ordered = true;
+  for (const sample of samples) {
+    low += sample.noteScore;
+    high += sample.noteScore;
+    for (let j = 0; j < sections.length; j++) {
+      const b = sections[j], current = sample.sections[j], bonuses = current.bonuses;
+      if (compareGekisouSection(current, b.weakest, current.missionType) > 0) b.weakest = current;
+      if (compareGekisouSection(current, b.strongest, current.missionType) < 0) b.strongest = current;
+      let min = Infinity, max = -Infinity;
+      for (let r = 0; r < bonuses.length; r++) {
+        if (r && bonuses[r] > bonuses[r - 1]) ordered = false;
+        min = Math.min(min, bonuses[r]);
+        max = Math.max(max, bonuses[r]);
+      }
+      low += min;
+      high += max;
+      let prefix = Infinity;
+      for (let r = 0; r < bonuses.length; r++) {
+        prefix = Math.min(prefix, bonuses[r]);
+        b.cost[r] = Math.min(b.cost[r], prefix - min);
+        b.discount[r] = Math.min(b.discount[r], max - bonuses[r]);
+      }
     }
-    return cached;
   }
-  return samples.map(({ noteScore, sections }) => ({ noteScore, sections: sections.map(entry) }));
+  return { low, high, sections, samples, ordered };
 }
 
-// For a stronger A the allowed rank pairs are a <= b. At each b, the
-// smallest and largest A bonuses seen so far give the two directed worst
-// losses. Ties use only the diagonal. No monotonic reward assumption.
-function comparePair(cached, v) {
-  const u = cached.section;
-  const cmp = compareGekisouSection(u, v, u.missionType);
-  const better = cmp <= 0 ? u.bonuses : v.bonuses;
-  const worse = cmp <= 0 ? v.bonuses : u.bonuses;
-  let low = Infinity, high = -Infinity, loss = -Infinity, gain = -Infinity;
-  for (let r = 0; r < better.length; r++) {
-    low = cmp ? Math.min(low, better[r]) : better[r];
-    high = cmp ? Math.max(high, better[r]) : better[r];
-    loss = Math.max(loss, worse[r] - low);
-    gain = Math.max(gain, high - worse[r]);
-  }
-  cached.other = v;
-  cached.forward = cmp <= 0 ? loss : gain;
-  cached.reverse = cmp <= 0 ? gain : loss;
+// All tuples passed through the mission comparison while building bounds.
+function compareOrders(a, b) {
+  return a.missionType === 3
+    ? b.just - a.just || b.noteScore - a.noteScore || b.perfectCount - a.perfectCount
+    : compareGekisouSection(a, b, a.missionType);
 }
 
-function accumulatePair(left, right, losses, x, y, weight, totalWeight) {
-  let forward = 0, reverse = 0;
-  for (let i = 0; i < left.length; i++) {
-    const a = left[i], b = right[i];
-    let ab = 0, ba = 0;
+function upperLoss(left, right, songs, weight) {
+  let bound = 0;
+  for (let s = 0; s < left.length; s++) {
+    const a = left[s], b = right[s];
+    if (!Number.isSafeInteger(a.high) || !Number.isSafeInteger(b.high)) return Infinity;
+    let gap = 0;
     for (let j = 0; j < a.sections.length; j++) {
-      const cached = a.sections[j], other = b.sections[j];
-      if (cached.other !== other) comparePair(cached, other);
-      ab += cached.forward;
-      ba += cached.reverse;
+      const x = a.sections[j], y = b.sections[j];
+      if (compareOrders(x.weakest, y.strongest) <= 0) {
+        let least = Infinity;
+        for (let r = 0; r < x.cost.length; r++) least = Math.min(least, x.cost[r] + y.discount[r]);
+        gap += least;
+      }
     }
-    forward += b.noteScore - a.noteScore + ab;
-    reverse += a.noteScore - b.noteScore + ba;
+    bound += (b.high - a.low - gap * a.samples.length) / a.samples.length * songs[s].weight / weight;
   }
-  losses[x][y] += forward / left.length * weight / totalWeight;
-  losses[y][x] += reverse / left.length * weight / totalWeight;
+  return bound;
 }
 
-// Materialize the original first-maximizing rank pair only for the selected
-// opponent. This also preserves the earliest sample on an equal loss.
-function lossWitness(candidate, alternative) {
-  return candidate.songs.map((row, s) => {
-    let subtotal = 0, worstSample = null;
-    for (let i = 0; i < row.samples.length; i++) {
-      const a = row.samples[i], b = alternative.songs[s].samples[i];
-      const sections = a.sections.map((section, j) => sectionRegret(section, b.sections[j]));
-      const delta = b.noteScore - a.noteScore + sections.reduce((n, section) => n + section.loss, 0);
+// For each alternative rank, take the minimum legal bonus at our rank.
+// Tied tuples use the diagonal. Keep the original accumulation order.
+function exactLoss(left, right, songs, weight) {
+  let loss = 0;
+  const witness = [];
+  for (let s = 0; s < left.length; s++) {
+    const a = left[s].samples, b = right[s].samples;
+    const ordered = left[s].ordered && right[s].ordered;
+    let subtotal = 0, peak = -Infinity, sampleIndex = 0;
+    for (let i = 0; i < a.length; i++) {
+      let bonus = 0;
+      for (let j = 0; j < a[i].sections.length; j++) {
+        const x = a[i].sections[j], y = b[i].sections[j];
+        const cmp = compareOrders(x, y);
+        // With nonincreasing awards a weaker tuple can take last against
+        // first. Otherwise our minimum in a prefix is its final element.
+        if (ordered && cmp > 0) {
+          bonus += y.bonuses[0] - x.bonuses[x.bonuses.length - 1];
+          continue;
+        }
+        let best = -Infinity, min = Infinity;
+        for (let k = 0; k < x.bonuses.length; k++) {
+          const r = cmp > 0 ? x.bonuses.length - 1 - k : k;
+          min = !ordered && cmp ? Math.min(min, x.bonuses[r]) : x.bonuses[r];
+          best = Math.max(best, y.bonuses[r] - min);
+        }
+        bonus += best;
+      }
+      const delta = b[i].noteScore - a[i].noteScore + bonus;
       subtotal += delta;
-      if (!worstSample || delta > worstSample.delta) worstSample = { sampleIndex: i, delta, ranks: sections.map(section => section.ranks) };
+      if (delta > peak) { peak = delta; sampleIndex = i; }
     }
-    return { songIndex: s, meanLoss: subtotal / row.samples.length, worstSample };
-  });
+    const meanLoss = subtotal / a.length;
+    loss += meanLoss * songs[s].weight / weight;
+    witness.push({ songIndex: s, meanLoss, worstSample: { sampleIndex, delta: peak } });
+  }
+  return { loss, witness };
 }
 
 /** Each candidate has rows in the same song/sample/order sequence. Opponents
@@ -112,34 +144,56 @@ export function rankArenaCandidates(candidates, songs) {
 
 // For unchanged songs and samples, each incumbent already has its maximum
 // over all other incumbents. Only pairs involving a new team can change it.
-export function extendArenaRanking(previous, additions, songs) {
+export function extendArenaRanking(previous, additions, songs, cache = new WeakMap()) {
   const candidates = previous.concat(additions);
   if (!candidates.length) throw Error('没有完整可计算的候选队伍');
   const totalWeight = songs.reduce((sum, song) => sum + song.weight, 0);
   const aggregate = (candidate, fn) => candidate.songs.reduce((sum, row, s) =>
     sum + songs[s].weight / totalWeight * row.samples.reduce((n, sample) => n + fn(sample), 0) / row.samples.length, 0);
-  const losses = candidates.map(() => new Float64Array(candidates.length));
-  for (const [s, song] of songs.entries()) {
-    const rows = candidates.map(c => c.songs[s].samples);
-    for (let x = 0; x + 1 < rows.length; x++) {
-      const left = comparisonRows(rows[x]);
-      for (let y = Math.max(x + 1, previous.length); y < rows.length; y++) {
-        accumulatePair(left, rows[y], losses, x, y, song.weight, totalWeight);
-      }
+  const bounds = candidates.map(c => {
+    let rows = cache.get(c.songs);
+    if (!rows) {
+      rows = c.songs.map(row => songBounds(row.samples));
+      cache.set(c.songs, rows);
     }
-  }
+    return rows;
+  });
+  const upper = new Float64Array(candidates.length);
   const result = candidates.map((candidate, x) => {
     const incumbent = x < previous.length;
-    let worstLoss = incumbent ? candidate.worstLoss : 0, alternative = candidate;
-    for (let y = 0; y < candidates.length; y++) {
-      if (losses[x][y] > worstLoss) { worstLoss = losses[x][y]; alternative = candidates[y]; }
+    let worstLoss = incumbent ? candidate.worstLoss : 0, alternative = candidate, witness = [];
+    const start = incumbent ? previous.length : 0;
+    let first = -1;
+    for (let y = start; y < candidates.length; y++) {
+      if (x === y) continue;
+      upper[y] = upperLoss(bounds[x], bounds[y], songs, totalWeight);
+      if (upper[y] > worstLoss && (first < 0 || upper[y] > upper[first])) first = y;
+    }
+    if (first >= 0) {
+      // Establish a floor with the largest bound, but resolve exact ties
+      // in the original candidate order (including previous rounds).
+      const floor = exactLoss(bounds[x], bounds[first], songs, totalWeight);
+      for (let y = start; y < candidates.length; y++) {
+        if (x === y || upper[y] <= worstLoss || upper[y] < floor.loss) continue;
+        const pair = y === first ? floor : exactLoss(bounds[x], bounds[y], songs, totalWeight);
+        if (pair.loss > worstLoss) {
+          worstLoss = pair.loss;
+          witness = pair.witness;
+          alternative = candidates[y];
+        }
+      }
     }
     if (incumbent && alternative === candidate) return candidate;
-    return { ...candidate, worstLoss, alternativeId: alternative.id,
-      witness: alternative === candidate ? [] : lossWitness(candidate, alternative),
-      sameRankScore: aggregate(candidate, sample => sample.noteScore + sample.sections.reduce((sum, section) => sum + section.bonuses.at(-1), 0)),
-      firstRankScore: aggregate(candidate, sample => sample.noteScore + sample.sections.reduce((sum, section) => sum + section.bonuses[0], 0)),
-      noteScore: aggregate(candidate, sample => sample.noteScore)
+    // Only the first worst sample needs its first maximizing rank pair.
+    for (const { songIndex, worstSample } of witness) {
+      const left = candidate.songs[songIndex].samples[worstSample.sampleIndex];
+      const right = alternative.songs[songIndex].samples[worstSample.sampleIndex];
+      worstSample.ranks = left.sections.map((section, j) => sectionRegret(section, right.sections[j]).ranks);
+    }
+    return { ...candidate, worstLoss, alternativeId: alternative.id, witness,
+      sameRankScore: incumbent ? candidate.sameRankScore : aggregate(candidate, sample => sample.noteScore + sample.sections.reduce((sum, section) => sum + section.bonuses.at(-1), 0)),
+      firstRankScore: incumbent ? candidate.firstRankScore : aggregate(candidate, sample => sample.noteScore + sample.sections.reduce((sum, section) => sum + section.bonuses[0], 0)),
+      noteScore: incumbent ? candidate.noteScore : aggregate(candidate, sample => sample.noteScore)
     };
   });
   return result.sort((a, b) => a.worstLoss - b.worstLoss || b.sameRankScore - a.sameRankScore || a.id.localeCompare(b.id));

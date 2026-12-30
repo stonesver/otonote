@@ -34,13 +34,15 @@ export function compileGekisouEffects(rules, draft, dynamic = false, missions = 
         !definition._effectExecuteLimitCount && !definition._effectLimitCount &&
         programs._skillConditionGroup.empty && programs._skillReleaseConditionGroup.empty &&
         programs._effectExecuteLimitResetConditionGroup.empty;
-      // An entry/range trigger with static band eligibility can only
-      // change at the section boundaries. Cumulative updates still run.
-      const staticRange = !definition._activationTimeSecond &&
-        [11001, 12000, 12004, 12006, 2001, 3004].includes(definition._skillEffectType) &&
+      // Entry/range triggers with static eligibility only need boundary
+      // and expiry checks. Cumulative updates still run on every input.
+      const staticRange = (skill.missionType === 3
+        ? [13000, 13002, 4004, 2000, 2001].includes(definition._skillEffectType)
+        : !definition._activationTimeSecond && [11001, 12000, 12004, 12006, 2001, 3004].includes(definition._skillEffectType)) &&
         effect.conditions._skillTriggerConditionGroup.every(set => set.conditions.every(c =>
           c._isPositive && [7010, 7020].includes(c._conditionType))) &&
-        effect.conditions._skillConditionGroup.every(set => set.conditions.every(c => c._conditionType === 5000)) &&
+        effect.conditions._skillConditionGroup.every(set => set.conditions.every(c =>
+          c._conditionType === 5000 || skill.missionType === 3 && [3001, 4013].includes(c._conditionType))) &&
         [effect.conditions._skillReleaseConditionGroup, effect.conditions._effectExecuteLimitResetConditionGroup]
           .every(sets => sets.every(set => set.conditions.length && set.conditions.every(c => c._isPositive && c._conditionType === 7013)));
       const cumulativeProgram = compileGekisouCumulative(effect.cumulative, definition, rules.tables, unsupported);
@@ -155,8 +157,8 @@ export function advanceGekisouEffects(effects, ctx, maximumLife) {
   }
   for (let i = 0; i < effects.length; i++) {
     const e = effects[i];
-    if ((ctx.fixedCombo || ctx.skipIdleEffects) && !ctx.entering && ctx.frame < ctx.section.endFrame) {
-      if (e.staticRange) {
+    if ((ctx.fixedCombo || ctx.fixedJust || ctx.skipIdleEffects) && !ctx.entering && ctx.frame < ctx.section.endFrame) {
+      if (e.staticRange && (!e.executing || ctx.frame < e.endFrame)) {
         if (e.executing) e.operator.update?.(e, ctx);
         continue;
       }
@@ -182,7 +184,7 @@ export function advanceGekisouEffect(e, ctx, snapshot) {
   ctx.band = e.band; ctx.counters = e.counters;
   const expiring = e.executing && (ctx.closing || ctx.frame >= e.endFrame || e.operator.exhausted?.(e));
   const waiting = (!e.executing || expiring) && (e.operator.ready?.(e, ctx) ?? true);
-  if (e.hasIntervals && !ctx.closing && ctx.frame < ctx.section.settleFrame) {
+  if (e.hasIntervals && ctx.notes.length && !ctx.closing && ctx.frame < ctx.section.settleFrame) {
     const intervals = [...(waiting ? trigger.intervals : []), ...p._skillConditionGroup.intervals,
       ...(e.executing && !expiring ? p._skillReleaseConditionGroup.intervals : []), ...p._effectExecuteLimitResetConditionGroup.intervals];
     for (const c of new Map(intervals.map(c => [c.id, c])).values()) {

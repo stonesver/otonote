@@ -131,11 +131,13 @@ function groupScoreNotes(replay, commands, cacheSingles = false, delays) {
       group.groupNotes.push(note);
       continue;
     }
-    if (inside) groups[note.judgement] = group = { timeMs: note.timeMs, judgement: note.judgement, groupNotes: [note], scores: new Map() };
+    if (inside || cacheSingles && !note.comboChanges) {
+      group = { timeMs: note.timeMs, judgement: note.judgement, groupNotes: [note],
+        rate: NaN, score: 0, scores: null, bases: null };
+      if (inside) groups[note.judgement] = group;
+    }
     if (!frames.has(note.inputFrame)) frames.set(note.inputFrame, []);
-    frames.get(note.inputFrame).push(group ?? (cacheSingles && !note.comboChanges
-      ? { timeMs: note.timeMs, judgement: note.judgement, groupNotes: [note], scores: new Map() }
-      : note));
+    frames.get(note.inputFrame).push(group ?? note);
   }
   return [...frames];
 }

@@ -395,6 +395,25 @@ test('every sampled skill order matches full scoring across section boundaries a
   }
 });
 
+test('JUST keeps the earliest tied rival even when a later bound is larger', () => {
+  const songs = [{ weight: 1 }];
+  const team = (id, bonuses) => ({ id, songs: [{ samples: bonuses.map(row =>
+    ({ noteScore: 100, sections: [section(10, row)] })) }] });
+  const a = team('a', [[40, 10], [40, 10]]);
+  const b = team('b', [[60, 30], [40, 10]]);
+  // Same mission tuple forces equal ranks. C has much more spread across
+  // orders but its exact average gain over A is still only ten points.
+  const c = team('c', [[60, 0], [0, 10]]);
+  const expected = { songIndex: 0, meanLoss: 10, worstSample: { sampleIndex: 0, delta: 20, ranks: [[1, 1]] } };
+  const cache = new WeakMap();
+  const prior = extendArenaRanking([], [a, b], songs, cache);
+  for (const ranked of [rankArenaCandidates([a, b, c], songs), extendArenaRanking(prior, [c], songs, cache)]) {
+    const left = ranked.find(t => t.id === 'a');
+    assert.equal(left.alternativeId, 'b');
+    assert.deepEqual(left.witness, [expected]);
+  }
+});
+
 test('both loss directions and first tied witness match exhaustive rank pairs with nonmonotone bonuses', () => {
   const songs = [{ weight: 3 }, { weight: 2 }];
   const teams = Array.from({ length: 6 }, (_, x) => ({

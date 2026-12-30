@@ -62,6 +62,53 @@ test('skill constraints and preference seeds reach lower-power eligible cards an
   assert.notEqual(constrained.inputHash, (await searchArenaTeams({ rules, stage, songs: songsOf(chart), cardScope: 'reference' })).inputHash);
 });
 
+test('JUST keeps the window support when a lower-power member improves the same slot', async () => {
+  const { rules, chart } = fixture({ copies: 0, missions: stage.missions });
+  const { MemberCard, SupportCard } = rules.tables;
+  // Both upgrades cost power. Requiring either card alone leaves its
+  // higher-power partner in place, missing the count + window pairing.
+  MemberCard[1]._gekisouSkillID = 1;
+  MemberCard.push({ ...MemberCard[1], _id: 6, _performancePowerMax: 6800, _gekisouSkillID: 2 });
+  SupportCard.push({ ...SupportCard[1], _id: 6, _performancePowerMax: 100, _gekisouSupportSkillId01: 51 });
+  MemberCard.push({ ...MemberCard[3], _id: 7, _gekisouSkillID: 3 }); // A second counter would exceed the limit.
+  const input = { rules, stage, songs: songsOf(chart), cardScope: 'reference',
+    performanceScenario: { profile: 'steady', timingSpreadMs: 20 },
+    skillPreferences: { preference: 'count', limits: { member: { count: { max: 1 } } } } };
+  const report = await searchArenaTeams(input), winner = report.candidates[0];
+  assert.ok(winner.draft.slots.some(s => s.memberCardId === 'member-card-6' && s.supportCardId === 'support-card-6'));
+  assert.ok(report.candidates.every(c => !c.draft.slots.some(s => s.memberCardId === 'member-card-7')));
+  assert.equal(report.preferredCandidateId, winner.id);
+
+  const draft = structuredClone(winner.draft);
+  draft.slots.find(s => s.memberCardId === 'member-card-6').memberCardId = 'member-card-2';
+  const locked = await searchArenaTeams({ ...input, fixedTeam: true, comparisonTeam: { draft } });
+  assert.equal(locked.candidates.length, 1);
+  assert.deepEqual(locked.candidates[0].draft.slots, draft.slots);
+  const original = locked.candidates[0].songs[0], improved = winner.songs[0];
+  assert.ok(improved.power < original.power);
+  assert.ok(improved.samples[0].sections.every((s, i) => s.just > original.samples[0].sections[i].just));
+});
+
+test('JUST checks every unused mission support in each slot of the final recommendation', async () => {
+  const { rules, chart } = fixture({ copies: 0, missions: stage.missions });
+  const { SupportCard } = rules.tables;
+  SupportCard.push({ ...SupportCard[0], _id: 6 }, { ...SupportCard[1], _id: 7 });
+  const skills = [51, 51, 76, 76, 13, 13, 13];
+  SupportCard.forEach((card, i) => { card._gekisouSupportSkillId01 = skills[i]; });
+  const { candidates } = await searchArenaTeams({ rules, stage, songs: songsOf(chart), cardScope: 'reference' });
+  const best = candidates[0].draft.slots;
+  const lineups = new Set(candidates.map(c => JSON.stringify(c.draft.slots)));
+  assert.equal(lineups.size, candidates.length);
+  for (const card of SupportCard) {
+    const supportCardId = `support-card-${card._id}`;
+    if (best.some(s => s.supportCardId === supportCardId)) continue;
+    for (const i of best.keys()) {
+      const slots = best.with(i, { ...best[i], supportCardId });
+      assert.ok(lineups.has(JSON.stringify(slots)), `missing ${supportCardId} in slot ${i}`);
+    }
+  }
+});
+
 test('overlapping member/support quantity bounds agree with a full small matching oracle', async () => {
   const members = ['m1', 'm1b', 'm2', 'm2b', 'm3', 'm4', 'm5'], supports = ['s1', 's2', 's3', 's4', 's5', 's6'];
   const tags = { m1: ['window'], m1b: ['count'], m2: ['window', 'count'], m2b: [], m3: ['count'], m4: [], m5: [],

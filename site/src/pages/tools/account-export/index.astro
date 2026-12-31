@@ -9,11 +9,11 @@ const links = [
   <section class="content-shell export-guide-page">
     <section class="ui-sheet export-hero-card">
       <div class="export-hero-copy">
-        <h2>本地养成导出工具</h2>
-        <p>本地读取游戏养成并生成 JSON 文件，再导入至「我的养成」供全站配队与算分工具共用。</p>
+        <h2>本地个人数据导出工具</h2>
+        <p>在自己的电脑上读取并导出 JSON，回到「账号同步中心」导入。旧版下载包支持养成，多项导出需使用带项目选择的版本。</p>
       </div>
       <div class="export-actions">
-        <button type="button" class="ui-btn-soft" data-account-hub-open data-account-hub-services="growth" aria-haspopup="dialog">直接使用网页账号同步</button>
+        <button type="button" class="ui-btn-soft" data-account-hub-open data-account-hub-services="growth" aria-haspopup="dialog">打开账号同步中心</button>
         {links.map(link => (
           <a href={link.url} target="_blank" rel="noopener noreferrer" class={link.primary ? 'ui-btn-primary' : 'ui-btn-outline'}>
             {link.label}
@@ -34,14 +34,14 @@ const links = [
         <span class="export-step-num" aria-hidden="true">2</span>
         <div>
           <strong>选择区服并导出 JSON</strong>
-          <p>选择账号所属区服（港澳台、EN 或韩服），输入 BHK 邮箱、密码，读取后下载养成 JSON。该区服须已有角色。</p>
+          <p>选择账号所属区服（港澳台、EN 或韩服），该区服须已有角色。选择导出项目，输入 BHK 邮箱和密码，读取后下载 JSON。若选择激奏排名，在激奏舞台打开「我的排名」查看赛季和乐队编号。</p>
         </div>
       </li>
       <li class="ui-subsheet">
         <span class="export-step-num" aria-hidden="true">3</span>
         <div>
-          <strong>在网站导入并保存养成</strong>
-          <p>回到网站选择同一区服，在配卡工具「我的卡库 · 从游戏导入我的养成」选择 JSON，预览后应用。</p>
+          <strong>在网站核对导入结果</strong>
+          <p>回到网站选择同一区服，在「账号同步中心 → 本地文件导入」选择 JSON。养成需预览后保存，抽卡记录和本人排名仅供本次查看。</p>
         </div>
       </li>
     </ol>

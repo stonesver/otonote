@@ -163,6 +163,11 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
     syncAbort?.abort();
   }
 
+  /**
+   * @param {{serverId: string | null, account: string, password: string, services?: string[],
+   *   arenaScope?: {seasonId?: string, bandId?: string} | null,
+   *   onProgress?: (step: {label: string, index: number, total: number, status: string}) => void}} options
+   */
   async function syncSelected({ serverId, account, password, services = [], arenaScope = null, onProgress = () => {} }) {
     let userAccount = typeof account === 'string' ? account.trim() : '';
     let userPassword = typeof password === 'string' ? password : '';
@@ -198,7 +203,9 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
 
     busy = true;
     const controller = (syncAbort = new AbortController());
+    /** @type {Record<string, unknown>} */
     const results = {};
+    /** @type {Record<string, string>} */
     const errors = {};
     let nonceExpired = false;
     let abortedReason = null;

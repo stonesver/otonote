@@ -181,6 +181,18 @@ class GrowthWebTests(unittest.TestCase):
         self.assertNotIn('Access-Control-Allow-Origin',headers)
         self.assertEqual(self.request(body=json.dumps({'account':'a','password':'b','url':'https://evil.invalid'}))[0],400)
 
+    def test_public_login_state_is_live_even_with_cached_game_status(self):
+        self.server.game_status = GameServiceStatus(lambda *_: {'status':'no_maintenance_signal'})
+        with patch.object(FakeSdk, 'login') as login:
+            for action, expected in [('pause','paused'), ('resume','available')]:
+                self.server.guard.command(action)
+                data = json.loads(self.request('status', method='GET')[2])
+                self.assertEqual(data['loginStatus'], expected)
+                self.assertEqual(set(data), {'schemaVersion','servers','checkedAt','validUntil','loginStatus'})
+            self.server.guard.path.unlink()
+            self.assertEqual(json.loads(self.request('status', method='GET')[2])['loginStatus'], 'unavailable')
+            login.assert_not_called()
+
     def test_maintenance_is_public_but_blocks_both_reads_before_sdk_login(self):
         self.server.game_status = GameServiceStatus(lambda server, version: {
             'status': 'maintenance', 'source': 'official_game_response',

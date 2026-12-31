@@ -69,7 +69,8 @@ function pointPace({points, observedAt, expiresAt, history}, data, event, now, {
   result.hourly = Math.round(rate);
   result.minutes = Math.round(elapsed / 60_000);
   if (combined) result.refreshedAt = last.time;
-  if (!rate || !fresh || now - last.time > 2 * HOUR || data.status !== 'available' || data.eventState === 'ended'
+  if (!rate || !fresh || data.forecastsPaused || Date.parse(data.expiresAt) <= now
+      || now - last.time > 2 * HOUR || data.status !== 'available' || data.eventState === 'ended'
       || rankingEventState(event, now) !== 'active') return result;
   const end = eventTimestamp(event.endAt, event.edition, event.timeZone);
   if (!end || end <= now) return result;
@@ -152,7 +153,7 @@ export function showPointSummary(host, data, event, en) {
         ? `${fmt(next - points)} PT to the next goal of ${fmt(next)}`
         : `下一档 ${fmt(next)}，还差 ${fmt(next - points)} PT`);
     }
-    const waiting = !jp && fresh && progress.projectedFinal == null && data.eventState !== 'ended'
+    const waiting = !jp && fresh && !data.forecastsPaused && progress.projectedFinal == null && data.eventState !== 'ended'
       && rankingEventState(event, now) === 'active';
     if (hourly != null || waiting) {
       const pace = add(section, 'div', '');

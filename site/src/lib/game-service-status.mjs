@@ -1,5 +1,27 @@
 import {GAME_SERVERS, currentServerContext} from './game-servers.mjs';
 
+let loginStatus = 'checking';
+let maintenance = {};
+export function loginRestriction(serverId) {
+  if (serverId === 'jp') return null;
+  if (maintenance[serverId]) return 'maintenance';
+  return loginStatus === 'available' ? null : loginStatus;
+}
+
+export function loginNotice(status, en = false) {
+  if (status === 'paused') return en ? 'Online sign-in is paused.' : '本站登录服务已暂停。';
+  if (status === 'checking') return en ? 'Checking sign-in availability…' : '正在检查登录服务…';
+  return en ? 'Online sign-in is unavailable.' : '本站登录服务暂不可用。';
+}
+
+export function snapshotAge(observedAt, now, en) {
+  const minutes = Math.floor((now - Date.parse(observedAt)) / 60000);
+  if (!(minutes >= 0)) return '';
+  const [n, unit] = minutes >= 1440 ? [Math.floor(minutes/1440), en?'d':'天']
+    : minutes >= 60 ? [Math.floor(minutes/60), en?'h':'小时'] : [minutes,en?'min':'分钟'];
+  return en ? `${n} ${unit} ago` : `${n} ${unit}前`;
+}
+
 export function maintenanceNotice(observation, locale = 'zh', now = Date.now()) {
   if (observation?.status !== 'maintenance') return '';
   const en = locale === 'en';
@@ -51,6 +73,11 @@ export function installGameServiceNotice(root) {
     let context;
     try { context = currentServerContext(); } catch { root.hidden = true; return; }
     const rows = maintenanceStatusRows(observations, {...context, locale:root.dataset.locale});
+    if (context.region === 'global' && !rows.length && ['paused','unavailable'].includes(loginStatus)) {
+      const en = root.dataset.locale === 'en';
+      rows.push({title:loginNotice(loginStatus,en),timing:en
+        ? 'Local imports and saved rankings remain available.' : '仍可导入本地文件、查看已采集榜单。'});
+    }
     root.hidden = !rows.length;
     const signature = JSON.stringify(rows);
     if (signature === rendered) return;
@@ -68,12 +95,14 @@ export function installGameServiceNotice(root) {
 
 function watchGameServiceStatus(onChange, {fetcher = globalThis.fetch} = {}) {
   let disposed = false, suspended = false, inFlight = false, resumePending = false, timer, controller;
-  let observations = {};
+  maintenance = {};
+  loginStatus = 'checking';
   const events = new AbortController();
   const publish = data => {
-    observations = retainMaintenance(observations, data.servers);
-    onChange(observations);
-    window.dispatchEvent(new CustomEvent('game-service-status-change', {detail:data}));
+    maintenance = retainMaintenance(maintenance, data.servers);
+    if (data.loginStatus !== 'checking') loginStatus = data.loginStatus ?? 'available';
+    onChange(maintenance);
+    window.dispatchEvent(new CustomEvent('game-service-status-change', {detail:{...data,loginStatus}}));
   };
   const refresh = async () => {
     if (disposed || suspended || document.hidden || inFlight) return;
@@ -91,7 +120,7 @@ function watchGameServiceStatus(onChange, {fetcher = globalThis.fetch} = {}) {
           || !Number.isFinite(Date.parse(data.validUntil))) throw Error();
       if (!disposed) publish(data);
     } catch {
-      if (!disposed) publish({servers:{}});
+      if (!disposed && request.signal.reason !== 'hidden') publish({servers:{},loginStatus:'unavailable'});
     } finally {
       clearTimeout(timeout);
       inFlight = false;
@@ -101,7 +130,7 @@ function watchGameServiceStatus(onChange, {fetcher = globalThis.fetch} = {}) {
     }
   };
   const stop = () => { disposed=true; clearTimeout(timer); controller?.abort(); events.abort(); };
-  const pause = () => { clearTimeout(timer); controller?.abort(); };
+  const pause = () => { clearTimeout(timer); controller?.abort('hidden'); };
   const resume = () => {
     if (inFlight) resumePending ||= controller.signal.aborted;
     else refresh();

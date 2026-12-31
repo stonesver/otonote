@@ -2,7 +2,7 @@
 
 ## 边界
 
-不提供跨请求登录会话。本功能只缓存三服公共维护状态，不持有跨请求的玩家密码、令牌或登录状态。养成与抽卡继续每次查询独立认证。
+公共状态只缓存三服维护信号。网页同步每次提交独立认证，同次勾选多项时共用一次登录。榜单常驻进程的专用会话与玩家请求隔离。
 
 状态来源是官方公开 `app.masterdata.MasterdataService/Version`，仅向 `tools/game_service_status.py` 中固定的三服主机发空请求，携带客户端版本与平台。没有账号探针，不使用 SDK 登录。公开发现成功不代表账号服务可用。
 
@@ -15,6 +15,7 @@
 ```json
 {
   "schemaVersion": 1,
+  "loginStatus": "paused",
   "checkedAt": "2026-10-18T05:24:31+00:00",
   "validUntil": "2026-10-18T05:25:31+00:00",
   "servers": {
@@ -39,6 +40,12 @@
 | `maintenance` | 官方明确返回总维护信号 |
 | `no_maintenance_signal` | 公开 Version 请求成功；不证明账号登录成功 |
 | `unknown` | 网络失败、超时、版本协商失败或无法识别的响应 |
+
+顶层 `loginStatus` 来自[共享登录控制](../runbooks/login-diagnostics.md)，与各服官方维护信号独立。公开接口不返回熔断原因、计数、操作记录或内部版本。每次响应单独读取，不随维护快照缓存。
+
+- `available` 表示本地控制允许登录，不能证明上游可用。`paused` 表示已暂停。`unavailable` 表示无法读取控制状态。锁忙时返回 `checking`，页面保持上一次判断，避免将进行中的请求误报为熔断。
+- 网关不可达或响应过期时提示服务暂不可用。暂停或不可用时，账号同步中心清除连接凭证并停用提交，保留本地 JSON 导入。恢复后需要手动重新检查连接，页面不会重放同步请求。若所选服处于官方维护，公共状态条优先展示维护时间。
+- `capabilities` 在共享控制暂停或不可用时分别返回 503 和 `login_paused` 或 `login_control_unavailable`，不发放 nonce。
 
 `capabilities` 额外携带所选区服 `gameStatus`（缺省港澳台），`enabled` 继续只描述本站网关入口。账号读取已扩展到三服，详见 [三服读取说明](account-reads.md)。维护时养成和抽卡返回 `503`、`error: game_maintenance` 与 `Retry-After: 60`，在发现和 SDK 登录前停止。若维护开始于预检查之后，原有只读 RPC 也会识别相同信号并返回维护错误。
 

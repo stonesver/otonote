@@ -173,6 +173,64 @@ class AdminAnalyticsTest(unittest.TestCase):
         with TestClient(create_admin(self.admin_config(True)),base_url='http://127.0.0.1:18080') as client:
             self.assertEqual(client.post('/api/nodes/node/tasks',json={}).status_code,403)
 
+    def test_login_control_is_opt_in_and_read_only_by_default(self):
+        from tests.login_fixture import login_guard
+        guard = login_guard(self)
+        cfg = self.admin_config()
+        url = '/api/login-control/test'
+        headers = {'X-Admin-User':'owner@example.com', 'X-Admin-Proxy':'p'*40,
+                   'Origin':cfg['origin'], 'X-OurNotes-Request':'1'}
+        with TestClient(create_admin(cfg), base_url=cfg['origin']) as client:
+            self.assertEqual(client.get(url, headers=headers).json(), {'status':'unconfigured'})
+        self.site['loginControl'] = {'directory': str(guard.directory)}
+        with TestClient(create_admin(cfg), base_url=cfg['origin']) as client:
+            self.assertNotIn('loginControl', client.get('/api/config', headers=headers).text)
+            self.assertFalse(client.get(url, headers=headers).json()['canWrite'])
+            self.assertEqual(client.post(url, headers=headers, json={'action':'pause','generation':1}).status_code, 403)
+        self.site['loginControl']['users'] = ['unauthorized']
+        with self.assertRaisesRegex(ValueError, 'explicit administrators'):
+            create_admin(cfg)
+
+    def test_login_controls_are_private_versioned_and_never_authenticate(self):
+        from tests.login_fixture import login_guard
+        guard = login_guard(self)
+        cfg = self.admin_config()
+        cfg['auth']['users'].append('reader')
+        self.site['loginControl'] = {'directory': str(guard.directory), 'users': ['owner@example.com']}
+        url = '/api/login-control/test'
+        headers = {'X-Admin-User':'owner@example.com', 'X-Admin-Proxy':'p'*40,
+                   'Origin':cfg['origin'], 'X-OurNotes-Request':'1'}
+        with TestClient(create_admin(cfg), base_url=cfg['origin']) as client:
+            self.assertEqual(client.get(url).status_code, 401)
+            response = client.get(url, headers=headers)
+            self.assertNotIn(str(guard.directory), response.text)
+            self.assertNotIn('starts', response.json()['data'])
+            pause = {'action':'pause', 'generation':response.json()['data']['generation']}
+            reader = dict(headers, **{'X-Admin-User':'reader'})
+            self.assertFalse(client.get(url, headers=reader).json()['canWrite'])
+            self.assertEqual(client.post(url, headers=reader, json=pause).status_code, 403)
+            self.assertEqual(client.post(url, headers=dict(headers, Origin='https://example.invalid'), json=pause).status_code, 403)
+            for extra in ({'action':'init'}, {'actor':'owner'}, {'generation':True}):
+                self.assertEqual(client.post(url, headers=headers, json=pause|extra).status_code, 400)
+            with guard.locked():
+                self.assertEqual(client.post(url, headers=headers, json=pause).status_code, 503)
+            result = client.post(url, headers=headers, json=pause).json()['data']
+            self.assertTrue(result['paused'])
+            resume = {'action':'resume', 'generation':result['generation']}
+            guard.command('pause')
+            self.assertEqual(client.post(url, headers=headers, json=resume).status_code, 409)
+            self.assertTrue(guard.read()['paused'])
+            resume['generation'] = guard.read()['generation']
+            result = client.post(url, headers=headers, json=resume).json()['data']
+            self.assertEqual(result['actions'][-1]['action'], 'resume')
+            self.assertFalse(result['paused'])
+            self.assertEqual(guard.read()['counts'], {})
+            guard.path.unlink()
+            self.assertEqual(client.get(url, headers=headers).json()['status'], 'unavailable')
+            self.assertEqual(client.post(url, headers=headers, json=resume).status_code, 503)
+        with TestClient(create_admin(self.admin_config(True)), base_url=cfg['origin']) as client:
+            self.assertEqual(client.post(url, headers=headers, json=pause).status_code, 403)
+
     def test_admin_never_substitutes_run_for_check_or_retries_uncertain_submission(self):
         calls=[]
         def transport(*args):calls.append(args);raise OSError('offline')

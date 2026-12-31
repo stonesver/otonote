@@ -3,6 +3,7 @@ import {restoreServerLabels} from './server-label.mjs';
 import {GAME_SERVERS,resolveServer} from './game-servers.mjs';
 import {arenaContext,arenaIdentity,arenaParams,baseAP,validateArena,intervalState,arenaTime,arenaBandPreviews} from './arena-context.mjs';
 import {createPopulationClient,populationView} from './arena-population.mjs';
+import {loginRestriction} from './game-service-status.mjs';
 import {installArenaPersonal} from './arena-personal.mjs';
 import {arenaRankGroups} from './arena-reference.mjs';
 import {createArenaRankingScroll,patchArenaRankings} from './arena-ranking-scroll.mjs';
@@ -58,7 +59,10 @@ export async function installArenaPage(root, {clock=()=>Date.now()} = {}) {
   if(open)section.querySelector('details').open=true;
  }
  const personal=installArenaPersonal(root,{getData:()=>data,getContext:()=>context,t,time,onClose:()=>rankingScroll?.observe()});
- const rankingClient=createArenaRankingClient({now:clock,onChange:renderRankings,live:true});
+ const rankingClient=createArenaRankingClient({now:clock,onChange:renderRankings,live:true,restriction:loginRestriction(context?.serverId)});
+ const updateLogin=()=>rankingClient.setRestriction(loginRestriction(context?.serverId));
+ window.addEventListener('game-service-status-change',updateLogin);
+ document.addEventListener('ournotes:shell-dispose',()=>window.removeEventListener('game-service-status-change',updateLogin),{once:true});
  function renderRankings(state=rankingClient.getState()) {
   const section=body.querySelector('[data-arena-rankings]');if(!section)return;
   const server=GAME_SERVERS.find(s=>s.id===context?.serverId);
@@ -286,7 +290,7 @@ export async function installArenaPage(root, {clock=()=>Date.now()} = {}) {
   restoreServerLabels(document,GAME_SERVERS);
   if(!handoff){
     const scope={serverId:context.serverId,seasonId:context.season?.id??null,bandId:context.league?.bandId??null};
-    personal.select(scope);population.select(scope);rankingClient.select({...scope,...(query().has('rank')?{rank:Number(query().get('rank')),end:Number(query().get('end')??query().get('rank'))}:{})});
+    personal.select(scope);population.select(scope);updateLogin();rankingClient.select({...scope,...(query().has('rank')?{rank:Number(query().get('rank')),end:Number(query().get('end')??query().get('rank'))}:{})});
     const teaserEl=body.querySelector('[data-arena-teaser]');
     if(teaserEl)scheduleArenaTeaser(teaserEl,scope);
   }
@@ -376,7 +380,7 @@ export async function installArenaPage(root, {clock=()=>Date.now()} = {}) {
   if(handoff&&query().has('context')&&!anchor.dataset.gameServer)params.set('context',query().get('context'));
   anchor.href=url.pathname+'?'+params;
  },{capture:true});
- document.addEventListener('astro:before-swap',()=>{clearCopyFeedback();rankingClient.destroy();rankingScroll.destroy();population.destroy();},{once:true});
+ document.addEventListener('astro:before-swap',()=>{clearCopyFeedback();window.removeEventListener('game-service-status-change',updateLogin);rankingClient.destroy();rankingScroll.destroy();population.destroy();},{once:true});
  window.addEventListener('pageshow',()=>{clearCopyFeedback();});
  window.addEventListener('popstate',()=>{clearCopyFeedback();generation++;initialViewHandled=false;if(referenceDialog.open){restoreReferenceFocus=false;referenceDialog.close();}render();});
  async function refresh(manual=false){

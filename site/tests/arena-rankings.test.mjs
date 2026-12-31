@@ -114,3 +114,30 @@ test('initial, appended and quiet pages request 50 records, with the official 10
  assert.equal(urls[1].searchParams.get('cursor'),'next');
  assert.deepEqual(client.getState().entries.map(r=>r.playerId),['p1','p2']);
 });
+
+test('a pause keeps stale snapshots readable, blocks live URLs and never retries a range on recovery',async()=>{
+ const calls=[],now=Date.parse('2026-10-29T03:00:00Z');
+ const client=createArenaRankingClient({live:true,restriction:'paused',now:()=>now,
+  fetcher:async url=>{calls.push(url);return response(payload());}});
+ client.select(scope);await tick();
+ const state=client.getState();
+ assert.equal(state.status,'stale');assert.equal(state.entries.length,1);
+ const html=arenaRankingsView({state,now,t:zh=>zh,time:x=>x});
+ assert.match(html,/2 小时前/);assert.match(html,/实时查询暂停/);assert.doesNotMatch(html,/data-arena-rank-form/);
+ assert.match(calls[0],/arena-rankings\?/);
+ client.select({...scope,rank:9000,end:9001});await client.check();await client.reload();
+ assert.equal(client.getState().status,'lookup-paused');
+ client.setRestriction(null);await client.check();
+ assert.equal(calls.length,1);
+ await client.reload();
+ assert.match(calls[1],/arena-rankings-live/);
+});
+
+test('a late live response cannot replace the paused state',async()=>{
+ let resolve;
+ const client=createArenaRankingClient({live:true,fetcher:()=>new Promise(done=>{resolve=done;})});
+ client.select({...scope,rank:1});client.setRestriction('unavailable');
+ resolve(response(payload()));await tick();
+ assert.equal(client.getState().status,'lookup-paused');
+ assert.equal(client.getState().data,null);
+});

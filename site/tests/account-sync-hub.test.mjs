@@ -179,3 +179,41 @@ test('sync stops after a circuit break and never falls back to separate logins',
   const legacy = createAccountSyncClient({ fetcher: async () => jsonResponse({ enabled: true, nonce: 'n' }) });
   assert.equal((await legacy.checkCapabilities('global-hmt')).ok, false);
 });
+
+test('a guard pause revokes the open form even when public game probes recover',async()=>{
+  const calls=[];
+  const client=createAccountSyncClient({fetcher:async url=>{
+    calls.push(url);
+    return jsonResponse({enabled:true,batchSync:true,nonce:'simulated',serverId:'global-en'});
+  }});
+  await client.checkCapabilities('global-en');
+  const status=client.applyGameStatus({status:'no_maintenance_signal'},'paused');
+  assert.equal(status.blocked,true);
+  assert.match(status.message,/暂停/);
+  client.applyGameStatus({status:'no_maintenance_signal'},'available');
+  assert.equal(client.getState().nonce,null);
+  await assert.rejects(client.syncSelected({serverId:'global-en',services:['growth']}),/失效/);
+  assert.equal(calls.length,1);
+  await client.checkCapabilities('global-en');
+  assert.equal(client.applyGameStatus({status:'unknown'},'unavailable').blocked,true);
+  assert.equal(client.getState().nonce,null);
+});
+
+test('paused and offline capability checks are distinguished without submitting credentials',async()=>{
+  for(const [body,reason] of [[{error:'login_paused'},'paused'],[{error:'login_control_unavailable'},'unavailable']]){
+    const client=createAccountSyncClient({fetcher:async()=>jsonResponse(body,503)});
+    const result=await client.checkCapabilities('global-en');
+    assert.equal(result.reason,reason);
+    assert.equal(client.getState().nonce,null);
+  }
+});
+
+test('a pause during a capability check prevents a late success from opening the form',async()=>{
+  let finish;
+  const client=createAccountSyncClient({fetcher:()=>new Promise(resolve=>{finish=resolve;})});
+  const checking=client.checkCapabilities('global-en');
+  client.applyGameStatus(null,'paused');
+  finish(jsonResponse({enabled:true,batchSync:true,nonce:'simulated'}));
+  assert.equal((await checking).reason,'aborted');
+  assert.equal(client.getState().nonce,null);
+});

@@ -3,16 +3,55 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from tools.growth_login import LoginError
+from tools.global_game_config import GLOBAL_SERVERS
 
 DEFAULT_DIR = Path('/run/login-control')
 SOURCES = ('web', 'event', 'finalize', 'arena', 'population', 'live')
 LIMIT = 24  # Share the gateway's rolling minute budget with every SDK caller.
+SDK_ERROR = re.compile(r'sdk_(?:service_-?\d{1,10}|http_\d{3}|network_or_tls_error|response_too_large|operation_refused)')
+REASONS = ('initial', 'manual', 'interrupted', 'sdk_service_800000', 'sdk_http_429',
+           'rate_limited', 'verification_required')
+
+
+def record(state, key, now):
+    """Minute aggregates share the guard's atomic write. Never retain individual requests."""
+    minute = int(now // 60)
+    state.setdefault('metricsSince', int(now))
+    history = state.setdefault('minutes', {})
+    if str(minute) not in history:
+        history = state['minutes'] = {k: v for k, v in history.items() if int(k) > minute - 1440}
+    bucket = history.setdefault(str(minute), {})
+    bucket[key] = bucket.get(key, 0) + 1
+
+
+def diagnostics(state):
+    now = int(time.time())
+    result = {k: state.get(k) for k in ('generation', 'paused', 'changedAt', 'lastSuccessAt', 'metricsSince')}
+    result['reason'] = state.get('reason') if state.get('reason') in REASONS else 'unknown'
+    result['source'] = state.get('source') if state.get('source') in (*SOURCES, 'operator') else 'unknown'
+    result['generatedAt'] = now
+    result['actions'] = state.get('actions', [])
+    for minutes, label in ((60, 'hour'), (1440, 'day')):
+        totals = {}
+        for minute, bucket in state.get('minutes', {}).items():
+            if now // 60 - minutes < int(minute) <= now // 60:
+                for key, value in bucket.items():
+                    totals[key] = totals.get(key, 0) + value
+        result[label] = {
+            'attempts': {source: totals.get(source, 0) for source in SOURCES},
+            'successes': totals.get('success', 0),
+            'errors': {k: v for k, v in totals.items() if k == 'other' or SDK_ERROR.fullmatch(k)},
+            'regions': {server: {kind: totals.get(f'{kind}:{server}', 0)
+                                 for kind in ('created', 'reused', 'invalidated')} for server in GLOBAL_SERVERS},
+        }
+    return result
 
 
 class LoginGuard:
@@ -21,10 +60,11 @@ class LoginGuard:
         self.path = self.directory / 'state.json'
 
     @contextmanager
-    def locked(self):
+    def locked(self, *, read_only=False, wait=True):
         try:
-            with (self.directory / 'control.lock').open('a') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+            with (self.directory / 'control.lock').open('r' if read_only else 'a') as lock:
+                mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
+                fcntl.flock(lock, mode if wait else mode | fcntl.LOCK_NB)
                 yield
         except OSError:
             raise LoginError('login_control_unavailable') from None
@@ -60,23 +100,48 @@ class LoginGuard:
             finally:
                 Path(f.name).unlink(missing_ok=True)
 
-    def command(self, action):
-        with self.locked():
+    def public_status(self):
+        # Never queue public polls behind an SDK call or report its in-flight
+        # crash marker as a confirmed pause.
+        try:
+            with (self.directory / 'control.lock').open('r') as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return 'paused' if self.read()['paused'] else 'available'
+        except BlockingIOError:
+            return 'checking'
+        except (OSError, LoginError):
+            return 'unavailable'
+
+    def command(self, action, *, expected_generation=None):
+        # A dashboard write must not queue behind SDK calls and execute after a browser timeout.
+        with self.locked(read_only=action == 'status', wait=expected_generation is None):
             if action == 'init':
                 os.chmod(self.directory / 'control.lock', 0o660)
                 if self.path.exists():
                     raise LoginError('login_control_already_initialized')
-                state = dict(paused=True, generation=0, counts={}, starts=[], reason='initial')
+                state = dict(paused=True, generation=0, counts={}, starts=[], reason='initial',
+                             metricsSince=int(time.time()))
             else:
                 state = self.read()
                 if action == 'status':
                     return state
                 if action not in ('pause', 'resume'):
                     raise ValueError('invalid_login_command')
+                if expected_generation is not None and (
+                        state['generation'] != expected_generation or state['paused'] == (action == 'pause')):
+                    raise LoginError('login_control_changed')
                 state.update(paused=action == 'pause', reason='manual', generation=state['generation'] + 1)
             state.update(changedAt=int(time.time()), source='operator')
+            state['actions'] = (state.get('actions', []) + [
+                {'action': action, 'at': state['changedAt'], 'generation': state['generation']}])[-20:]
             self.save(state)
             return state
+
+    def session_event(self, kind, server):
+        with self.locked():
+            state = self.read()
+            record(state, f'{kind}:{server}', time.time())
+            self.save(state)
 
     def available(self):
         with self.locked():
@@ -103,18 +168,22 @@ class LoginGuard:
             state['starts'].append(now)
             counts = state['counts']
             counts[source] = counts.get(source, 0) + 1
+            record(state, source, now)
             # A crash or a failed final write must not leave admission open.
             self.save(dict(state, paused=True, reason='interrupted', source=source, changedAt=int(now)))
             try:
                 identity = sdk.login(account, password)
             except LoginError as exc:
                 code = str(exc)
+                record(state, code if SDK_ERROR.fullmatch(code) else 'other', now)
                 reason = getattr(exc, 'reason', None)
                 if code in ('sdk_service_800000', 'sdk_http_429') or reason in ('rate_limited', 'verification_required'):
                     state.update(paused=True, reason=reason if reason in ('rate_limited', 'verification_required') else code,
                                  source=source, changedAt=int(time.time()), generation=state['generation'] + 1)
                 self.save(state)
                 raise
+            record(state, 'success', now)
+            state['lastSuccessAt'] = int(time.time())
             self.save(state)
             return identity, state['generation']
 
@@ -124,4 +193,6 @@ if __name__ == '__main__':
     parser.add_argument('action', choices=('init', 'status', 'pause', 'resume'))
     parser.add_argument('--directory', type=Path, default=DEFAULT_DIR)
     args = parser.parse_args()
-    print(json.dumps(LoginGuard(args.directory).command(args.action)))
+    result = LoginGuard(args.directory).command(args.action)
+    result.pop('minutes', None)
+    print(json.dumps(result))

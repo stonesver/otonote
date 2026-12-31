@@ -98,7 +98,7 @@ test('two confirmed refreshes drive the milestone ETA and uncapped final total',
   const cleared = serverProgress(data, {...event,pointGoals:[8e9]}, capture);
   assert.equal(cleared.eta, undefined);
   assert.equal(cleared.projectedFinal, summary.projectedFinal);
-  for (const override of [{status:'stale'}, {isFinal:true}, {eventState:'ended'}, {globalProgress:undefined},
+  for (const override of [{forecastsPaused:true}, {status:'stale'}, {isFinal:true}, {eventState:'ended'}, {globalProgress:undefined},
     {globalProgress:{...globalProgress, history:globalProgress.history.slice(-1)}},
     {globalProgress:{...globalProgress, history:globalProgress.history.slice(-2)}},
     {globalProgress:{...globalProgress, history:[{observedAt:stamp(-10),points:8e9,refreshed:true}, globalProgress.history.at(-1)]}}]) {
@@ -155,7 +155,7 @@ test('each local cutoff uses its own recent measurements even when three-server 
   assert.equal(rows[2].hourly, 0);
   assert.equal(rows[3].hourly, undefined); // The only two readings are four minutes apart.
   assert.ok(rows.slice(1).every(row => row.projectedFinal == null));
-  for (const override of [{status:'stale'}, {expiresAt:stamp(0)}, {isFinal:true}, {eventState:'ended'},
+  for (const override of [{forecastsPaused:true}, {status:'stale'}, {expiresAt:stamp(0)}, {isFinal:true}, {eventState:'ended'},
     {cutoffHistory:undefined}, {cutoffHistory:cutoffHistory.slice(0,-1)}]) {
     assert.equal(cutoffProgress({...data,...override}, event, now)[0].projectedFinal, undefined);
   }

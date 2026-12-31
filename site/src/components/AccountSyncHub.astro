@@ -130,7 +130,7 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
         <article class="account-hub-result-item" data-hub-result-gacha hidden>
           <header>
             <h4>{en ? 'Gacha draw history' : '抽卡记录已读取'}</h4>
-            <span class="ui-pill">{en ? 'Session memory' : '仅内存暂存'}</span>
+            <span class="ui-pill">{en ? 'Session only' : '仅本次查看'}</span>
           </header>
           <p data-hub-gacha-summary></p>
           <div class="account-hub-result-actions">
@@ -143,17 +143,20 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
         <article class="account-hub-result-item" data-hub-result-arena hidden>
           <header>
             <h4>{en ? 'Personal arena rank' : '激奏舞台个人排名'}</h4>
-            <span class="ui-pill">{en ? 'Session only' : '即时结果'}</span>
+            <span class="ui-pill">{en ? 'Session only' : '仅本次查看'}</span>
           </header>
           <p data-hub-arena-summary></p>
+          <button type="button" class="ui-btn-soft" data-hub-arena-open hidden>
+            {en ? 'View stage details' : '查看当前舞台排名详情'}
+          </button>
         </article>
 
-        <h3>{en ? 'Offline & local alternatives' : '本地备份与截图导入'}</h3>
+        <h3>{en ? 'Local files' : '本地文件导入'}</h3>
         <div class="account-hub-alt-grid">
           <div class="account-hub-alt-row">
             <div>
-              <strong>{en ? 'Import growth JSON backup' : '导入养成 JSON 备份'}</strong>
-              <small>{en ? 'Parsed locally in your browser without uploading.' : '选择已导出的养成 JSON，仅在浏览器本地预览写入。'}</small>
+              <strong>{en ? 'Import personal JSON' : '导入个人数据 JSON'}</strong>
+              <small>{en ? 'Growth, gacha and arena files stay in your browser. Older growth backups also work.' : '支持养成、抽卡和激奏排名，兼容旧版养成备份。文件仅在浏览器解析。'}</small>
             </div>
             <label class="ui-btn-soft account-hub-file-btn">
               <span>{en ? 'Choose JSON' : '选择文件'}</span>
@@ -162,8 +165,8 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
           </div>
           <div class="account-hub-alt-row">
             <div>
-              <strong>{en ? 'Local growth exporter' : '开源本地导出工具'}</strong>
-              <small>{en ? 'Export growth offline on Windows / macOS.' : '本地读取并导出 JSON 后回到此处导入，密码不经过网站。'}</small>
+              <strong>{en ? 'Local data exporter' : '开源本地导出工具'}</strong>
+              <small>{en ? 'Sign in on your Windows or Mac computer to export a file.' : '本地读取并导出 JSON 后回到此处导入，密码不经过网站。'}</small>
             </div>
             <a class="ui-btn-soft" href={href('/tools/account-export/')}>{en ? 'View tool guide' : '下载与说明'}</a>
           </div>
@@ -177,7 +180,7 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
   import { containModalFocus } from '../lib/dialog-focus.mjs';
   import { installWorkspaceDismiss } from '../lib/workspace-dismiss.mjs';
   import { accountServer } from '../lib/account-servers.mjs';
-  import { currentServerContext, gameServer } from '../lib/game-servers.mjs';
+  import { currentServerContext, gameServer, withServer } from '../lib/game-servers.mjs';
   import {
     createAccountSyncClient,
     stageGachaHandoff,
@@ -212,9 +215,8 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
     });
 
     const readArenaScope = () => {
-      if (currentArenaScope?.seasonId && currentArenaScope?.bandId) return currentArenaScope;
       const getter = (window as unknown as Record<symbol, (() => typeof currentArenaScope) | undefined>)[ARENA_CTX_KEY];
-      return typeof getter === 'function' ? getter() : null;
+      return typeof getter === 'function' ? getter() : currentArenaScope;
     };
 
     const setStatus = (text: string, tone: 'info' | 'error' | 'success' = 'info') => {
@@ -233,7 +235,7 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
       arenaBox.disabled = !hasArena;
       if (!hasArena) arenaBox.checked = false;
       arenaHint.textContent = arenaScope?.seasonId && arenaScope?.bandId
-        ? (en ? `Active stage: ${arenaScope.label ?? `${arenaScope.seasonId}`}` : `当前舞台：${arenaScope.label ?? `赛季 ${arenaScope.seasonId}`}`)
+        ? (en ? `Season ID ${arenaScope.seasonId} · Band ID ${arenaScope.bandId}` : `赛季编号 ${arenaScope.seasonId} · 乐队编号 ${arenaScope.bandId}`)
         : (en ? 'Open an arena season & band to enable personal rank lookup.' : '在激奏舞台页选择赛季与乐队后可勾选查询');
       const gachaEnabled = !state.capabilities || state.capabilities.gachaHistory === true;
       gachaBox.disabled = !gachaEnabled;
@@ -257,8 +259,57 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
         : `成员卡 ${inventory.memberCardIds.length} 张 · 留影 ${inventory.supportCardIds.length} 张 · 乐器 ${inst} · 角色评级 ${ranks} · TGW ${tgw}`;
     };
 
-    const prepareGrowthPreview = async (snapshot: unknown) => {
+    let revision = 0;
+    const clearResults = () => {
+      revision++;
+      q('[data-hub-arena-open]').hidden = true;
+      q('[data-hub-arena-open]').onclick = null;
+      latestGachaSnapshot = pendingGrowthPreview = pendingGrowthStore = null;
+      growthCheckpoint = growthUndoCheckpoint = null;
+      for (const id of ['growth', 'gacha', 'arena']) {
+        q(`[data-hub-result-${id}]`).hidden = true;
+        q(`[data-hub-${id}-summary]`).textContent = '';
+      }
+      syncEmptyPlaceholder();
+    };
+
+    const showGacha = (snapshot: unknown, serverId: string | null) => {
+      latestGachaSnapshot = snapshot;
+      const { batches, queriedAt } = snapshot as { batches: { prizes: unknown[] }[]; queriedAt: string };
+      const total = batches.reduce((n, b) => n + b.prizes.length, 0);
+      const time = new Date(queriedAt).toLocaleString();
+      q('[data-hub-gacha-summary]').textContent = en
+        ? `${total} draws · Read ${time}` : `共 ${total} 条抽卡记录 · 读取于 ${time}`;
+      q('[data-hub-result-gacha]').hidden = false;
+      syncEmptyPlaceholder();
+      document.dispatchEvent(new CustomEvent('account-hub:gacha-result', { detail: { snapshot, serverId } }));
+    };
+
+    const showArena = (snapshot: unknown, local = false) => {
+      const snap = snapshot as { seasonId: string; bandId: string; queriedAt: string; status: string;
+        rank: number | null; point: number | null; source: { serverId: string } };
+      const label = en ? `Season ${snap.seasonId} · Band ${snap.bandId}` : `赛季 ${snap.seasonId} · 乐队 ${snap.bandId}`;
+      const rank = snap.status === 'ranked' ? (en ? `Rank #${snap.rank}` : `第 ${snap.rank} 名`)
+        : snap.status === 'unranked' ? (en ? 'Unranked' : '未上榜') : (en ? 'No record returned' : '未返回记录');
+      const points = snap.point === null ? '' : ` · ${snap.point.toLocaleString()}${en ? ' pts' : ' 分'}`;
+      q('[data-hub-arena-summary]').textContent =
+        `${label} · ${rank}${points} · ${en ? 'Read ' : '读取于 '}${new Date(snap.queriedAt).toLocaleString()}`;
+      q('[data-hub-result-arena]').hidden = false;
+      syncEmptyPlaceholder();
+      const scope = readArenaScope();
+      if (scope?.serverId === snap.source.serverId && scope.seasonId === snap.seasonId && scope.bandId === snap.bandId) {
+        const show = () => document.dispatchEvent(new CustomEvent('account-hub:arena-result', { detail: { snapshot, scope } }));
+        if (local) {
+          const button = q('[data-hub-arena-open]');
+          button.hidden = false;
+          button.onclick = () => { show(); dialog.close(); };
+        } else show();
+      }
+    };
+
+    const prepareGrowthPreview = async (snapshot: unknown, stamp: number) => {
       const data = await loadTeamWorkspaceData(getActiveToolTeamContext());
+      if (stamp !== revision) return;
       const store = createPersonalGrowthStore({ rules: data.formalRules, vipRanks: data.vipRanks });
       const preview = store.fromImport(snapshot);
       pendingGrowthStore = store;
@@ -306,7 +357,7 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
       if (detail?.opener instanceof HTMLElement) opener = detail.opener;
       else opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-      if (detail?.arenaScope) currentArenaScope = detail.arenaScope;
+      currentArenaScope = detail?.arenaScope ?? null;
       if (!dialog.open) dialog.showModal();
       document.querySelectorAll<HTMLDialogElement>('.tw-panel[open], .playlist-dialog[open]').forEach((d) => d.close());
 
@@ -368,7 +419,6 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
 
     q<HTMLFormElement>('[data-hub-form]').addEventListener('submit', async (event) => {
       event.preventDefault();
-      const form = event.currentTarget;
       const selected = [...dialog.querySelectorAll<HTMLInputElement>('[data-hub-service]:checked')]
         .filter((el) => !el.disabled)
         .map((el) => el.value);
@@ -393,6 +443,8 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
       const fields = q<HTMLFieldSetElement>('[data-hub-fields]');
       const submitBtn = q<HTMLButtonElement>('[data-hub-submit]');
       fields.disabled = true;
+      clearResults();
+      const stamp = revision;
       submitBtn.disabled = true;
       setStatus(en ? 'Signing in and syncing selected data…' : '正在登录并按顺序读取所选功能，请稍候…');
 
@@ -412,40 +464,18 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
         account = '';
         password = '';
 
+        if (stamp !== revision) return;
         if (outcome.results.growth) {
           try {
-            await prepareGrowthPreview(outcome.results.growth);
+            await prepareGrowthPreview(outcome.results.growth, stamp);
           } catch (error) {
             outcome.errors.growth = error instanceof Error ? error.message : String(error);
           }
         }
 
-        if (outcome.results.gacha) {
-          latestGachaSnapshot = outcome.results.gacha;
-          const total = Array.isArray((latestGachaSnapshot as { batches?: { prizes?: unknown[] }[] }).batches)
-            ? (latestGachaSnapshot as { batches: { prizes?: unknown[] }[] }).batches.reduce((n, b) => n + (b.prizes?.length ?? 0), 0)
-            : 0;
-          q('[data-hub-gacha-summary]').textContent = en
-            ? `Fetched ${total} draw records for this session. Not saved after closing.`
-            : `已读取 ${total} 条抽卡记录；刷新或离开站点后自动清空。`;
-          q('[data-hub-result-gacha]').hidden = false;
-          syncEmptyPlaceholder();
-          document.dispatchEvent(new CustomEvent('account-hub:gacha-result', {
-            detail: { snapshot: latestGachaSnapshot, serverId: ctx.serverId },
-          }));
-        }
-
-        if (outcome.results.arena) {
-          const snap = outcome.results.arena as { status?: string; rank?: number | null; point?: number | null };
-          q('[data-hub-arena-summary]').textContent = snap.status === 'ranked'
-            ? (en ? `Rank #${snap.rank} · ${snap.point?.toLocaleString() ?? '—'} pts` : `第 ${snap.rank} 名 · ${snap.point?.toLocaleString() ?? '—'} 分`)
-            : (en ? 'Unranked / no score returned for this stage.' : '当前舞台暂无上榜名次或分数记录。');
-          q('[data-hub-result-arena]').hidden = false;
-          syncEmptyPlaceholder();
-          document.dispatchEvent(new CustomEvent('account-hub:arena-result', {
-            detail: { snapshot: snap, scope: readArenaScope() },
-          }));
-        }
+        if (stamp !== revision) return;
+        if (outcome.results.gacha) showGacha(outcome.results.gacha, ctx.serverId);
+        if (outcome.results.arena) showArena(outcome.results.arena);
 
         const errorEntries = Object.entries(outcome.errors);
         if (errorEntries.length) {
@@ -531,22 +561,39 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
         return;
       }
       if (latestGachaSnapshot && currentServerId) {
-        stageGachaHandoff(latestGachaSnapshot, currentServerId);
+        const link = q<HTMLAnchorElement>('[data-hub-gacha-open]');
+        link.href = withServer(link.pathname, currentServerId);
+        if (!stageGachaHandoff(latestGachaSnapshot, currentServerId)) {
+          event.preventDefault();
+          setStatus(en ? 'Open the gacha page and import the file there.' : '无法跨页暂存，请在抽卡记录页直接导入文件。', 'error');
+        }
       }
     });
 
     q<HTMLInputElement>('[data-hub-json-file]').addEventListener('change', async (event) => {
-      const input = event.currentTarget;
+      const input = event.currentTarget as HTMLInputElement;
       const file = input.files?.[0];
       input.value = '';
       if (!file) return;
+      clearResults();
+      const stamp = revision;
+      const { serverId } = currentServerContext();
       try {
-        if (file.size > 2_000_000) throw Error(en ? 'File exceeds 2 MB limit.' : '备份文件不能超过 2 MB。');
-        const json = JSON.parse(await file.text());
-        await prepareGrowthPreview(json);
-        setStatus(en ? 'Backup loaded. Confirm save on the right.' : '备份读取成功，请核对右侧摘要后保存。', 'success');
+        if (file.size > 8_000_000) throw Error(en ? 'File exceeds 8 MB.' : '文件不能超过 8 MB。');
+        const { parsePersonalFile } = await import('../lib/personal-sync-file.mjs');
+        const parsed = parsePersonalFile(JSON.parse(await file.text()), serverId, en);
+        if (stamp !== revision) return;
+        if (parsed.growth) await prepareGrowthPreview(parsed.growth, stamp);
+        if (stamp !== revision) return;
+        if (parsed.gacha) showGacha(parsed.gacha, serverId);
+        if (parsed.arena) showArena(parsed.arena, true);
+        setStatus(parsed.growth
+          ? (en ? 'File read. Review growth before saving.' : '文件已读取，请核对养成预览后保存。')
+          : (en ? 'File read. No changes to your growth.' : '文件已读取，未更改养成档案。'), 'success');
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : String(error), 'error');
+        if (stamp !== revision) return;
+        setStatus(error instanceof SyntaxError ? (en ? 'Invalid JSON file.' : '无法解析 JSON 文件。')
+          : error instanceof Error ? error.message : String(error), 'error');
       }
     });
 
@@ -566,6 +613,7 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
     });
 
     dialog.addEventListener('close', () => {
+      clearResults();
       client.abortSync();
       q<HTMLInputElement>('[data-hub-account]').value = '';
       q<HTMLInputElement>('[data-hub-password]').value = '';

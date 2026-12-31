@@ -34,6 +34,8 @@ jobs:
         run: |
           npm --prefix site ci --ignore-scripts --no-audit --no-fund
           python3 -m pip install -r tools/growth-export-requirements.txt
+          python3 -m unittest tests.test_local_personal_sync tests.test_growth_distribution -q
+          node --test site/tests/personal-sync-file.test.mjs
           node --test site/tests/feature-status.test.mjs
           node --test site/tests/playlist-store.test.mjs site/tests/calculation-scope.test.mjs site/tests/playlist-team-batch.test.mjs site/tests/shared-inventory-batch.test.mjs
           node --test site/tests/global-account-reads.test.mjs site/tests/game-service-status.test.mjs site/tests/gacha-history.test.mjs site/tests/gacha-card-art.test.mjs site/tests/navigation.test.mjs site/tests/account-growth-403.test.mjs site/tests/account-sync-hub.test.mjs

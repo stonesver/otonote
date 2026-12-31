@@ -5,6 +5,9 @@
 !tools/
 !tools/collect_player_rankings.py
 !tools/ranking_regions.py
+!tools/login_guard.py
+!tools/ranking_sessions.py
+!tools/ranking_worker.py
 !tools/ranking_finalizations.py
 !tools/growth_login.py
 !tools/game_service_status.py

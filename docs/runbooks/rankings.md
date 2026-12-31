@@ -10,8 +10,14 @@ EN/韩服从网站已验证的 Global 投影选择活动，但每轮认证前必
 
 新增 `capture@.service/.timer` 与 `finalize@.service/.timer` 模板，分别以 `global-en`、`global-kr` 实例启用。每服独立 observations、state、暂停状态及最终归档；港澳台保留原有服务名称和路径。所有六项正式任务先在主机端通过 `dispatch.lock` 最多排队 120 秒，再由同一个 `--lock-dir` 采集锁保护登录，共用既有只读 credentials 与 SDK 挂载，不复制凭据。服务总超时 310 秒，覆盖排队与原有执行预算。直接维护入口遇到采集锁忙仍跳过本轮，不改变快照或暂停状态。
 
-上线前备份现有镜像身份、服务文件、私有 env 和状态；从干净基础镜像构建并固定新采集镜像，验证其中包含 `ranking_regions.py`、最新共享认证模块且不含 SDK。准备共用锁目录和两服 state（UID/GID 10001、0700）以及 observations（UID/GID 10001、0755）。切换期间先暂停采集/归档 timers 并确认任务空闲，检查各服已有暂停原因，不自动 `--resume`。安装单元、更新镜像 pin 后依次人工运行三服采集，核对真实 `serverId`、`eventId`、`clientVersion`、新鲜度和公开接口，再恢复原有约十分钟周期及新增区服 timers。失败时停止新增 timers，恢复旧单元、env 与镜像；保留所有快照、归档和安全暂停状态。旧镜像受上游版本限制，回滚本身不代表恢复采集。
+上线前备份现有镜像身份、服务文件、私有 env 和状态；从干净基础镜像构建并固定新采集镜像，验证其中包含 `ranking_regions.py`、最新共享认证模块且不含 SDK。准备共用锁目录和两服 state（UID/GID 10001、0700）以及 observations（UID/GID 10001、0755）。切换期间先暂停采集/归档 timers 并确认任务空闲，检查各服已有暂停原因，不自动 `--resume`。安装单元、更新镜像 pin 后保持停用。另获恢复授权并核对全局和各任务暂停状态后，再启动常驻进程并依次人工运行三服采集，核对真实 `serverId`、`eventId`、`clientVersion`、新鲜度和公开接口，再恢复原有约十分钟周期及新增区服 timers。失败时停止新增 timers，恢复旧单元、env 与镜像；保留所有快照、归档和安全暂停状态。旧镜像受上游版本限制，回滚本身不代表恢复采集。
 
+
+## 常驻采集和会话
+
+`ournotes-arena-live.service` 运行 `python -m tools.ranking_worker serve`，同时处理回环实时查询和定时任务。定时单元在原有主机锁内用 `docker exec` 提交任务。容器内私有 Unix 套接字只接受 `event`、`finalize`、`arena`、`population` 和三个固定区服。进程停止时任务失败，不另起容器登录。切换前应同时停止相关 timer 和旧任务，核对三个观察目录、原有状态目录、只读凭据及[共享登录控制](login-diagnostics.md#共享登录控制)。安装单元不代表允许解除暂停。
+
+所有任务在 `capture.lock` 内执行。每轮仍先核对公开范围、版本与区服。每服最多保留一份采集账号的游戏认证头，只在进程内存中复用，且须匹配账号、主机、协商版本和登录控制状态。重启丢弃全部会话。认证失败作废对应会话，本轮不再登录，不做保活或定时续登。真实有效期与三服会话能否同时有效须单独验收。网页玩家凭据不进入采集进程。
 
 ## 程序、配置和数据
 
@@ -35,7 +41,7 @@ EN/韩服从网站已验证的 Global 投影选择活动，但每轮认证前必
 1. 私下记录旧镜像 ID、服务文件摘要及外置配置备份；不输出真实配置。
 2. 从已验证来源将 SDK XML 存放到外部受保护文件，确认可由容器 UID 10001 读取。只比较摘要，不打印内容。
 3. 构建干净镜像，验证源码版本、离线采集测试及镜像内不存在 SDK XML；记录最终镜像 ID。
-4. 将外部环境文件中的镜像值替换为固定镜像 ID，并补充 SDK 资源路径；安装使用 `--event auto` 的新版 service 单元。确认宿主机可访问网站当前 Global 内容，且活动投影含当前活动；保留调度周期、凭据和持久数据目录。旧 `RANKING_EVENT_ID` 与 `RANKING_MASTER_DIR` 不再被 service 使用。
+4. 将外部环境文件中的镜像值替换为固定镜像 ID，并补充 SDK 资源路径；安装通过常驻进程分派 `--event auto` 的新版 service 单元。确认宿主机可访问网站当前 Global 内容，且活动投影含当前活动；保留调度周期、凭据和持久数据目录。旧 `RANKING_EVENT_ID` 与 `RANKING_MASTER_DIR` 不再被 service 使用。
 5. 先只读检查现有 `status.json` 是否 `paused`，并按固定错误码处理原因；认证或限流暂停不得因换期自动解除。修复后必要时通过正式入口带 `--resume` 执行一次。检查状态中的 `eventId`、阶段、结果，以及公开接口的活动 ID、观察时间和新鲜度；不另外创建自动登录或无限重试。
 6. 若失败，保留最后成功榜单及当前安全暂停状态，按故障阶段处理。回滚需恢复旧镜像和旧 service 组合；旧版本仍可能被上游拒绝，不得将回滚声明为采集恢复。
 
@@ -67,7 +73,7 @@ Global 1.1.0 已核验 `GetChallengeMusicTotalRanking`：请求字段 1 为活�
 ## 活动结束后的最终榜单
 
 - `ournotes-player-rankings-finalize.timer` 每约 10 分钟触发独立任务。任务读取并校验网站当前 Global 活动投影，选择已结束、含已支持榜单且尚未归档的活动，结束后的首次调度即可采集（取消额外 10 分钟等待）；一次只处理一期。它与在线采集共用 `capture.lock`，状态写入独立的 `finalize-status.json`。
-- 任务重新登录并读取游戏最终榜单，全部验证成功后只创建 `observations/global-hmt/archive/event-<ID>-post-end.json` 和同名 `.meta.json`。归档文件使用不可覆盖创建；元数据包含活动身份、采集时间和 SHA-256。已有归档仅补齐缺失的元数据，不重新抓取或改写原数据。失败时保留待重试状态，不改动 `current.json`。
+- 任务优先复用本服会话，重新读取游戏最终榜单，全部验证成功后只创建 `observations/global-hmt/archive/event-<ID>-post-end.json` 和同名 `.meta.json`。归档文件使用不可覆盖创建；元数据包含活动身份、采集时间和 SHA-256。已有归档仅补齐缺失的元数据，不重新抓取或改写原数据。失败时保留待重试状态，不改动 `current.json`。
 - 部署时先核对归档文件的活动 ID、结束时间与摘要，再确保 `archive` 目录为 `0755`、归档文件与元数据为 `0644`，使只读排行榜服务可以访问。元数据不包含玩家信息；不要在部署日志中输出完整榜单。页面会把归档活动列入选择框，历史快照保留原采集时间。
 - 回滚时停用并停止 finalizer timer/service，恢复旧采集镜像和旧的排行榜后端目录链接；不要删除已生成的归档。现有 `current.json` 和历史归档应分别核验。
 
@@ -98,7 +104,7 @@ EN／韩服使用 `ournotes-arena-rankings-capture@.service`，配套两份具�
 
 `arena_rank_tables_changed` 表示段位、赛季或乐队规则真实变化，`arena_master_verification_failed` 表示未能完成等价核验。此时按[输入核验闸门](../reference/arena-stage.md#当前生产输入与核验闸门)复核受审表、已发布记录、文本和图标依赖，再经人工审核更新私有复核包与内容。不能仅替换版本字符串。人数汇总与本人结果的 `masterVersion` 记录用于换算的核验规则版本，`observedMasterVersion` 另行记录真实游戏版本。本人核验失败仍可返回游戏提供的名次和积分，但不绑定旧规则。采集失败保留旧快照，不解除认证暂停或绕过人数探测冷却。
 
-人数探测在公开配置预检通过、开始账号认证前记录冷却起点；此后认证或探测失败仍须等待 6 小时。未使用账号的预检失败不占用冷却。个人查询镜像的构建上下文除既有认证模块外，须包含 `tools/arena_public.py` 与 `tools/ranking_regions.py`；两者只读取已发布投影和官方摘要，不依赖采集凭据或私有审核输入。
+人数探测在公开配置预检通过、开始账号认证或使用已有会话读取前记录冷却起点；此后认证或探测失败仍须等待 6 小时。未使用账号的预检失败不占用冷却。个人查询镜像的构建上下文除既有认证模块外，须包含 `tools/arena_public.py` 与 `tools/ranking_regions.py`；两者只读取已发布投影和官方摘要，不依赖采集凭据或私有审核输入。
 
 采集镜像增加相应模块及 Docker 构建白名单；已有镜像需正常构建、固定并验收，不能仅更换网页宣称线上接口已可用。公开编成复用已有卡牌字段白名单；采集失败不会替换上次完整快照。只读 Query 服务提供 `/api/v1/arena-rankings`，沿用 `/api/v1/` 代理。部署模板 `ournotes-arena-rankings-capture.service/.timer` 以北京时间每小时第 2、12、22、32、42、52 分低频刷新前 1000 名，错开原活动榜整十分任务，仍由共享锁避免同时登录。安装与启用前核对固定镜像、现有挂载和暂停状态；源码合并不会自动安装服务。当前页面刷新只读取已发布观察，不触发登录。
 
@@ -108,15 +114,15 @@ EN／韩服使用 `ournotes-arena-rankings-capture@.service`，配套两份具�
 
 切换镜像前核对现有服务的全部只读源码挂载。已有积分历史覆盖文件可能覆盖新镜像的同名采集器；只更新已验证的新采集器，保留既有历史发布接口，并验收总榜快照和活动窗口内的历史写入兼容。只读 Query 服务同样保留已有路由；需要独立交付时，可在另一回环端口运行完整、未经拼接的已验证后端，仅将两个舞台观察 GET 路由代理到该端口。不要用未验证的新旧源码拼接替代产物验收。
 
-`python3 -m tools.arena_live` 是按访问触发的独立只读捕获入口，不是 timer。必须由现有受保护挂载提供 `--sdk-resources`、`--state-dir`、`--lock-dir`；credentials 仍只读挂载，不能来自浏览器。默认核对正常内容指针的受审舞台投影，也支持 `--projection <arena.json> --projection-sha256 <sha256>`，范围未核验时在认证前停止。
+常驻进程内的动态名次查询仅由访问触发。独立维护入口为 `python3 -m tools.arena_live`。必须由现有受保护挂载提供 `--sdk-resources`、`--state-dir`、`--lock-dir`；credentials 仍只读挂载，不能来自浏览器。默认核对正常内容指针的受审舞台投影，也支持 `--projection <arena.json> --projection-sha256 <sha256>`，范围未核验时在认证前停止。
 
 服务只监听本机回环地址，默认端口 18766；缓存与并发预算见[查询契约](../reference/arena-stage.md#按需名次查询与低频更新)。`deploy/ournotes-arena-live.service` 和 `deploy/arena-live.locations.conf` 是待交付示例；先重建并固定已有采集镜像，再检查共享锁、state 权限、正常内容覆盖和回环监听，最后接入同源路径 `/api/v1/arena-rankings-live`。没有安装或启用这些文件时，网站继续明确展示保存榜单，不能声称动态官方查询已可用。
 
 认证与限流暂停写入独立 `arena-live-status.json`，并尊重其他捕获任务已有暂停状态；重启不解除。人工核验原因后才能处理该文件；不得由网页、健康检查或自动重启清除暂停。无访问时不会登录或请求官方，健康检查 `/healthz` 也不登录。生产安装、重新加载代理和服务启用仍属独立交付操作。
 
-指定名次／范围最多 100 名，一次认证只读一次官方榜单；不聚合更大范围，不自动串行扫榜。默认前 1000 名继续读保存观察文件。段位筛选已移除；人数区读取独立汇总。
+指定名次／范围最多 100 名，每次缓存未命中只读一次官方榜单；不聚合更大范围，不自动串行扫榜。默认前 1000 名继续读保存观察文件。段位筛选已移除；人数区读取独立汇总。
 
-本人排名由现有 `tools.growth_web` 网关的 `/api/growth-export/arena-rank/` 处理，不能复用此处的采集小号身份。重建登录网关时须包含 `tools.arena_personal`；沿用 `deploy/growth.locations.conf` 的同源代理，不新增凭据挂载、共享身份或公开观察文件。已安装旧网关未声明 `arenaPersonal` 时，页面明确提示未开放。真实本人响应、三服隔离与版本匹配仍需独立验收，不以本地合成测试代替。
+本人排名由现有 `tools.growth_web` 网关的批量同步接口或旧的 `/api/growth-export/arena-rank/` 处理，不能复用此处的采集小号身份。重建登录网关时须包含 `tools.arena_personal`；沿用 `deploy/growth.locations.conf` 的同源代理，不新增凭据挂载、共享身份或公开观察文件。已安装旧网关未声明 `arenaPersonal` 时，页面明确提示未开放。真实本人响应、三服隔离与版本匹配仍需独立验收，不以本地合成测试代替。
 
 验证：`python3 -m unittest tests.test_arena_personal tests.test_growth_web tests.test_arena_live tests.test_arena_rankings -q` 和 `node --test site/tests/arena-*.test.mjs`。还需核验前后台恢复、名次范围、429、并发合并、过期游标及失败保留结果；测试回放不等于常驻服务上线。
 

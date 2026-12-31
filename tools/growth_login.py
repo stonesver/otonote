@@ -389,6 +389,9 @@ class GameClient:
 
     def export(self, identity, device_id, host, progress=lambda s: None):
         auth = self.authenticate(identity, device_id, host, progress)
+        return self.read_growth(host, auth, progress)
+
+    def read_growth(self, host, auth, progress):
         progress('reading_growth')
         raw = self.rpc(host, 'app.player.PlayerService/GetPlayerData', b'', auth)
         snapshot = extract_growth(raw)

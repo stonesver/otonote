@@ -2,7 +2,7 @@
 
 ## 范围与限制
 
-支持港澳台、EN、韩服的 BHK 邮箱密码认证、养成、抽卡及本人舞台排名查询。每次读取重新完成 SDK 和游戏认证，不缓存玩家密码、令牌或跨请求身份；App 暂不开发。Google 游戏授权未接通，不将本站 Google OAuth 当成游戏身份。
+支持港澳台、EN、韩服的 BHK 邮箱密码认证、养成、抽卡及本人舞台排名查询。一次手动同步只做一次 SDK 认证和一次游戏登录。所选功能共用本次请求的身份，请求结束后不缓存玩家密码或令牌。App 暂不开发。Google 游戏授权未接通，不将本站 Google OAuth 当成游戏身份。
 
 导入保留缺卡拒绝，不静默丢卡后覆盖原档案；未返回的养成保持未读取。游戏内人工对账及尚未接通的认证方式见[未结事项](../BACKLOG.md)。
 
@@ -17,7 +17,9 @@
 EN 的 UTC 是本站明确的显示约定，不代表官方日界线。SDK 的 app/channel/server 参数来自所支持渠道的应用配置，与上表的游戏服务器编号分别处理。
 
 - `GET /api/growth-export/capabilities/?serverId=global-en`：返回所选 serverId、支持列表、nonce、authMethods 和所选服维护状态。支持的方法目前仅 `email_password`。
-- **全站统一同步入口（[AccountSyncHub.astro](../../site/src/components/AccountSyncHub.astro) / [account-sync-hub.mjs](../../site/src/lib/account-sync-hub.mjs)）**：页面顶部个人入口栏、侧栏、`我的养成`、`/tools/gacha-history/` 与激奏舞台「我的排名」均统一打开同一居中 `账号同步中心` 弹窗；玩家可在一次登录中勾选本次要顺序同步的服务（`卡库与养成档案`、`抽卡记录查询`、舞台语境下可选 `激奏舞台本人排名`），单个 403/认证错误立即中止后续请求且不自动重试，密码、令牌与结果在关闭或离开时清空。
+- **全站统一同步入口（[AccountSyncHub.astro](../../site/src/components/AccountSyncHub.astro) / [account-sync-hub.mjs](../../site/src/lib/account-sync-hub.mjs)）**：页面顶部个人入口栏、侧栏、`我的养成`、`/tools/gacha-history/` 与激奏舞台「我的排名」均统一打开同一居中 `账号同步中心` 弹窗；玩家可一次勾选要同步的服务（`卡库与养成档案`、`抽卡记录查询`、舞台语境下可选 `激奏舞台本人排名`），单个 403/认证错误立即中止后续请求且不自动重试，密码、令牌与结果在关闭或离开时清空。
+- 同步中心要求能力响应带有 `batchSync: true`。每次只提交一个 `POST /api/growth-export/sync/`，携带 `serverId`、`account`、`password` 和不重复的 `services` 列表。可选 `growth`、`gacha`、`arena`，仅选中舞台时需要 `seasonId` 和 `bandId`。不支持批量的网关不会收到密码，也不回退到多次独立提交。
+- 按所选顺序执行只读请求。`results` 保留成功项，单项数据解析错误记入 `errors`，游戏认证或传输失败停止后续读取。全部失败时返回错误。全局暂停同时阻断旧入口和批量入口，见[登录控制](../runbooks/login-diagnostics.md#共享登录控制)。
 - `POST /api/growth-export/read/` 和 `/gacha-history/`：JSON 包含 `serverId`、`account`、`password`。历史客户端省略 serverId 时兼容港澳台；无效区服、额外参数、冲突来源拒绝。
 - `POST /api/growth-export/arena-rank/`：同一网关的本人查询，必填 `serverId`、`seasonId`、`bandId` 及邮箱密码；拒绝额外玩家 ID 或名次参数。能力响应 `arenaPersonal` 表示源码接通，不保证所选服已开放舞台；协议、段位版本核验和临时结果清空见[舞台契约](arena-stage.md#我的排名与段位)。
 - 沿用同源/Host/Origin、nonce、no-store、限流和并发限制。nonce 不代表玩家登录状态；每次请求新建客户端并独立认证。

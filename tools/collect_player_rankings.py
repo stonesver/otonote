@@ -7,7 +7,6 @@ Only public profiles, ranking results, reward cutoffs and server totals are reta
 Account growth, personal rank and all credentials are discarded. No automatic retry.
 """
 from __future__ import annotations
-from dataclasses import replace
 
 import argparse
 import fcntl
@@ -26,6 +25,7 @@ from tools.growth_export import fields
 from tools.growth_login import CLIENT_VERSION, GameClient, LoginError, integer, message, single, string, varint
 from tools.growth_login import Profile, SdkClient
 from tools.global_game_config import GLOBAL_SERVERS
+from tools.ranking_sessions import RankingSessions
 from tools.ranking_regions import verify_shared_event_tables
 from tools.ranking_finalizations import remember_plan, pending_plan
 from tools.import_player_rankings import (ensure_final_archive_metadata, publish_final_observation,
@@ -365,29 +365,32 @@ class RankingClient(GameClient):
 
     def export(self, identity, device_id, host, progress=lambda s: None):
         auth = self.authenticate(identity, device_id, host, progress)
+        try:
+            return self.read_boards(host, auth, progress)
+        finally:
+            auth.clear()
+
+    def read_boards(self, host, auth, progress):
         observed = datetime.now(timezone.utc)
         boards = []
         progress('reading_rankings')
-        try:
-            for definition in self.plan['boards']:
-                music = definition['type'] == 'music'
-                total_music = definition['type'] == 'total-music'
-                event = {'eventId': self.plan['eventId'], 'eventName': self.plan['eventName']}
-                if definition['type'] == 'event-points':
-                    boards.append({**event, **self._points(definition, host, auth)})
-                    continue
-                if not music and not total_music:
-                    raise ValueError('unsupported_ranking_board')
-                if music:
-                    # ChallengeMusic ID is NOT the public LiveMusic ID.
-                    method, payload = MUSIC_RPC, integer(1, definition['challengeMusicId'])
-                else:
-                    method, payload = TOTAL_MUSIC_RPC, integer(1, int(self.plan['eventId']))
-                response = self.rpc(host, method, payload, auth)
-                boards.append({**definition, **event, 'coverage': 'server_returned_list',
-                               'entries': ranking_entries(response, music=music, total_music=total_music)})
-        finally:
-            auth.clear()
+        for definition in self.plan['boards']:
+            music = definition['type'] == 'music'
+            total_music = definition['type'] == 'total-music'
+            event = {'eventId': self.plan['eventId'], 'eventName': self.plan['eventName']}
+            if definition['type'] == 'event-points':
+                boards.append({**event, **self._points(definition, host, auth)})
+                continue
+            if not music and not total_music:
+                raise ValueError('unsupported_ranking_board')
+            if music:
+                # ChallengeMusic ID is NOT the public LiveMusic ID.
+                method, payload = MUSIC_RPC, integer(1, definition['challengeMusicId'])
+            else:
+                method, payload = TOTAL_MUSIC_RPC, integer(1, int(self.plan['eventId']))
+            response = self.rpc(host, method, payload, auth)
+            boards.append({**definition, **event, 'coverage': 'server_returned_list',
+                           'entries': ranking_entries(response, music=music, total_music=total_music)})
         source = {'kind': 'direct_game_read', 'clientVersion': self.client_version}
         for key in ('masterHashes', 'contentReleaseId', 'eventProjectionSha256',
                     'contentMasterVersion', 'sharedEventTables'):
@@ -410,22 +413,19 @@ def pause_required(error: str) -> bool:
 
 
 def run_capture(plan, profile, account, password, root, *, sdk_factory=SdkClient, game_factory=RankingClient,
-                progress=lambda stage: None, publisher=None):
+                progress=lambda stage: None, publisher=None, sessions=None):
     game = game_factory(plan)
     progress('discovering')
     host = game.discover()
-    progress('sdk_login')
-    sdk = sdk_factory(replace(profile, version=game.client_version, language=game.server['language']))
-    identity = sdk.login(account, password)
-    try:
-        snapshot = game.export(identity, sdk.device_id, host, progress)
-    finally:
-        identity = None
+    sessions = sessions or RankingSessions()
+    source = ('finalize' if plan.get('finalize') else 'event')
+    with sessions.authorized(source, game, host, profile, account, password, sdk_factory, progress) as auth:
+        snapshot = game.read_boards(host, auth, progress)
     progress('publishing')
     return (publisher or publish_observation)(snapshot, root, game.server_id)
 
 
-def main(argv=None):
+def main(argv=None, *, sessions=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--master-dir', type=Path, help='Master tables for an explicit maintenance event')
     parser.add_argument('--content-base', default='https://ournotes.stonebg.cn',
@@ -451,12 +451,20 @@ def main(argv=None):
             print('Ranking capture already running.'); return 0
         if status_path.exists() and not args.resume and json.loads(status_path.read_text()).get('paused'):
             print('Ranking capture paused; operator action required.'); return 0
+        if sessions is not None or args.resume:
+            sessions = sessions or RankingSessions()
+            try:
+                sessions.guard.available()
+            except LoginError:
+                sessions.clear()
+                print('Global login paused or unavailable.')
+                return 2
         account = password = ''
         stage = 'configuration'
         event_id = None
         def progress(value):
             nonlocal stage
-            if value in ('discovering', 'sdk_login', 'checking_existing_account', 'game_login',
+            if value in ('discovering', 'reusing_session', 'sdk_login', 'checking_existing_account', 'game_login',
                          'reading_rankings', 'publishing'):
                 stage = value
         try:
@@ -506,6 +514,8 @@ def main(argv=None):
                 if not account or not password:
                     raise LoginError('ranking_credentials_required')
                 publication = {'publisher': publish_final_observation} if args.mode == 'finalize' else {}
+                if sessions is not None:
+                    publication['sessions'] = sessions
                 path = run_capture(plan, profile, account, password, args.root, progress=progress,
                                    **publication)
                 value = json.loads(path.read_text())
@@ -514,6 +524,10 @@ def main(argv=None):
                           'boards':len(value['boards']), 'entries':sum(len(b['entries']) for b in value['boards'])}
                 code = 0
         except LoginError as exc:
+            if str(exc) in ('login_paused', 'login_control_unavailable', 'login_budget_exhausted'):
+                # A global stop during discovery cannot clear a task's local pause.
+                print('Global login paused, unavailable or limited.')
+                return 2
             result = {'status':'failed', 'paused':pause_required(str(exc)) or str(exc) == 'ranking_credentials_required', 'error':str(exc)}
             code = 2
         except Exception:

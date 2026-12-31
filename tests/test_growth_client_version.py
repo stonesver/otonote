@@ -1,4 +1,5 @@
 """Exercise the gateway against the official minimum-client-version failure."""
+from tests.login_fixture import login_guard
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -28,6 +29,7 @@ class GrowthClientVersionTests(unittest.TestCase):
         sdk = SimpleNamespace(device_id='FAKE-DEVICE', login=Mock(
             return_value=SdkIdentity('FAKE-UID', 'FAKE-TOKEN')))
         gateway = object.__new__(GrowthGateway)
+        gateway.guard = login_guard(self)
         gateway.profile = Profile('FAKE-APP-KEY')
         gateway.sdk_factory = Mock(return_value=sdk)
         gateway.game_factory = GameClient

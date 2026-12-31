@@ -1,6 +1,7 @@
 import http.client
 import json
 import threading
+from tests.login_fixture import login_guard
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
@@ -53,7 +54,7 @@ class GrowthWebTests(unittest.TestCase):
             self.diagnostics.append(record)
             if record['event'] == 'finish':
                 self.finished.set()
-        self.server = GrowthGateway(Profile('fake'), ['http://127.0.0.1:4342'], sdk_factory=FakeSdk,
+        self.server = GrowthGateway(Profile('fake'), ['http://127.0.0.1:4342'], guard=login_guard(self), sdk_factory=FakeSdk,
                                     game_factory=FakeGame, history_factory=FakeHistory,
                                     diagnostic_sink=capture)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -71,9 +72,47 @@ class GrowthWebTests(unittest.TestCase):
         connection.request(method,ROOT+path,body,headers)
         response=connection.getresponse();result=response.status,dict(response.getheaders()),response.read()
         connection.close()
-        if method=='POST' and path in ('read','gacha-history'):
+        if method=='POST' and path in ('read','gacha-history','sync'):
             self.assertTrue(self.finished.wait(1), 'diagnostic finish event missing')
         return result
+    def test_batch_reads_use_one_login_per_request_and_isolate_partial_failures(self):
+        from tests.test_global_account_reads import Transport
+        from tools.arena_personal import ArenaPersonalClient
+        from tools.growth_login import GameClient
+        transport = Transport()
+        self.server.game_factory = GameClient
+        self.server.arena_factory = ArenaPersonalClient
+        payload = dict(account='PRIVATE', password='PRIVATE-PASSWORD', serverId='global-en',
+                       services=['growth', 'gacha', 'arena'], seasonId='1', bandId='1')
+        with patch('grpc.secure_channel', side_effect=transport.channel):
+            status, headers, data = self.request('sync', body=json.dumps(payload))
+            self.assertEqual(status, 200, data)
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            self.assertNotIn(b'PRIVATE', data)
+            self.assertNotIn(b'FAKE', data)
+            self.assertEqual(set(json.loads(data)['results']), set(payload['services']))
+            self.assertEqual(json.loads(data)['results']['arena']['rank'], 12)
+            with patch('tools.growth_web.read_history', side_effect=LoginError('invalid_gacha_history')):
+                status, _, data = self.request('sync', body=json.dumps(payload))
+            self.assertEqual(status, 200, data)
+            self.assertEqual(set(json.loads(data)['results']), {'growth', 'arena'})
+            self.assertEqual(set(json.loads(data)['errors']), {'gacha'})
+        self.assertEqual(self.server.guard.read()['counts'], {'web': 2})
+        for method in ('PlayerPreLogin', 'PlayerLogin'):
+            self.assertEqual(sum(c[1].endswith('/'+method) for c in transport.calls), 2)
+
+    def test_batch_fails_closed_before_credentials(self):
+        payload = dict(account='PRIVATE', password='PRIVATE-PASSWORD', serverId='global-hmt', services=['growth'])
+        for delta in (dict(services=[]), dict(services=['growth']*2), dict(services=['arena']),
+                      dict(services=['bogus']), dict(bandId='1'), dict(serverId='jp')):
+            self.assertEqual(self.request('sync', body=json.dumps(payload | delta))[0], 400)
+        self.assertEqual(self.request('sync', delta={'X-Growth-Nonce':'bad'}, body=json.dumps(payload))[0], 403)
+        self.server.guard.command('pause')
+        self.assertEqual(self.request('capabilities', method='GET')[0], 503)
+        self.assertEqual(self.request('sync', body=json.dumps(payload))[0], 503)
+        self.assertEqual(self.request()[0], 503)
+        self.assertEqual(self.server.guard.read()['counts'], {})
+
     def test_same_origin_reads_return_only_own_snapshot_and_no_stored_session(self):
         status,headers,data=self.request()
         self.assertEqual(status,200);self.assertEqual(headers['Cache-Control'],'no-store')
@@ -229,7 +268,7 @@ if __name__=='__main__':
             data=json.loads(raw);self.assertEqual(status,200)
             self.assertEqual(data['serverId'],server_id);self.assertEqual(data['authMethods'],['email_password'])
             self.assertEqual(data['gameStatus']['status'],'no_maintenance_signal')
-            for path in ('read','gacha-history'):
+            for path in ('read','gacha-history','sync'):
                 status,_,raw=self.request(path,body=json.dumps({'serverId':server_id,'account':'FAKE-ACCOUNT','password':'FAKE-PASSWORD'}))
                 self.assertEqual(status,200)
                 self.assertEqual(json.loads(raw)['snapshot']['source']['serverId'],server_id)

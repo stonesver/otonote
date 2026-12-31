@@ -186,38 +186,39 @@ class ArenaPopulationClient(ArenaRankingClient):
     def export(self,identity,device_id,host,progress=lambda stage:None):
         if getattr(self,'population_master',None)!=getattr(self,'verified_master',self.plan['masterVersion']):
             raise LoginError('arena_population_master_mismatch')
-        auth=self.authenticate(identity,device_id,host,progress)
+        return super().export(identity, device_id, host, progress)
+
+    def read_boards(self,host,auth,progress):
+        progress('reading_rankings')
         observations=[];remaining=MAX_RUN_READS;last_rpc=None
-        try:
-            for band in self.plan['bandIds']:
-                if remaining==0:break
-                started=datetime.now(timezone.utc)
-                def reader(start,end):
-                    nonlocal remaining,last_rpc
-                    if remaining==0:raise ValueError('arena_population_budget_exceeded')
-                    if last_rpc is not None:time.sleep(max(0,1-(time.monotonic()-last_rpc)))
-                    remaining-=1
-                    payload=b''.join(integer(n,v) for n,v in enumerate([int(self.plan['seasonId']),int(band),start,end],1))
-                    raw=self.rpc(host,RPC,payload,auth);last_rpc=time.monotonic()
-                    return decode_population_response(raw)
-                try:
-                    counts=probe_population(reader,self.plan['populationThresholds'][band])
-                except ValueError as exc:
-                    if str(exc) not in ('arena_population_changed','arena_population_budget_exceeded'):raise
-                    # Preserve independently verified bands. Neither movement nor
-                    # exhausted budgets trigger retries or bypass the server cooldown.
-                    print(json.dumps(dict(bandId=band,status='skipped',reason=str(exc))),flush=True)
-                    continue
-                observed=datetime.now(timezone.utc)
-                if self.plan.get('populationValidUntil') and observed>=absolute(self.plan['populationValidUntil']):raise LoginError('arena_population_season_ended')
-                observations.append(dict(schemaVersion=2,serverId=self.server_id,seasonId=self.plan['seasonId'],bandId=band,
-                    method='rank_boundary_probe',accuracy='estimate',sourceReleaseId=self.plan['contentReleaseId'],
-                    masterVersion=self.plan['masterVersion'],observedMasterVersion=self.population_master,
-                    startedAt=started.isoformat(),observedAt=observed.isoformat(),expiresAt=(observed+timedelta(hours=6)).isoformat(),**counts))
-            if string(self.rpc(host,'app.masterdata.MasterdataService/Version',b'',()),1,optional=True)!=self.population_master:
-                raise LoginError('arena_population_master_mismatch')
-            if not observations:raise LoginError('arena_population_no_consistent_bands')
-        finally:auth.clear()
+        for band in self.plan['bandIds']:
+            if remaining==0:break
+            started=datetime.now(timezone.utc)
+            def reader(start,end):
+                nonlocal remaining,last_rpc
+                if remaining==0:raise ValueError('arena_population_budget_exceeded')
+                if last_rpc is not None:time.sleep(max(0,1-(time.monotonic()-last_rpc)))
+                remaining-=1
+                payload=b''.join(integer(n,v) for n,v in enumerate([int(self.plan['seasonId']),int(band),start,end],1))
+                raw=self.rpc(host,RPC,payload,auth);last_rpc=time.monotonic()
+                return decode_population_response(raw)
+            try:
+                counts=probe_population(reader,self.plan['populationThresholds'][band])
+            except ValueError as exc:
+                if str(exc) not in ('arena_population_changed','arena_population_budget_exceeded'):raise
+                # Preserve independently verified bands. Neither movement nor
+                # exhausted budgets trigger retries or bypass the server cooldown.
+                print(json.dumps(dict(bandId=band,status='skipped',reason=str(exc))),flush=True)
+                continue
+            observed=datetime.now(timezone.utc)
+            if self.plan.get('populationValidUntil') and observed>=absolute(self.plan['populationValidUntil']):raise LoginError('arena_population_season_ended')
+            observations.append(dict(schemaVersion=2,serverId=self.server_id,seasonId=self.plan['seasonId'],bandId=band,
+                method='rank_boundary_probe',accuracy='estimate',sourceReleaseId=self.plan['contentReleaseId'],
+                masterVersion=self.plan['masterVersion'],observedMasterVersion=self.population_master,
+                startedAt=started.isoformat(),observedAt=observed.isoformat(),expiresAt=(observed+timedelta(hours=6)).isoformat(),**counts))
+        if string(self.rpc(host,'app.masterdata.MasterdataService/Version',b'',()),1,optional=True)!=self.population_master:
+            raise LoginError('arena_population_master_mismatch')
+        if not observations:raise LoginError('arena_population_no_consistent_bands')
         return observations
 
 

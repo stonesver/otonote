@@ -1,5 +1,6 @@
 """Region/version integration with synthetic RPCs only; never authenticates players."""
 import json
+from tests.login_fixture import login_guard
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
@@ -49,13 +50,14 @@ class Transport:
                     if method.endswith('/PlayerPreLogin'):return integer(1,1) if transport.existing else b''
                     if method.endswith('/PlayerLogin'):return message(1,message(1,'FAKE-PLAYER')+message(2,'FAKE-CREDENTIAL'))
                     if method.endswith('/GetPlayerData'):return account_response()
+                    if method.endswith('/ArenaMyRank'):return message(2,integer(1,1)+integer(2,100)+integer(3,12))
                     if method=='/'+HISTORY_METHOD:return execution(51,51)
                     raise AssertionError('unexpected RPC')
                 return call
         return Channel()
 
 
-def gateway():
+def gateway(test):
     profiles=[];logins=[]
     def sdk(profile):
         profiles.append(profile)
@@ -66,6 +68,7 @@ def gateway():
             return SdkIdentity('FAKE-'+str(len(logins)),'FAKE-TOKEN')
         return SimpleNamespace(login=login,device_id='FAKE-DEVICE')
     value=object.__new__(GrowthGateway)
+    value.guard=login_guard(test)
     value.profile=Profile('FAKE-APP-KEY');value.sdk_factory=sdk
     value.game_factory=GameClient;value.history_factory=GachaHistoryClient
     return value,profiles,logins
@@ -73,7 +76,7 @@ def gateway():
 
 class GlobalAccountReadsTests(unittest.TestCase):
     def test_each_region_and_feature_freezes_one_negotiated_version_and_authenticates_independently(self):
-        value,profiles,logins=gateway();transport=Transport()
+        value,profiles,logins=gateway(self);transport=Transport()
         with patch('grpc.secure_channel',side_effect=transport.channel):
             for server_id, server in GLOBAL_SERVERS.items():
                 for history in (False,True):
@@ -99,7 +102,7 @@ class GlobalAccountReadsTests(unittest.TestCase):
         self.assertFalse(hasattr(value,'identity'))
 
     def test_missing_role_never_creates_or_logs_into_role(self):
-        transport=Transport(existing=False);value,_,logins=gateway()
+        transport=Transport(existing=False);value,_,logins=gateway(self)
         with patch('grpc.secure_channel',side_effect=transport.channel):
             status,result=value.read_growth('FAKE','FAKE',server_id='global-en')
         self.assertEqual((status,result['error']),(422,'no_existing_role_in_selected_server'))
@@ -107,7 +110,7 @@ class GlobalAccountReadsTests(unittest.TestCase):
         self.assertFalse(any(c[1].endswith('/PlayerLogin') for c in transport.calls))
 
     def test_late_upgrade_stops_without_replaying_credentials_or_changing_frozen_version(self):
-        transport=Transport(late_update=True);value,profiles,logins=gateway()
+        transport=Transport(late_update=True);value,profiles,logins=gateway(self)
         with patch('grpc.secure_channel',side_effect=transport.channel):
             status,result=value.read_growth('FAKE','FAKE',server_id='global-kr')
         self.assertEqual((status,result['error']),(422,'game_client_update_required'))
@@ -144,7 +147,7 @@ class GlobalAccountReadsTests(unittest.TestCase):
             self.assertEqual(call.call_count,2)
 
     def test_local_exporter_uses_selected_region_and_negotiated_sdk_version(self):
-        _,profiles,_=gateway()
+        _,profiles,_=gateway(self)
         def sdk(profile):
             profiles.append(profile)
             return SimpleNamespace(device_id='FAKE',login=lambda account,password:SdkIdentity('FAKE','FAKE'))

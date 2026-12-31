@@ -2,6 +2,8 @@ import copy
 import json
 import tempfile
 import threading
+from tools.ranking_sessions import RankingSessions
+from tests.login_fixture import login_guard
 import unittest
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
@@ -79,7 +81,7 @@ class ArenaLiveTests(unittest.TestCase):
    root=Path(folder);raw=json.dumps(projection()).encode();p=root/'arena.json';p.write_bytes(raw)
    (root/'account').write_text('synthetic-account');(root/'password').write_text('synthetic-password');auth=[('token','synthetic-private')];calls=[]
    class Game:
-    client_version='1.1.0';server={'language':'zh-TW'}
+    server_id='global-hmt';client_version='1.1.0';server={'language':'zh-TW'}
     def __init__(self,plan):self.plan=plan
     def discover(self):return 'synthetic-host'
     def authenticate(self,*args):return auth
@@ -90,16 +92,22 @@ class ArenaLiveTests(unittest.TestCase):
     def __init__(self,*args):pass
     def login(self,*args):calls.append('login');return object()
    with patch('tools.arena_live.Profile.from_resources',return_value=Profile('FAKE')),patch('tools.arena_live.read_plan',return_value=dict(seasonId='1',contentReleaseId='test-release',projectionSha256='a'*64,limit=100)):
-    reader=CaptureRange(projection=p,digest=hashlib.sha256(raw).hexdigest(),sdk_resources=root/'unused',state_dir=root/'state',lock_dir=root/'lock',credentials=root,game_factory=Game,sdk_factory=SDK)
+    reader=CaptureRange(projection=p,digest=hashlib.sha256(raw).hexdigest(),sdk_resources=root/'unused',state_dir=root/'state',lock_dir=root/'lock',credentials=root,sessions=RankingSessions(login_guard(self)),game_factory=Game,sdk_factory=SDK)
     (root/'state/status.json').write_text(json.dumps(dict(paused=True)))
     with self.assertRaises(LiveQueryError):reader('global-hmt','1','1',10001,10100)
     self.assertEqual(calls,[]);(root/'state/status.json').write_text(json.dumps(dict(paused=False)))
     data=reader('global-hmt','1','1',10001,10100);self.assertEqual(data['entries'][0]['rank'],10001);self.assertEqual(auth,[]);self.assertEqual(calls[0],'login')
+    reader('global-hmt','1','1',10001,10100)
+    self.assertEqual(calls.count('login'),1)
+    self.assertEqual(reader.sessions.guard.read()['reuses'],{'live':1})
+    reader.sessions.guard.command('pause')
+    with self.assertRaises(LiveQueryError):reader('global-hmt','1','1',10001,10100)
+    self.assertFalse(reader.sessions._sessions)
     with self.assertRaises(ValueError):reader('global-hmt','1','1',10001,10101)
     from tools.growth_login import LoginError
     class FailedGame(Game):
      def rpc(self,*args):raise LoginError('game_authentication_failed')
-    failed=CaptureRange(projection=p,digest=hashlib.sha256(raw).hexdigest(),sdk_resources=root/'unused',state_dir=root/'state',lock_dir=root/'lock',credentials=root,game_factory=FailedGame,sdk_factory=SDK)
+    failed=CaptureRange(projection=p,digest=hashlib.sha256(raw).hexdigest(),sdk_resources=root/'unused',state_dir=root/'state',lock_dir=root/'lock',credentials=root,sessions=RankingSessions(login_guard(self)),game_factory=FailedGame,sdk_factory=SDK)
     auth.append(('token','synthetic-private'))
     with self.assertRaises(LiveQueryError):failed('global-hmt','1','1',10001,10100)
     self.assertEqual(auth,[]);self.assertTrue(json.loads((root/'state/arena-live-status.json').read_text())['paused'])

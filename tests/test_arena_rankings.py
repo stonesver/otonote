@@ -215,7 +215,7 @@ class ArenaRankingTests(unittest.TestCase):
     def test_failed_capture_reports_only_stage_and_bounded_reason(self):
         from unittest.mock import patch
         from tools import collect_arena_rankings as capture
-        def fail(*args, progress):
+        def fail(*args, progress, sessions):
             progress('reading_rankings')
             raise ValueError('private-secret')
         with (tempfile.TemporaryDirectory() as folder,

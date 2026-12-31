@@ -43,6 +43,9 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
         <p class="account-hub-service-status" data-hub-service-status role="status" aria-live="polite">
           {en ? 'Checking account sync service…' : '正在检查网页同步服务…'}
         </p>
+        <button class="ui-btn-soft" type="button" data-hub-local hidden>
+          {en ? 'Import a local JSON file' : '从本地导入 JSON'}
+        </button>
 
         <form data-hub-form>
           <div class="account-hub-services" role="group" aria-label={en ? 'Select services to sync' : '选择本次同步功能'}>
@@ -289,7 +292,9 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
       serviceStatus.textContent = en ? 'Checking account sync service…' : '正在检查网页同步服务…';
       fields.disabled = true;
 
-      const res = await client.checkCapabilities(ctx.serverId);
+      const res = await client.checkCapabilities(ctx.serverId, en);
+      if (res.reason === 'aborted') return;
+      q('[data-hub-local]').hidden = Boolean(res.ok && !res.maintenance);
       pill.dataset.state = res.maintenance ? 'maintenance' : res.ok ? 'ready' : 'error';
       serviceStatus.dataset.state = res.ok && !res.maintenance ? 'ready' : 'error';
       serviceStatus.textContent = res.message;
@@ -340,6 +345,7 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
 
     q('[data-account-hub-close]').addEventListener('click', () => dialog.close());
     q('[data-hub-recheck]').addEventListener('click', () => void checkConnection());
+    q('[data-hub-local]').addEventListener('click', () => q('[data-hub-json-file]').click());
 
     dialog.querySelector('[data-hub-switch="team"]')?.addEventListener('click', () => {
       opener = null;
@@ -448,11 +454,15 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
           setStatus(en ? 'Sync complete. Review results on the right.' : '同步完成，请在右侧确认或查看结果。', 'success');
         }
 
-        if (outcome.abortedReason === 'paused') {
+        if (outcome.abortedReason === 'paused' || outcome.abortedReason === 'unavailable') {
+          q('[data-hub-local]').hidden = false;
           q('[data-hub-server-pill]').dataset.state = 'error';
           q('[data-hub-service-status]').dataset.state = 'error';
-          q('[data-hub-service-status]').textContent = en ? 'Login paused. Recheck later.' : '登录服务已暂停，请稍后重新检查。';
+          q('[data-hub-service-status]').textContent = outcome.abortedReason === 'paused'
+            ? (en ? 'Login paused. Recheck later.' : '登录服务已暂停，请稍后重新检查。')
+            : (en ? 'Login unavailable. Recheck later.' : '登录服务暂不可用，请稍后重新检查。');
         } else if (outcome.nonceExpired || outcome.maintenance) {
+          q('[data-hub-local]').hidden = false;
           q('[data-hub-server-pill]').dataset.state = outcome.maintenance ? 'maintenance' : 'error';
           q('[data-hub-service-status]').dataset.state = 'error';
           q('[data-hub-service-status]').textContent = outcome.maintenance
@@ -543,12 +553,16 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
     window.addEventListener('game-service-status-change', (event) => {
       const detail = (event as CustomEvent).detail;
       const ctx = currentServerContext();
-      if (!ctx.serverId || !client.getState().nonce) return;
-      const next = client.applyGameStatus(detail?.servers?.[ctx.serverId]);
-      q('[data-hub-server-pill]').dataset.state = next.maintenance ? 'maintenance' : 'ready';
-      q('[data-hub-service-status]').dataset.state = next.maintenance ? 'error' : 'ready';
+      if (!dialog.open || !ctx.serverId || !accountServer(ctx.serverId)) return;
+      if (!client.getState().nonce && !['paused','unavailable'].includes(detail?.loginStatus)) return;
+      const next = client.applyGameStatus(detail?.servers?.[ctx.serverId], detail?.loginStatus, en);
+      const blocked = Boolean(next.blocked || next.maintenance);
+      if (blocked) q<HTMLInputElement>('[data-hub-password]').value = '';
+      q('[data-hub-local]').hidden = !blocked;
+      q('[data-hub-server-pill]').dataset.state = next.maintenance ? 'maintenance' : blocked ? 'error' : 'ready';
+      q('[data-hub-service-status]').dataset.state = blocked ? 'error' : 'ready';
       q('[data-hub-service-status]').textContent = next.message;
-      q<HTMLFieldSetElement>('[data-hub-fields]').disabled = next.maintenance;
+      q<HTMLFieldSetElement>('[data-hub-fields]').disabled = blocked || client.getState().busy;
     });
 
     dialog.addEventListener('close', () => {

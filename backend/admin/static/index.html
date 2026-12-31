@@ -38,6 +38,15 @@
       </section>
     </section>
     <section id="view-growth" class="view" hidden>
+      <div class="section-bar"><h2>共享登录控制</h2><span>网页同步与榜单采集 · SDK 实际尝试</span></div>
+      <section class="panel" id="login-control" aria-label="登录状态与操作"></section>
+      <div class="metrics" id="login-metrics"></div>
+      <div class="columns">
+        <div class="panel"><div class="panel-heading"><h2>登录来源</h2><span>近 1 小时 / 24 小时</span></div><div id="login-sources"></div></div>
+        <div class="panel"><div class="panel-heading"><h2>SDK 错误</h2><span>近 1 小时 / 24 小时</span></div><div id="login-errors"></div></div>
+      </div>
+      <div class="panel"><div class="panel-heading"><h2>榜单会话</h2><span>新建 / 复用 / 失效</span></div><div id="login-regions"></div></div>
+      <details class="panel"><summary>最近控制操作</summary><div id="login-actions"></div></details>
       <div class="section-bar"><h2>BHK 登录与养成读取</h2><span>最近 24 小时 · 仅统计到达 Nginx 的 POST</span></div>
       <div class="metrics" id="growth-metrics"></div>
       <div class="columns"><div class="panel"><div class="panel-heading"><h2>HTTP 状态</h2><span>按响应码</span></div><div id="growth-statuses"></div></div><div class="panel"><div class="panel-heading"><h2>网关错误码</h2><span>已完成且可关联的请求</span></div><div id="growth-errors"></div></div></div>

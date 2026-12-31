@@ -325,6 +325,65 @@ function settings(){rows($('settings'),[
   ['连接方式',config.connection],['运行模式',config.preview?'本地只读预览':'认证代理保护'],
   ...config.sites.map(s=>[s.name,s.id,`网站公告${s.noticesEnabled?'已接入':'未配置'} · ${s.nodes?.length||0} 个资源节点`]),
   ...config.nodes.map(n=>[n.name,n.canPublish&&config.publicationReview?'可审核发布':'未开放发布审核'])]);}
+const loginSources = {web:'网页同步',event:'活动榜',finalize:'最终归档',arena:'激奏榜',population:'人数探测',live:'即时查询'};
+const loginActions = {init:'初始化',pause:'人工暂停',resume:'解除暂停'};
+const loginReasons = {initial:'初始化',manual:'人工操作',interrupted:'认证中断',rate_limited:'上游限流',verification_required:'需要安全验证'};
+let changingLogin = false, loginRevision = 0;
+function renderLoginControl(result, site, gen) {
+  const box=$('login-control');
+  if(result.status!=='ok'){
+    empty(box,result.status==='unconfigured'?'尚未配置共享登录控制':'控制状态不可用','登录统计与操作暂不可用，HTTP 诊断独立显示。');
+    for(const id of ['login-metrics','login-sources','login-regions','login-errors','login-actions']) $(id).replaceChildren();
+    return;
+  }
+  const d=result.data;
+  const heading=el('div',null,'panel-heading');
+  heading.append(el('h2',d.paused?'登录与会话复用已暂停':'允许登录与会话复用'));
+  if(result.canWrite){
+    const action=d.paused?'resume':'pause',button=el('button',d.paused?'解除暂停':'暂停登录');
+    button.disabled=changingLogin;
+    button.onclick=async()=>{
+      if(changingLogin||gen!==generation||site!==siteId())return;
+      const prompt=d.paused?'确认已获准解除全局暂停？后续请求将可发起登录。此操作不启动服务，也不会执行测试登录。':'确认暂停所有网页账号同步和榜单登录及复用？已保存榜单仍可查看。';
+      if(!window.confirm(prompt))return;
+      changingLogin=true;loginRevision++;button.disabled=true;
+      try{
+        const next=await api('/api/login-control/'+encodeURIComponent(site),{method:'POST',
+          headers:{'Content-Type':'application/json','X-OurNotes-Request':'1'},body:JSON.stringify({action,generation:d.generation})});
+        if(gen===generation){changingLogin=false;renderLoginControl(next,site,gen);status('共享登录状态已更新');}
+      }catch(error){
+        if(gen===generation){empty(box,'操作结果待核对','请刷新状态后再操作。');status(error.message,true);}
+      }finally{changingLogin=false;if(gen!==generation&&currentView==='growth')void refreshLogin(generation);}
+    };
+    heading.append(button);
+  } else heading.append(el('span','只读'));
+  const source=d.source==='operator'?'管理员':loginSources[d.source]||'未知来源';
+  box.replaceChildren(heading,el('p',`${loginReasons[d.reason]||d.reason} · ${source} · ${stamp(d.changedAt)}`),
+    el('p',`最近 SDK 成功：${stamp(d.lastSuccessAt)} · 统计起点：${stamp(d.metricsSince)} · 更新于 ${stamp(d.generatedAt)}`,'caption'));
+  rows($('login-actions'),d.actions.slice().reverse().map(a=>[loginActions[a.action],stamp(a.at),'版本 '+a.generation]),'暂无控制操作');
+  if(!d.metricsSince){
+    empty($('login-metrics'),'尚无分时统计','升级前的累计计数不计入滚动窗口。');
+    for(const id of ['login-sources','login-regions','login-errors']) $(id).replaceChildren();
+    return;
+  }
+  const windows=[[d.hour,'近 1 小时'],[d.day,'近 24 小时']];
+  metrics($('login-metrics'),windows.flatMap(([w,label])=>{
+    const total=Object.values(w.attempts).reduce((sum,n)=>sum+n,0);
+    const reused=Object.values(w.regions).reduce((sum,r)=>sum+r.reused,0);
+    return [[label+' · SDK 登录',number(total),total?`成功 ${number(w.successes)} · ${number(100*w.successes/total)}%`:'无登录尝试'],
+      [label+' · 会话复用',number(reused),'不计入 SDK 登录次数']];
+  }));
+  rows($('login-sources'),Object.entries(loginSources).map(([key,title])=>[title,`${number(d.hour.attempts[key])} / ${number(d.day.attempts[key])}`]));
+  rows($('login-errors'),Object.entries(d.day.errors).map(([code,count])=>[code,`${number(d.hour.errors[code]||0)} / ${number(count)}`]),'窗口内无 SDK 错误');
+  rows($('login-regions'),Object.entries({'global-hmt':'港澳台','global-en':'EN','global-kr':'韩服'}).flatMap(([key,title])=>
+    windows.map(([w,label])=>{const r=w.regions[key];return [title+' · '+label,[r.created,r.reused,r.invalidated].map(number).join(' / ')];})));
+}
+async function refreshLogin(gen){
+  if(changingLogin)return;
+  const site=siteId(),revision=++loginRevision;
+  const result=await api('/api/login-control/'+encodeURIComponent(site)).catch(()=>({status:'unavailable'}));
+  if(gen===generation&&revision===loginRevision)renderLoginControl(result,site,gen);
+}
 async function refreshGrowth(gen=generation){
   const result=await api(`/api/growth/${encodeURIComponent(siteId())}`);
   if(gen!==generation)return;
@@ -332,7 +391,7 @@ async function refreshGrowth(gen=generation){
   if(result.status!=='ok'||!d){
     metrics($('growth-metrics'),[['POST 请求','—','诊断快照不可用'],['成功','—','HTTP 2xx'],['422','—','登录或请求失败'],['408 / 429','—','超时 / 限流']]);
     for(const id of ['growth-statuses','growth-errors','growth-failures'])empty($(id),'诊断快照暂不可用','检查宿主机导出定时器与统计服务。');
-    status('登录诊断暂不可用',true);return;
+    status('HTTP 诊断快照暂不可用',true);return;
   }
   const counts=d.statusCounts||{}, successes=Object.entries(counts).reduce((sum,[code,count])=>sum+(Number(code)<300?count:0),0);
   metrics($('growth-metrics'),[['POST 请求',number(d.requests),'近 24 小时'],['成功',number(successes),'HTTP 2xx'],['422',number(counts['422']||0),'通常为业务拒绝'],['408 / 429',`${number(counts['408']||0)} / ${number(counts['429']||0)}`,'请求超时 / 网关限流']]);
@@ -357,7 +416,7 @@ async function refresh(){
   if(inFlight.has(view)){$('refresh').disabled=true;return;}
   const gen=generation;inFlight.set(view,gen);$('refresh').disabled=true;
   try{
-    if(view==='growth')await refreshGrowth(gen);
+    if(view==='growth')await Promise.all([refreshGrowth(gen),refreshLogin(gen)]);
     else if(view==='tasks')await refreshNodes(gen);
     else if(view==='server')await Promise.all([refreshNodes(gen), refreshServerNotices(gen)]);
     else if(view==='notices')await notices.load();
@@ -402,6 +461,7 @@ function navigate(){
 $('refresh').addEventListener('click',()=>refresh());
 $('site').addEventListener('change',()=>{
   for (const id of ['nodes', 'server-nodes', 'server-notice-list']) $(id).replaceChildren();
+  renderLoginControl({status:'unavailable'});
   navigate();
 });
 addEventListener('hashchange',navigate);

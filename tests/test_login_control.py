@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from tests.login_fixture import login_guard
 from tools import collect_arena_rankings, collect_player_rankings, ranking_worker
 from tools.growth_login import LoginError, Profile
-from tools.login_guard import LIMIT, LoginGuard
+from tools.login_guard import LIMIT, LoginGuard, diagnostics
 from tools.ranking_sessions import RankingSessions
 
 
@@ -22,6 +22,27 @@ class LoginControlTests(unittest.TestCase):
 
     def submit(self, guard, source):
         return guard.login(source, self.sdk, 'PRIVATE-ACCOUNT', 'PRIVATE-PASSWORD')
+
+    def test_private_rolling_windows_exclude_rejections_and_arbitrary_error_text(self):
+        with patch('tools.login_guard.time.time', return_value=120):
+            self.submit(self.guard, 'web')
+        with patch('tools.login_guard.time.time', return_value=3600):
+            self.submit(self.guard, 'event')
+        with patch('tools.login_guard.time.time', return_value=86400):
+            for code in ('PRIVATE', 'sdk_service_800000', 'login_paused'):
+                self.sdk.login.side_effect = LoginError(code)
+                with self.assertRaisesRegex(LoginError, code):
+                    self.submit(self.guard, 'web')
+            view = diagnostics(self.guard.read())
+            self.assertEqual(view['hour']['attempts']['web'], 2)
+            self.assertEqual(view['hour']['successes'], 0)
+            self.assertEqual(view['day']['successes'], 2)
+            self.assertEqual(view['day']['errors'], {'other': 1, 'sdk_service_800000': 1})
+            self.assertEqual(view['lastSuccessAt'], 3600)
+            self.assertEqual(view['source'], 'web')
+            self.assertNotIn('PRIVATE', self.guard.path.read_text())
+        with patch('tools.login_guard.time.time', return_value=86520):
+            self.assertEqual(diagnostics(self.guard.read())['day']['successes'], 1)
 
     def test_first_trip_blocks_waiting_caller_and_survives_restart(self):
         entered, release = threading.Event(), threading.Event()
@@ -35,6 +56,7 @@ class LoginControlTests(unittest.TestCase):
         with ThreadPoolExecutor(2) as pool:
             first = pool.submit(self.submit, self.guard, 'web')
             self.assertTrue(entered.wait(3))
+            self.assertEqual(self.second.public_status(), 'checking')
             waiting = pool.submit(self.submit, self.second, 'event')
             release.set()
             with self.assertRaisesRegex(LoginError, 'sdk_service_800000'):
@@ -105,6 +127,8 @@ class LoginControlTests(unittest.TestCase):
         arena({'populationThresholds': {}}, *args, before_login=before, **opts)
         before.assert_called_once()
         self.assertEqual(self.guard.read()['reuses'], {'finalize': 1, 'arena': 1, 'population': 1})
+        self.assertEqual(diagnostics(self.guard.read())['hour']['regions']['global-en'],
+                         {'created': 1, 'reused': 3, 'invalidated': 0})
         game.authenticate.assert_called_once()
         game.read_boards.side_effect = LoginError('game_rpc_unauthenticated')
         with self.assertRaisesRegex(LoginError, 'game_rpc_unauthenticated'):
@@ -120,6 +144,9 @@ class LoginControlTests(unittest.TestCase):
         event({}, *args, **opts)
         event({}, args[0], 'PRIVATE-OTHER', *args[2:], **opts)
         self.assertEqual(self.sdk.login.call_count, 6)
+        regions = diagnostics(self.guard.read())['day']['regions']
+        self.assertEqual(regions['global-en']['invalidated'], 1)
+        self.assertEqual(regions['global-kr']['created'], 3)
         self.guard.command('pause')
         self.guard.command('resume')
         event({}, *args, **opts)

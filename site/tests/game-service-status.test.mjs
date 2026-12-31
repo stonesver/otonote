@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {maintenanceNotice,retainMaintenance,maintenanceStatusRows,installGameServiceNotice} from '../src/lib/game-service-status.mjs';
+import {maintenanceNotice,retainMaintenance,maintenanceStatusRows,installGameServiceNotice,loginRestriction} from '../src/lib/game-service-status.mjs';
 import {setupAccountGrowthImport} from '../src/lib/account-growth-ui.mjs';
 import {GachaHistoryTool} from '../src/lib/gacha-history-ui.mjs';
 
@@ -85,10 +85,23 @@ test('maintenance status rejects stale responses, retain uncertainty, and disapp
     assert.deepEqual(rows,[]);
     assert.equal(root.hidden,true);
     assert.equal(requests.length,4);
+    for (const status of ['paused','checking','unavailable','available']) {
+      response={...response,loginStatus:status};
+      await timers.findLast(timer=>timer.delay===60000).callback();await flush();
+      assert.equal(loginRestriction('jp'),null);
+      if (status==='available') {
+        assert.equal(root.hidden,true);
+        assert.equal(loginRestriction('global-en'),null);
+      } else {
+        assert.match(rows[0].title,status==='unavailable'?/暂不可用/:/已暂停/);
+        assert.match(rows[0].timing,/本地/);
+        assert.equal(loginRestriction('global-en'),status==='checking'?'paused':status);
+      }
+    }
     document.dispatchEvent(new Event('ournotes:shell-dispose'));
     assert.equal(requests.at(-1).options.signal.aborted,true);
     assert.equal(timers.findLast(timer=>timer.delay===60000).cleared,true);
-    window.dispatchEvent(restored);await flush();assert.equal(requests.length,4);
+    window.dispatchEvent(restored);await flush();assert.equal(requests.length,8);
   } finally {stop?.();Object.assign(globalThis,previous);}
 });
 

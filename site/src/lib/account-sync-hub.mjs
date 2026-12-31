@@ -1,5 +1,5 @@
 import { accountCapabilitiesUrl, accountServer } from './account-servers.mjs';
-import { maintenanceNotice } from './game-service-status.mjs';
+import { loginNotice, maintenanceNotice } from './game-service-status.mjs';
 
 export const GACHA_HANDOFF_KEY = 'ournotes:gacha-handoff:v1';
 const GACHA_MEMORY_SYMBOL = Symbol.for('ournotes.gacha.session.v1');
@@ -81,9 +81,9 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
 
   const getState = () => ({ nonce, capabilities, serverId: activeServerId, maintenance, busy });
 
-  async function checkCapabilities(serverId) {
+  async function checkCapabilities(serverId, en = false) {
     if (busy) return { ok: false, reason: 'busy', message: '正在执行同步，请稍候。' };
-    checkAbort?.abort();
+    checkAbort?.abort('cancelled');
     nonce = null;
     capabilities = null;
     activeServerId = serverId ?? null;
@@ -106,7 +106,9 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
         signal: controller.signal,
       });
       if (response.status === 503) {
-        return { ok: false, reason: 'unavailable', message: '登录服务暂停中，请稍后重新检查或使用本地 JSON 导入。' };
+        const body = await response.json().catch(() => null);
+        const reason = body?.error === 'login_paused' ? 'paused' : 'unavailable';
+        return { ok: false, reason, message: loginNotice(reason,en) };
       }
       if (!response.ok) {
         return { ok: false, reason: 'unavailable', message: '登录服务暂不可用，请稍后重新检查。' };
@@ -134,10 +136,11 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
         capabilities: result,
         maintenance,
         message: maintenance
-          ? maintenanceNotice(result.gameStatus)
-          : '共用登录服务已连接 · 每次点击手动同步，不保存密码或令牌',
+          ? maintenanceNotice(result.gameStatus,en?'en':'zh')
+          : en ? 'Connected. Manual sync only. Passwords and tokens are not saved.' : '共用登录服务已连接 · 每次点击手动同步，不保存密码或令牌',
       };
     } catch (error) {
+      if (controller.signal.reason === 'cancelled') return { ok:false, reason:'aborted', message:'连接检查已取消。' };
       return {
         ok: false,
         reason: error?.name === 'AbortError' ? 'timeout' : 'unavailable',
@@ -149,7 +152,15 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
     }
   }
 
-  function applyGameStatus(observation) {
+  function applyGameStatus(observation, status, en = false) {
+    if (status === 'paused' || status === 'unavailable') {
+      checkAbort?.abort('cancelled');
+      nonce = null;
+      return { blocked:true, maintenance, message:loginNotice(status,en) };
+    }
+    if (maintenance && observation?.status !== 'no_maintenance_signal' && observation?.status !== 'maintenance') {
+      return { maintenance, message:maintenanceNotice(capabilities?.gameStatus,en?'en':'zh') };
+    }
     maintenance = observation?.status === 'maintenance';
     if (capabilities) {
       capabilities = { ...capabilities, gameStatus: observation };
@@ -157,8 +168,8 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
     return {
       maintenance,
       message: maintenance
-        ? maintenanceNotice(observation)
-        : '共用登录服务已连接 · 每次点击手动同步，不保存密码或令牌',
+        ? maintenanceNotice(observation,en?'en':'zh')
+        : en ? 'Connected. Manual sync only. Passwords and tokens are not saved.' : '共用登录服务已连接 · 每次点击手动同步，不保存密码或令牌',
     };
   }
 
@@ -250,7 +261,10 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
             abortedReason = 'update';
           } else if (response.status === 429) {
             abortedReason = 'rate_limited';
-          } else if (['login_paused', 'login_control_unavailable', 'sdk_service_800000', 'sdk_http_429'].includes(parsed?.error)
+          } else if (parsed?.error === 'login_control_unavailable' || (response.status === 503 && !parsed?.error)) {
+            nonce = null;
+            abortedReason = 'unavailable';
+          } else if (['login_paused', 'sdk_service_800000', 'sdk_http_429'].includes(parsed?.error)
               || ['verification_required', 'rate_limited'].includes(parsed?.reason)) {
             nonce = null;
             abortedReason = 'paused';
@@ -262,6 +276,7 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
           const messages = {
             ...ERROR_MESSAGES, expired: '本次连接校验已过期，请点击“重新检查”。',
             paused: '登录服务已暂停，请稍后重新检查或使用本地 JSON 导入。',
+            unavailable: '登录服务暂不可用，请稍后重新检查或使用本地 JSON 导入。',
             update: '游戏要求更新客户端，本次同步已停止。',
             maintenance: maintenance ? maintenanceNotice(capabilities.gameStatus) : '',
             failed: '同步失败，请稍后重新检查。',

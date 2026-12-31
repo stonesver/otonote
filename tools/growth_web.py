@@ -289,7 +289,7 @@ class Handler(BaseHTTPRequestHandler):
             snapshot = self.server.game_status.snapshot(wait=False)
             if snapshot is None:
                 return self.reply(503, {'error': 'status_refreshing'})
-            return self.reply(200, snapshot)
+            return self.reply(200, {**snapshot, 'loginStatus': self.server.guard.public_status()})
         if path != ROOT + 'capabilities':
             return self.reply(404, {'error': 'not_found'})
         query = parse_qs(parsed.query, keep_blank_values=True)
@@ -299,8 +299,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {'error': 'unsupported_game_server'})
         try:
             self.server.guard.available()
-        except LoginError:
-            return self.reply(503, {'enabled': False, 'error': 'login_paused'})
+        except LoginError as exc:
+            code = 'login_paused' if str(exc) == 'login_paused' else 'login_control_unavailable'
+            return self.reply(503, {'enabled': False, 'error': code})
         result = {'enabled': True, 'batchSync': True, 'region': 'global', 'serverId': server_id,
                   'servers': list(GLOBAL_SERVERS), 'nonce': self.server.nonce,
                   'gachaHistory': True, 'arenaPersonal': True, 'authMethods': ['email_password']}

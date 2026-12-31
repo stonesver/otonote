@@ -1,10 +1,11 @@
 """Ranking account only. All callers already hold the shared capture lock."""
+import time
 from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
 
 from tools.growth_login import LoginError
-from tools.login_guard import LoginGuard
+from tools.login_guard import LoginGuard, record
 
 
 class RankingSessions:
@@ -36,6 +37,7 @@ class RankingSessions:
                 if reuse:
                     counts = state.setdefault('reuses', {})
                     counts[source] = counts.get(source, 0) + 1
+                    record(state, f'reused:{server}', time.time())
                     self.guard.save(state)
             if reuse:
                 before_read()
@@ -49,6 +51,7 @@ class RankingSessions:
                 identity, generation = self.guard.login(source, sdk, account, password, before_read)
                 auth = game.authenticate(identity, sdk.device_id, host, progress)
                 identity = None
+                self.guard.session_event('created', server)
                 self._sessions[server] = ((binding, generation), list(auth))
             account = password = ''
             yield auth
@@ -58,7 +61,9 @@ class RankingSessions:
             elif str(exc).startswith(('game_authentication_failed', 'game_rpc_unauthenticated',
                                       'game_rpc_permission_denied', 'game_rpc_resource_exhausted',
                                       'game_client_update_required', 'game_maintenance')):
-                self.discard(server)
+                if server in self._sessions:
+                    self.discard(server)
+                    self.guard.session_event('invalidated', server)
             raise
         finally:
             if auth is not None:

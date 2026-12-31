@@ -130,6 +130,41 @@ def create_admin(config, transport=request_json, publication_dispatch=None):
         except (OSError, ValueError):
             return {'status': 'unavailable', 'data': None}
 
+    def login_control(site_id, actor, command=None):
+        control = sites.get(site_id, {}).get('loginControl')
+        if not control:
+            if command is not None:
+                raise HTTPException(403, 'login control disabled')
+            return {'status': 'unconfigured'}
+        writable = not preview and actor in control.get('users', [])
+        if command is not None and not writable:
+            raise HTTPException(403, 'login control read only')
+        from tools.login_guard import LoginError, LoginGuard, diagnostics
+        guard = LoginGuard(control['directory'])
+        try:
+            state = (guard.command('status') if command is None else
+                     guard.command(command['action'], expected_generation=command['generation']))
+            return {'status': 'ok', 'canWrite': writable, 'data': diagnostics(state)}
+        except LoginError as exc:
+            if str(exc) == 'login_control_changed':
+                raise HTTPException(409, 'login control changed')
+            if command is not None:
+                raise HTTPException(503, 'login control unavailable')
+            return {'status': 'unavailable'}
+
+    @app.get('/api/login-control/{site_id}')
+    def read_login_control(site_id: str, request: Request):
+        return login_control(site_id, request.state.actor)
+
+    @app.post('/api/login-control/{site_id}')
+    async def change_login_control(site_id: str, request: Request):
+        from starlette.concurrency import run_in_threadpool
+        command = await small_json(request)
+        if (set(command) != {'action', 'generation'} or command['action'] not in ('pause', 'resume')
+                or type(command['generation']) is not int):
+            raise HTTPException(400, 'invalid login control action')
+        return await run_in_threadpool(login_control, site_id, request.state.actor, command)
+
     @app.get('/api/nodes/{node_id}')
     def node_state(node_id: str):
         if node_id not in nodes:

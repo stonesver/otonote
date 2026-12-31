@@ -3,6 +3,7 @@ import http.client
 import json
 import tempfile
 import threading
+from tests.login_fixture import login_guard
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -22,7 +23,7 @@ class PreviewGrowthTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         (self.root / 'code-release.json').write_text('{"codeId":"test"}')
         self.gateway = GrowthGateway(Profile('fake'), ['http://127.0.0.1:4338'],
-                                     sdk_factory=FakeSdk, game_factory=FakeGame, history_factory=FakeHistory)
+                                     guard=login_guard(self), sdk_factory=FakeSdk, game_factory=FakeGame, history_factory=FakeHistory)
         upstream = f'http://127.0.0.1:{self.gateway.server_port}'
         self.preview = ThreadingHTTPServer(('127.0.0.1', 0), handler(self.root, self.root, growth_upstream=upstream))
         for server in (self.gateway, self.preview):
@@ -56,6 +57,21 @@ class PreviewGrowthTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)['snapshot']['growth']['tgw']['point'], 4000)
         self.assertNotIn(b'PRIVATE', body)
+
+    def test_batch_uses_same_restricted_proxy_and_only_one_login(self):
+        from tools.growth_login import GameClient
+        from tests.test_global_account_reads import Transport
+        self.gateway.game_factory = GameClient
+        payload = json.dumps(dict(account='PRIVATE', password='PRIVATE-PASSWORD',
+                                  serverId='global-hmt', services=['growth', 'gacha']))
+        with patch('grpc.secure_channel', side_effect=Transport().channel):
+            status, headers, body = self.request('sync', body=payload)
+            self.assertEqual(status, 200)
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            self.assertEqual(set(json.loads(body)['results']), {'growth', 'gacha'})
+            self.assertNotIn(b'PRIVATE', body)
+            self.assertEqual(self.request('sync', body=payload, delta={'Origin': 'https://other.invalid'})[0], 403)
+        self.assertEqual(self.gateway.guard.read()['counts'], {'web': 1})
 
     def test_browser_provenance_and_route_restrictions_survive_proxy(self):
         with patch.object(FakeSdk, 'login') as login:

@@ -1,22 +1,14 @@
 [Unit]
 Description=OurNotes %i event ranking capture
-Requires=docker.service
-After=docker.service network-online.target
-Wants=network-online.target
+After=docker.service ournotes-arena-live.service
 
 [Service]
 Type=oneshot
-EnvironmentFile=/etc/ournotes-rankings/capture.env
-ExecStart=/usr/bin/flock --wait 120 /var/lib/ournotes-rankings-lock/dispatch.lock /usr/bin/docker run --rm --name ournotes-player-rankings-capture-%i --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --memory 128m --memory-swap 128m --cpus 0.25 --pids-limit 64 --tmpfs /tmp:rw,noexec,nosuid,size=16m --mount type=bind,source=/etc/ournotes-rankings/credentials,target=/run/ranking-credentials,readonly --mount type=bind,source=${RANKING_SDK_RESOURCES},target=/run/ranking-sdk/resources.xml,readonly --mount type=bind,source=/srv/ournotes-data/observations/%i,target=/data/observations/%i --mount type=bind,source=/var/lib/ournotes-rankings-capture/%i,target=/state --mount type=bind,source=/var/lib/ournotes-rankings-lock,target=/lock ${RANKING_CAPTURE_IMAGE} --server %i --event auto --content-base https://ournotes.stonebg.cn --root /data/observations --state-dir /state --lock-dir /lock --sdk-resources /run/ranking-sdk/resources.xml
-ExecStop=-/bin/sh -c '/usr/bin/docker stop --time 15 ournotes-player-rankings-capture-%i 2>/dev/null'
+ExecStart=/usr/bin/flock --wait 120 /var/lib/ournotes-rankings-lock/dispatch.lock /usr/bin/docker exec ournotes-arena-live python -m tools.ranking_worker run event --server %i
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/ournotes-rankings-lock
 ProtectHome=true
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_UNIX
 TimeoutStartSec=310
-TimeoutStopSec=25
-
-[Install]
-WantedBy=multi-user.target

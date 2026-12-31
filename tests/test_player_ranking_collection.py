@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import tempfile
+from tools.ranking_sessions import RankingSessions
+from tests.login_fixture import login_guard
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -67,7 +69,7 @@ class RankingCollectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch('tools.collect_player_rankings.SdkClient') as sdk:
             sdk.return_value.login.return_value = SdkIdentity('FAKE','FAKE')
             path = run_capture(self.plan(),Profile('FAKE'),'FAKE','FAKE',Path(folder),
-                               game_factory=Client,sdk_factory=sdk)
+                               game_factory=Client,sdk_factory=sdk,sessions=RankingSessions(login_guard(self)))
             self.assertEqual(sdk.call_args.args[0].version,'1.0.6')
             self.assertEqual(json.loads(path.read_text())['source']['clientVersion'],'1.0.6')
         self.assertEqual([v for m,v in calls if m.endswith('/GetServerList')],[CLIENT_VERSION,'1.0.6'])
@@ -89,7 +91,7 @@ class RankingCollectionTests(unittest.TestCase):
                 with patch('tools.collect_player_rankings.SdkClient') as sdk:
                     sdk.return_value.login.return_value = SdkIdentity('FAKE', 'FAKE')
                     path = run_capture(plan, Profile('FAKE-KEY'), 'FAKE', 'FAKE', Path(folder),
-                                       sdk_factory=sdk, game_factory=Client, progress=stages.append)
+                                       sdk_factory=sdk, game_factory=Client, progress=stages.append, sessions=RankingSessions(login_guard(self)))
                 self.assertEqual(sdk.call_args.args[0].version, '1.0.6')
                 self.assertEqual(sdk.call_args.args[0].language,
                                  {'global-hmt':'zh','global-en':'en','global-kr':'ko'}[server])
@@ -110,35 +112,36 @@ class RankingCollectionTests(unittest.TestCase):
     def test_capture_deployment_keeps_sdk_resources_outside_the_image(self):
         root = Path(__file__).resolve().parents[1]
         dockerfile = (root/'deploy/player-rankings-capture.Dockerfile').read_text()
-        unit = (root/'deploy/ournotes-player-rankings-capture.service').read_text()
+        unit = (root/'deploy/ournotes-arena-live.service').read_text()
         self.assertNotIn('COPY packaging/growth-tool/sdk.bhk.xml', dockerfile)
         self.assertIn('source=${RANKING_SDK_RESOURCES},target=/run/ranking-sdk/resources.xml,readonly', unit)
-        self.assertIn('--sdk-resources /run/ranking-sdk/resources.xml', unit)
+        self.assertIn('target=/run/ranking-credentials,readonly', unit)
         self.assertNotIn('/app/packaging/growth-tool/sdk.bhk.xml', unit)
-        self.assertIn('--event auto', unit)
-        self.assertNotIn('RANKING_EVENT_ID', unit)
-        finalizer = (root/'deploy/ournotes-player-rankings-finalize.service').read_text()
-        self.assertIn('--mode finalize --event auto', finalizer)
-        self.assertIn('--state-dir /state', finalizer)
-        self.assertIn('source=${RANKING_SDK_RESOURCES},target=/run/ranking-sdk/resources.xml,readonly', finalizer)
-        for mode in ('capture','finalize'):
-            template = (root/f'deploy/ournotes-player-rankings-{mode}@.service').read_text()
-            self.assertIn('--server %i',template)
-            self.assertIn('observations/%i,target=/data/observations/%i',template)
-            self.assertIn('ournotes-rankings-capture/%i,target=/state',template)
-        self.assertIn('COPY tools/ranking_regions.py',dockerfile)
+        self.assertIn('tools.ranking_worker serve', unit)
+        self.assertIn('source=/var/lib/ournotes-rankings-lock,target=/lock', unit)
+        self.assertIn('source=/var/lib/ournotes-rankings-capture,target=/state', unit)
+        for region in ('global-hmt','global-en','global-kr'):
+            self.assertIn(f'observations/{region},target=/data/observations/{region}', unit)
+        for name in ('ranking_regions', 'login_guard', 'ranking_worker', 'ranking_sessions'):
+            self.assertIn('tools/' + name + '.py', dockerfile)
+        for service in ('ournotes-arena-live', 'growth'):
+            self.assertIn('source=/var/lib/ournotes-login-control,target=/run/login-control',
+                          (root/f'deploy/{service}.service').read_text())
 
-    def test_event_and_arena_services_queue_before_taking_the_capture_lock(self):
+    def test_jobs_queue_without_starting_another_capture_account_process(self):
         deploy = Path(__file__).resolve().parents[1] / 'deploy'
-        for job in ('player-rankings-capture', 'player-rankings-finalize', 'arena-rankings-capture'):
-            for suffix in ('', '@'):
-                service = deploy / f'ournotes-{job}{suffix}.service'
+        jobs = {'player-rankings-capture':'event', 'player-rankings-finalize':'finalize',
+                'arena-rankings-capture':'arena', 'arena-population-capture':'population'}
+        for name, job in jobs.items():
+            for suffix, server in (('', 'global-hmt'), ('@', '%i')):
+                service = deploy / f'ournotes-{name}{suffix}.service'
                 with self.subTest(service=service.name):
                     unit = service.read_text()
-                    self.assertIn('ExecStart=/usr/bin/flock --wait 120 /var/lib/ournotes-rankings-lock/dispatch.lock /usr/bin/docker run', unit)
+                    self.assertIn('ExecStart=/usr/bin/flock --wait 120 /var/lib/ournotes-rankings-lock/dispatch.lock /usr/bin/docker exec', unit)
                     self.assertIn('ReadWritePaths=/var/lib/ournotes-rankings-lock', unit)
-                    self.assertIn('source=/var/lib/ournotes-rankings-lock,target=/lock', unit)
-                    self.assertIn('--lock-dir /lock', unit)
+                    self.assertIn(f'tools.ranking_worker run {job} --server {server}', unit)
+                    self.assertNotIn('credentials', unit)
+                    self.assertNotIn('--resume', unit)
 
     def test_auto_event_selection_uses_verified_content_and_source_utc9_schedule(self):
         files = content_fixture()

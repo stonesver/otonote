@@ -20,7 +20,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from tools.growth_export import ExportError
 from tools.growth_login import GameClient, LoginError, Profile, SdkClient
-from tools.gacha_history import GachaHistoryClient
+from tools.gacha_history import GachaHistoryClient, HISTORY_METHOD, read_history
+from tools.login_guard import LIMIT as MAX_LOGIN_STARTS_PER_MINUTE, LoginGuard
 from tools.arena_personal import ArenaPersonalClient, arena_scope
 from tools.game_service_status import GameServiceStatus
 from tools.global_game_config import GLOBAL_SERVERS
@@ -31,6 +32,7 @@ DIAGNOSTIC_STAGES = frozenset({
     'game_login', 'reading_growth', 'reading_gacha_history', 'reading_arena_rank',
 })
 DIAGNOSTIC_ERRORS = frozenset({
+    'login_paused', 'login_control_unavailable', 'login_budget_exhausted',
     'origin_refused', 'not_found', 'invalid_request', 'request_too_large',
     'busy', 'rate_limited', 'upstream_unavailable', 'invalid_sdk_profile',
     'game_maintenance', 'game_client_update_required', 'invalid_client_version',
@@ -59,7 +61,6 @@ DIAGNOSTIC_ERRORS = frozenset({
 DIAGNOSTIC_REASONS = frozenset({
     'credentials_rejected', 'account_not_found', 'verification_required', 'rate_limited',
 })
-MAX_LOGIN_STARTS_PER_MINUTE = 24
 GRPC_ERROR_CODES = frozenset({
     'cancelled', 'unknown', 'invalid_argument', 'deadline_exceeded', 'not_found',
     'already_exists', 'permission_denied', 'resource_exhausted',
@@ -87,12 +88,40 @@ def diagnostic_request_id(value):
     return value if isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value) else secrets.token_hex(16)
 
 
+def read_selected(game, host, identity, device, services, arena, progress):
+    """One region and game authentication per request. Keep partial read results."""
+    results, errors = {}, {}
+    auth = game.authenticate(identity, device, host, progress)
+    try:
+        for service in services:
+            try:
+                if service == 'growth':
+                    value = game.read_growth(host, auth, progress)
+                elif service == 'gacha':
+                    value = read_history(game, host, auth, progress)
+                else:
+                    value = game.read_rank(host, auth, *arena, progress)
+                results[service] = value
+            except (LoginError, ExportError) as exc:
+                code = diagnostic_error(str(exc))
+                errors[service] = code
+                if code.startswith(('game_', 'sdk_')):
+                    break
+        if not results and errors:
+            raise LoginError(next(iter(errors.values())))
+        return {'results': results, 'errors': errors}
+    finally:
+        auth.clear()
+
+
 class GrowthGateway(ThreadingHTTPServer):
+
     daemon_threads = True
 
     def __init__(self, profile, origins, port=0, sdk_factory=SdkClient, game_factory=GameClient,
                  history_factory=GachaHistoryClient, diagnostic_sink=None, game_status=None,
-                 arena_factory=ArenaPersonalClient):
+                 arena_factory=ArenaPersonalClient, guard=None):
+        self.guard = guard or LoginGuard()
         self.origins = set(origins)
         if not self.origins:
             raise ValueError('at_least_one_origin_required')
@@ -170,7 +199,7 @@ class GrowthGateway(ThreadingHTTPServer):
             return True
 
     def read_growth(self, account, password, *, history=False, progress_callback=None,
-                    failure_callback=None, server_id='global-hmt', arena=None):
+                    failure_callback=None, server_id='global-hmt', arena=None, services=None):
         stage = 'discovering'
         def progress(value):
             nonlocal stage
@@ -185,23 +214,32 @@ class GrowthGateway(ThreadingHTTPServer):
                 if observation.get('status') == 'maintenance':
                     return 503, {'error': 'game_maintenance', 'gameStatus': observation,
                                  'stage': stage}
+            self.guard.available()
             progress(stage)
             if arena is not None:
                 arena_scope(*arena)
             factory = self.arena_factory if arena is not None else self.history_factory if history else self.game_factory
             game = factory(server_id=server_id)
+            if services and 'gacha' in services:
+                game.read_methods = game.read_methods | {HISTORY_METHOD}
             host = game.discover()
             progress('sdk_login')
             sdk = self.sdk_factory(replace(self.profile, version=game.client_version,
                                            language=GLOBAL_SERVERS[server_id]['language']))
-            identity = sdk.login(account, password)
+            identity, _ = self.guard.login('web', sdk, account, password)
             account = password = ''
+            if services:
+                return 200, read_selected(game, host, identity, sdk.device_id, services, arena, progress)
             snapshot = (game.export_rank(identity, sdk.device_id, host, *arena, progress=progress)
                         if arena is not None else game.export(identity, sdk.device_id, host, progress))
             return 200, {'snapshot': snapshot}
         except (LoginError, ExportError) as exc:
             if failure_callback:
                 failure_callback(exc)
+            if str(exc) in ('login_paused', 'login_control_unavailable'):
+                return 503, {'error': str(exc), 'stage': stage}
+            if str(exc) == 'login_budget_exhausted':
+                return 429, {'error': str(exc), 'stage': stage, 'reason': 'rate_limited'}
             return (503 if str(exc) == 'game_maintenance' else 422), {
                 'error': str(exc), 'stage': stage, 'reason': getattr(exc, 'reason', None)}
         except Exception:
@@ -259,7 +297,11 @@ class Handler(BaseHTTPRequestHandler):
         if (set(query) - {'serverId'} or len(query.get('serverId', ['global-hmt'])) != 1
                 or server_id not in GLOBAL_SERVERS):
             return self.reply(400, {'error': 'unsupported_game_server'})
-        result = {'enabled': True, 'region': 'global', 'serverId': server_id,
+        try:
+            self.server.guard.available()
+        except LoginError:
+            return self.reply(503, {'enabled': False, 'error': 'login_paused'})
+        result = {'enabled': True, 'batchSync': True, 'region': 'global', 'serverId': server_id,
                   'servers': list(GLOBAL_SERVERS), 'nonce': self.server.nonce,
                   'gachaHistory': True, 'arenaPersonal': True, 'authMethods': ['email_password']}
         if self.server.game_status is not None:
@@ -268,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.rstrip('/')
-        route = {ROOT + 'read': 'growth', ROOT + 'gacha-history': 'gacha_history', ROOT + 'arena-rank': 'arena_rank'}.get(path)
+        route = {ROOT + 'sync': 'sync', ROOT + 'read': 'growth', ROOT + 'gacha-history': 'gacha_history', ROOT + 'arena-rank': 'arena_rank'}.get(path)
         if route is None:
             return self.reply(404, {'error': 'not_found'})
         request_id = diagnostic_request_id(self.headers.get('X-Request-ID'))
@@ -305,13 +347,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(413, {'error': 'request_too_large'})
             body = json.loads(self.rfile.read(size))
             allowed = ({'account', 'password', 'serverId', 'seasonId', 'bandId'},) if path == ROOT + 'arena-rank' else ({'account', 'password'}, {'account', 'password', 'serverId'})
+            services = None
+            if path == ROOT + 'sync':
+                services = body.get('services') if isinstance(body, dict) else None
+                if (not isinstance(services, list) or not 1 <= len(services) <= 3
+                        or any(k not in ('growth', 'gacha', 'arena') for k in services)
+                        or len(set(services)) != len(services)):
+                    return self.reply(400, {'error': 'invalid_request'})
+                scope = {'seasonId', 'bandId'} if 'arena' in services else set()
+                allowed = ({'account', 'password', 'serverId', 'services'} | scope,)
             if (not isinstance(body, dict) or set(body) not in allowed
                     or not isinstance(body.get('serverId', 'global-hmt'), str)
                     or body.get('serverId', 'global-hmt') not in GLOBAL_SERVERS
                     or not isinstance(body['account'], str) or not 1 <= len(body['account'].strip()) <= 320
                     or not isinstance(body['password'], str) or not 1 <= len(body['password'].encode()) <= 4096):
                 return self.reply(400, {'error': 'invalid_request'})
-            if path == ROOT + 'arena-rank':
+            if 'seasonId' in body:
                 arena_scope(body['seasonId'], body['bandId'])
         except (ValueError, OSError, LoginError):
             return self.reply(400, {'error': 'invalid_request'})
@@ -322,11 +373,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(429, {'error': 'rate_limited'})
             account, password = body.pop('account'), body.pop('password')
             server_id = body.pop('serverId', 'global-hmt')
-            arena = (body.pop('seasonId'), body.pop('bandId')) if path == ROOT + 'arena-rank' else None
+            arena = (body.pop('seasonId'), body.pop('bandId')) if 'seasonId' in body else None
             body.clear()
             status, result = self.server.read_growth(
                 account, password, history=path == ROOT + 'gacha-history',
-                progress_callback=progress, failure_callback=failure, server_id=server_id, arena=arena)
+                progress_callback=progress, failure_callback=failure, server_id=server_id, arena=arena, services=services)
             account = password = ''
             self.reply(status, result)
         finally:
@@ -342,7 +393,7 @@ def main():
     parser.add_argument('--port', type=int, default=18765)
     args = parser.parse_args()
     server = GrowthGateway(Profile.from_resources(args.sdk_resources), args.origin, args.port,
-                           game_status=GameServiceStatus())
+                           game_status=GameServiceStatus(), guard=LoginGuard())
     print('Growth gateway listening on loopback port ' + str(server.server_port), flush=True)
     try:
         server.serve_forever()

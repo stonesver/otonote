@@ -4,7 +4,7 @@
 
 ## 读取与部署
 
-沿用 `tools.growth_web` 的同源、nonce、限流和并发边界。`GET /api/growth-export/capabilities/` 增加 `gachaHistory: true`；`POST /api/growth-export/gacha-history/` 接受 account/password/serverId（省略区服兼容港澳台），返回不含凭据的 snapshot。每次调用复用登录代码完成本请求独立认证后读取 History；不调用抽卡或兑换方法。原养成客户端的白名单不变。
+[账号同步中心](account-reads.md#区服与-api)通过批量接口勾选 `gacha`，与同次同步的其他项目共用认证。旧的独立查询仍沿用 `tools.growth_web` 的同源、nonce、限流和并发边界。`GET /api/growth-export/capabilities/` 增加 `gachaHistory: true`；`POST /api/growth-export/gacha-history/` 接受 account/password/serverId（省略区服兼容港澳台），返回不含凭据的 snapshot。每次调用复用登录代码完成本请求独立认证后读取 History；不调用抽卡或兑换方法。原养成客户端的白名单不变。
 
 部署网关时需要一起包含 `tools/gacha_history.py`，原 `/api/growth-export/` 反向代理配置可直接覆盖新路由，维持 no-store 与禁止磁盘缓冲。代码与内容仍独立发布：重新生成 `global-systems.json` 后，`gachaHistoryPrizes` 提供 MasterGachaPrize ID 到资源类型、资源 ID、奖品组和 UP 标识的映射。旧快照缺少映射时仍能查看数量和卡池，但奖品标为未识别、暂停欧非评价，不能猜卡牌。
 

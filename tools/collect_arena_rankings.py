@@ -12,7 +12,6 @@ import fcntl
 import hashlib
 import json
 import os
-from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -20,6 +19,7 @@ from backend.arena_rankings import RPC, absolute, validate_observation
 from tools.arena_content import validate_arena_publication, arena_master_version
 from tools.collect_player_rankings import pause_required, high_score_deck
 from tools.global_game_config import GLOBAL_SERVERS
+from tools.ranking_sessions import RankingSessions
 from tools.ranking_regions import verify_arena_rank_tables
 from tools.growth_export import fields
 from tools.growth_login import GameClient, LoginError, Profile, SdkClient, integer, single, string
@@ -115,49 +115,48 @@ class ArenaRankingClient(GameClient):
 
     def export(self, identity, device_id, host, progress=lambda stage: None):
         auth = self.authenticate(identity, device_id, host, progress)
-        observations = []
         try:
-            progress('reading_rankings')
-            for band in self.plan['bandIds']:
-                rows, maximum = [], 0
-                for start in range(1, self.plan['limit'] + 1, 100):
-                    end = min(start + 99, self.plan['limit'])
-                    payload = b''.join(integer(n, v) for n, v in enumerate([
-                        int(self.plan['seasonId']), int(band), start, end], 1))
-                    response = self.rpc(host, RPC, payload, auth)
-                    page = decode_response(response, dict(self.plan, rangeStart=start, rangeEnd=end), band)
-                    if any(not start <= r['rank'] <= end for r in page['entries']):
-                        raise LoginError('arena_ranking_page_scope_mismatch')
-                    rows.extend(page['entries']); maximum = max(maximum, page['maxRank'])
-                    if page['maxRank'] <= end:
-                        break
-                observed = datetime.now(timezone.utc)
-                record = dict(schemaVersion=1, serverId=self.server_id,
-                    observedAt=observed.isoformat(), expiresAt=(observed + timedelta(seconds=900)).isoformat(),
-                    source=dict(method=RPC, clientVersion=self.client_version,
-                                contentReleaseId=self.plan['contentReleaseId'], projectionSha256=self.plan['projectionSha256']),
-                    seasonId=self.plan['seasonId'], bandId=band, maxRank=maximum, entries=rows,
-                    coverage=dict(startRank=1, endRank=self.plan['limit']))
-                observations.append(validate_observation(record, self.server_id, self.plan['seasonId'], band))
+            return self.read_boards(host, auth, progress)
         finally:
             auth.clear()
+
+    def read_boards(self, host, auth, progress):
+        observations = []
+        progress('reading_rankings')
+        for band in self.plan['bandIds']:
+            rows, maximum = [], 0
+            for start in range(1, self.plan['limit'] + 1, 100):
+                end = min(start + 99, self.plan['limit'])
+                payload = b''.join(integer(n, v) for n, v in enumerate([
+                    int(self.plan['seasonId']), int(band), start, end], 1))
+                response = self.rpc(host, RPC, payload, auth)
+                page = decode_response(response, dict(self.plan, rangeStart=start, rangeEnd=end), band)
+                if any(not start <= r['rank'] <= end for r in page['entries']):
+                    raise LoginError('arena_ranking_page_scope_mismatch')
+                rows.extend(page['entries']); maximum = max(maximum, page['maxRank'])
+                if page['maxRank'] <= end:
+                    break
+            observed = datetime.now(timezone.utc)
+            record = dict(schemaVersion=1, serverId=self.server_id,
+                observedAt=observed.isoformat(), expiresAt=(observed + timedelta(seconds=900)).isoformat(),
+                source=dict(method=RPC, clientVersion=self.client_version,
+                            contentReleaseId=self.plan['contentReleaseId'], projectionSha256=self.plan['projectionSha256']),
+                seasonId=self.plan['seasonId'], bandId=band, maxRank=maximum, entries=rows,
+                coverage=dict(startRank=1, endRank=self.plan['limit']))
+            observations.append(validate_observation(record, self.server_id, self.plan['seasonId'], band))
         return observations
 
 
 def run_capture(plan, profile, account, password, root, *, game_factory=ArenaRankingClient,
                 sdk_factory=SdkClient, publisher=publish_observations, before_login=lambda: None,
-                progress=lambda stage: None):
+                progress=lambda stage: None, sessions=None):
     game = game_factory(plan)
     progress('discovering')
     host = game.discover()  # Public version negotiation precedes credential use.
-    before_login()
-    progress('sdk_login')
-    sdk = sdk_factory(replace(profile, version=game.client_version, language=game.server['language']))
-    identity = sdk.login(account, password)
-    try:
-        observations = game.export(identity, sdk.device_id, host, progress)
-    finally:
-        identity = None
+    sessions = sessions or RankingSessions()
+    source = ('population' if 'populationThresholds' in plan else 'arena')
+    with sessions.authorized(source, game, host, profile, account, password, sdk_factory, progress, before_login) as auth:
+        observations = game.read_boards(host, auth, progress)
     progress('publishing')
     return publisher(observations, root, game.server_id)
 
@@ -178,7 +177,7 @@ def capture_failure_reason(exc):
     return 'unexpected'
 
 
-def main(argv=None):
+def main(argv=None, *, sessions=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', choices=tuple(GLOBAL_SERVERS), default='global-hmt')
     parser.add_argument('--content-base', default='https://ournotes.stonebg.cn')
@@ -214,6 +213,14 @@ def main(argv=None):
             attempted=absolute(json.loads(population_attempt.read_text())['attemptedAt'])
             if (datetime.now(timezone.utc)-attempted).total_seconds()<21600:
                 print('Arena population capture is cooling down.');return 0
+        if sessions is not None or args.resume:
+            sessions = sessions or RankingSessions()
+            try:
+                sessions.guard.available()
+            except LoginError:
+                sessions.clear()
+                print('Global login paused or unavailable.')
+                return 2
         account = password = ''
         stage = 'selecting_season'
 
@@ -254,11 +261,15 @@ def main(argv=None):
                     from tools.arena_population import ArenaPopulationClient,publish_populations
                     paths=run_capture(plan,Profile.from_resources(args.sdk_resources),account,password,args.root,
                                       game_factory=ArenaPopulationClient,publisher=publish_populations,
-                                      before_login=record_population_attempt, progress=progress)
+                                      before_login=record_population_attempt, progress=progress, sessions=sessions)
                 else:
-                    paths = run_capture(plan, Profile.from_resources(args.sdk_resources), account, password, args.root, progress=progress)
+                    paths = run_capture(plan, Profile.from_resources(args.sdk_resources), account, password, args.root, progress=progress, sessions=sessions)
                 result = dict(status='complete', paused=False, boards=len(paths), seasonId=plan['seasonId'])
         except LoginError as exc:
+            if str(exc) in ('login_paused', 'login_control_unavailable', 'login_budget_exhausted'):
+                # A global stop during discovery cannot clear a task's local pause.
+                print('Global login paused, unavailable or limited.')
+                return 2
             result = dict(status='failed', paused=pause_required(str(exc)) or str(exc) == 'ranking_credentials_required', error=str(exc))
         except Exception as exc:
             result = dict(status='failed', paused=False, error='arena_capture_failed',

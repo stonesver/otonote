@@ -443,12 +443,16 @@ const href = (path: string) => (import.meta.env.BASE_URL === '/' ? path : siteHr
 
         const errorEntries = Object.entries(outcome.errors);
         if (errorEntries.length) {
-          setStatus(errorEntries.map(([, msg]) => msg).join(' '), 'error');
+          setStatus([...new Set(errorEntries.map(([, msg]) => msg))].join(' '), 'error');
         } else {
           setStatus(en ? 'Sync complete. Review results on the right.' : '同步完成，请在右侧确认或查看结果。', 'success');
         }
 
-        if (outcome.nonceExpired || outcome.maintenance) {
+        if (outcome.abortedReason === 'paused') {
+          q('[data-hub-server-pill]').dataset.state = 'error';
+          q('[data-hub-service-status]').dataset.state = 'error';
+          q('[data-hub-service-status]').textContent = en ? 'Login paused. Recheck later.' : '登录服务已暂停，请稍后重新检查。';
+        } else if (outcome.nonceExpired || outcome.maintenance) {
           q('[data-hub-server-pill]').dataset.state = outcome.maintenance ? 'maintenance' : 'error';
           q('[data-hub-service-status]').dataset.state = 'error';
           q('[data-hub-service-status]').textContent = outcome.maintenance

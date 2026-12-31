@@ -96,6 +96,10 @@ class GachaHistoryClient(GameClient):
 
     def export(self, identity, device_id, host, progress=lambda s: None):
         auth = self.authenticate(identity, device_id, host, progress)
-        progress('reading_gacha_history')
-        return extract_history(self.rpc(host, HISTORY_METHOD, b'', auth),
-                               server_id=self.server_id, client_version=self.client_version)
+        return read_history(self, host, auth, progress)
+
+
+def read_history(game, host, auth, progress):
+    progress('reading_gacha_history')
+    return extract_history(game.rpc(host, HISTORY_METHOD, b'', auth),
+                           server_id=game.server_id, client_version=game.client_version)

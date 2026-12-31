@@ -96,7 +96,7 @@ def handler(code, content, rendered=None, growth_upstream=None, notices=None, ba
         def proxy_growth(self):
             path = urlsplit(self.path).path.rstrip('/')
             allowed = {'GET': {'/api/growth-export/capabilities', '/api/growth-export/status'},
-                       'POST': {'/api/growth-export/read', '/api/growth-export/gacha-history', '/api/growth-export/arena-rank'}}
+                       'POST': {'/api/growth-export/sync', '/api/growth-export/read', '/api/growth-export/gacha-history', '/api/growth-export/arena-rank'}}
             if path not in allowed.get(self.command, set()):
                 self.growth_response(404, {'error': 'not_found'}); return
             if not upstream:
@@ -122,8 +122,9 @@ def handler(code, content, rendered=None, growth_upstream=None, notices=None, ba
             try:
                 connection.request(self.command, path + ('?' + urlsplit(self.path).query if urlsplit(self.path).query else ''), body=body, headers=headers)
                 response = connection.getresponse()
-                payload = response.read(2_000_001)
-                if len(payload) > 2_000_000:
+                limit = 4_020_000 if path.endswith('/sync') else 2_000_000
+                payload = response.read(limit + 1)
+                if len(payload) > limit:
                     raise ValueError('response_too_large')
                 self.send_response(response.status)
                 self.send_header('Content-Type', 'application/json')

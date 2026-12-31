@@ -92,11 +92,14 @@ class ArenaPersonalClient(GameClient):
         arena_scope(season, band)
         auth = self.authenticate(identity, device_id, host, progress)
         try:
-            progress('reading_arena_rank')
-            return extract_my_rank(self.rpc(host, MY_RANK_METHOD, integer(1, int(season)), auth),
-                                   season, band, server_id=self.server_id,
-                                   client_version=self.client_version,
-                                   master_version=self.rank_master_version or self.master_version,
-                                   observed_master_version=self.master_version)
+            return self.read_rank(host, auth, season, band, progress)
         finally:
             auth.clear()
+
+    def read_rank(self, host, auth, season, band, progress):
+        progress('reading_arena_rank')
+        return extract_my_rank(self.rpc(host, MY_RANK_METHOD, integer(1, int(season)), auth),
+                               season, band, server_id=self.server_id,
+                               client_version=self.client_version,
+                               master_version=self.rank_master_version or self.master_version,
+                               observed_master_version=self.master_version)

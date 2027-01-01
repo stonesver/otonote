@@ -1,4 +1,5 @@
 import {currentServerContext} from './game-servers.mjs';
+import {loginRestriction, snapshotAge} from './game-service-status.mjs';
 import {createRankingRow, validateHighScoreDeck, validatePlayerProfile} from './player-ranking-decks.mjs';
 import {pointCutoffs, showPointSummary} from './player-ranking-points.mjs';
 
@@ -267,7 +268,7 @@ export function installPlayerRankings(root) {
     const type=lastData?.board || board.value, selectedSong=lastData?.songs.find(item=>item.id===requestedMusic);
     const points = type === 'event-points';
     root.toggleAttribute('data-point-board', points);
-    if (points && lastData) showPointSummary(pointSummary, lastData, selected, en);
+    if (points && lastData) showPointSummary(pointSummary, {...lastData, forecastsPaused:!!loginRestriction(server)}, selected, en);
     else pointSummary.hidden = true;
     q('[data-rank-footnote]').textContent = points
       ? (en ? 'Reward cutoffs are for this server.' : '奖励线为本服各档末位玩家当次采集的积分。')
@@ -295,6 +296,13 @@ export function installPlayerRankings(root) {
     status.textContent=lastData.isFinal ? (en?'Ended · Final record'+(state==='empty'?' · No entries':''):'已结束 · 最终记录'+(state==='empty'?' · 无排名记录':''))
       : ended ? (en?'Ended · Awaiting final capture':'已结束 · 等待最终采集') : copy[state][Number(en)];
     status.dataset.state=lastData.isFinal ? 'final' : state;
+    if (!lastData.isFinal && lastData.observedAt && state !== 'unavailable') {
+      const age = snapshotAge(lastData.observedAt, Date.now(), en);
+      if (age) status.textContent += ' · ' + age;
+      if (!ended && lastData.board === 'event-points' && (state === 'stale' || loginRestriction(server))) {
+        status.textContent += en ? ' · Forecasts paused' : ' · 实时预测已暂停';
+      }
+    }
   };
   const supportsScroll=typeof IntersectionObserver!=='undefined';
   const maybeLoad=()=>{
@@ -572,6 +580,9 @@ export function installPlayerRankings(root) {
   next.addEventListener('click', () => load(true)); retry.addEventListener('click', () => load(failedAppend));
   refresh.addEventListener('click', () => { load().then(syncTeaser); });
   const tick=()=>{if(root.isConnected){syncEvents();showHeading();showStatus();}else clearInterval(timer);};
+  const onServiceChange=()=>{if(root.isConnected){showHeading();showStatus();}};
+  window.addEventListener('game-service-status-change',onServiceChange);
+  document.addEventListener('ournotes:shell-dispose',()=>window.removeEventListener('game-service-status-change',onServiceChange),{once:true});
   let timer = setInterval(tick,30000);
   window.addEventListener('pagehide', () => { pending?.abort();cancelPendingTeaser();clearInterval(timer);observer?.disconnect(); });
   window.addEventListener('pageshow', event => { if (event.persisted && root.isConnected) {loading=false;clearInterval(timer);timer=setInterval(tick,30000);observer?.observe(sentinel);tick();} });

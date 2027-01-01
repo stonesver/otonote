@@ -1,10 +1,10 @@
 # 抽卡记录
 
-入口为工具中的「抽卡记录」（支持通过 URL 参数 `?demo=1` 或页内示例按钮载入由本地静态卡池目录合成的示例报告，用于无账号时的视觉预览）。在线查询统一呼出全站「账号同步中心」完成 BHK 邮箱登录并勾选「抽卡记录查询」，也可跨页单次内存暂存跳转打开。每次查询重新认证，只保留当前页面内存中的本次结果；刷新、离开、重新查询或主动清空均销毁结果。无历史合并、账号数据库、浏览器备份或服务端下载接口。
+入口为工具中的「抽卡记录」（支持通过 URL 参数 `?demo=1` 或页内示例按钮载入由本地静态卡池目录合成的示例报告，用于无账号时的视觉预览）。在线查询统一呼出全站「账号同步中心」完成 BHK 邮箱登录并勾选「抽卡记录查询」，也可用同步中心导入[本地个人数据文件](account-reads.md)。跳转查看时以当前标签页的 sessionStorage 单次交接抽卡快照，报告页取出即删除。每次查询重新认证，只保留当前页面内存中的本次结果；刷新、离开、重新查询或主动清空均销毁结果。无历史合并、账号数据库、浏览器备份或服务端下载接口。
 
 ## 读取与部署
 
-沿用 `tools.growth_web` 的同源、nonce、限流和并发边界。`GET /api/growth-export/capabilities/` 增加 `gachaHistory: true`；`POST /api/growth-export/gacha-history/` 接受 account/password/serverId（省略区服兼容港澳台），返回不含凭据的 snapshot。每次调用复用登录代码完成本请求独立认证后读取 History；不调用抽卡或兑换方法。原养成客户端的白名单不变。
+[账号同步中心](account-reads.md#区服与-api)通过批量接口勾选 `gacha`，与同次同步的其他项目共用认证。旧的独立查询仍沿用 `tools.growth_web` 的同源、nonce、限流和并发边界。`GET /api/growth-export/capabilities/` 增加 `gachaHistory: true`；`POST /api/growth-export/gacha-history/` 接受 account/password/serverId（省略区服兼容港澳台），返回不含凭据的 snapshot。每次调用复用登录代码完成本请求独立认证后读取 History；不调用抽卡或兑换方法。原养成客户端的白名单不变。
 
 部署网关时需要一起包含 `tools/gacha_history.py`，原 `/api/growth-export/` 反向代理配置可直接覆盖新路由，维持 no-store 与禁止磁盘缓冲。代码与内容仍独立发布：重新生成 `global-systems.json` 后，`gachaHistoryPrizes` 提供 MasterGachaPrize ID 到资源类型、资源 ID、奖品组和 UP 标识的映射。旧快照缺少映射时仍能查看数量和卡池，但奖品标为未识别、暂停欧非评价，不能猜卡牌。
 

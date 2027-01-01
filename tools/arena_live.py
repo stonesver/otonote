@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import threading
-from dataclasses import replace
+from tools.ranking_sessions import RankingSessions
 from datetime import datetime,timedelta,timezone
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
@@ -20,7 +20,8 @@ from tools.global_game_config import GLOBAL_SERVERS
 
 class CaptureRange:
     def __init__(self,*,projection=None,digest=None,content_base=None,sdk_resources,state_dir,lock_dir,credentials,
-                 game_factory=ArenaRankingClient,sdk_factory=SdkClient):
+                 game_factory=ArenaRankingClient,sdk_factory=SdkClient,sessions=None):
+        self.sessions = sessions or RankingSessions()
         self.projection,self.digest,self.content_base=projection,digest,content_base
         self.profile=Profile.from_resources(sdk_resources)
         self.state_dir,self.lock_dir,self.credentials=Path(state_dir),Path(lock_dir),Path(credentials)
@@ -45,6 +46,11 @@ class CaptureRange:
                              'arena-trends-'+server+'-status.json','arena-live-status.json'):
                     p=directory/name
                     if p.exists() and json.loads(p.read_text()).get('paused'):raise LiveQueryError('arena_live_paused')
+            try:
+                self.sessions.guard.available()
+            except LoginError:
+                self.sessions.clear()
+                raise LiveQueryError('arena_live_paused') from None
             if self.projection:
                 raw=Path(self.projection).read_bytes();digest=hashlib.sha256(raw).hexdigest()
                 if digest!=self.digest:raise ValueError('arena_projection_hash_mismatch')
@@ -53,14 +59,14 @@ class CaptureRange:
             plan=read_plan(*verified,server,season,[band],100) if verified else None
             if plan is None:raise LiveQueryError('arena_live_scope_unverified',404)
             # No SDK credentials are read until exact publication scope is verified.
-            game=self.game_factory(plan);host=game.discover();auth=[];account=password='';identity=None
+            game=self.game_factory(plan);host=game.discover();account=password=''
             try:
                 account=(self.credentials/'account').read_text().strip();password=(self.credentials/'password').read_text().rstrip('\r\n')
                 if not account or not password:raise LoginError('ranking_credentials_required')
-                sdk=self.sdk_factory(replace(self.profile,version=game.client_version,language=game.server['language']))
-                identity=sdk.login(account,password);auth=game.authenticate(identity,sdk.device_id,host)
-                payload=b''.join(integer(n,v) for n,v in enumerate([int(season),int(band),start,end],1))
-                result=decode_response(game.rpc(host,RPC,payload,auth),dict(plan,rangeStart=start,rangeEnd=end),band)
+                with self.sessions.authorized('live', game, host, self.profile, account, password,
+                                              self.sdk_factory, lambda stage: None) as auth:
+                    payload=b''.join(integer(n,v) for n,v in enumerate([int(season),int(band),start,end],1))
+                    result=decode_response(game.rpc(host,RPC,payload,auth),dict(plan,rangeStart=start,rangeEnd=end),band)
                 now=datetime.now(timezone.utc)
                 return dict(schemaVersion=1,serverId=server,seasonId=season,bandId=band,entries=result['entries'],maxRank=result['maxRank'],
                     coverage=result['coverage'],observedAt=now.isoformat(),expiresAt=(now+timedelta(seconds=300)).isoformat(),
@@ -69,7 +75,7 @@ class CaptureRange:
                 if pause_required(str(exc)) or str(exc)=='ranking_credentials_required':
                     temp=self.status.with_suffix('.tmp');temp.write_text(json.dumps(dict(paused=True,error=str(exc))));os.chmod(temp,0o600);temp.replace(self.status)
                 raise LiveQueryError('arena_live_unavailable') from None
-            finally:auth.clear();account=password='';identity=None
+            finally:account=password=''
 
 class Gateway(ThreadingHTTPServer):
     daemon_threads=True

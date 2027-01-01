@@ -18,7 +18,7 @@ GRPC_CODES = frozenset({'cancelled', 'unknown', 'invalid_argument', 'deadline_ex
                         'out_of_range', 'unimplemented', 'internal', 'unavailable',
                         'data_loss', 'unauthenticated'})
 ERROR_CODES = frozenset({
-    'origin_refused', 'not_found', 'invalid_request', 'request_too_large',
+    'login_paused', 'login_control_unavailable', 'login_budget_exhausted', 'origin_refused', 'not_found', 'invalid_request', 'request_too_large',
     'busy', 'rate_limited', 'upstream_unavailable', 'invalid_sdk_profile',
     'unsupported_sdk_profile', 'invalid_auth_response',
     'sdk_parameter_override_refused', 'sdk_operation_refused',
@@ -43,11 +43,11 @@ ERROR_CODES = frozenset({
 })
 TIMESTAMP = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)\Z')
 STAGES = frozenset({'request', 'discovering', 'sdk_login', 'checking_existing_account',
-                    'game_login', 'reading_growth', 'reading_gacha_history', 'other'})
+                    'game_login', 'reading_growth', 'reading_gacha_history', 'reading_arena_rank', 'other'})
 REASONS = frozenset({'credentials_rejected', 'account_not_found',
                      'verification_required', 'rate_limited', 'unclassified'})
 MESSAGE_STATES = frozenset({'original', 'redacted', 'omitted', 'missing'})
-ROUTES = frozenset({'growth', 'gacha_history'})
+ROUTES = frozenset({'growth', 'gacha_history', 'arena_rank', 'sync'})
 PRIVATE_PATTERN = re.compile(r'https?://|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|'
                              r'(?<!\d)(?:\+?\d[\d\s-]{7,}\d)(?!\d)|'
                              r'\b(?:password|pwd|token|secret|cookie|authorization|access[_-]?key|id[_-]?token)\b\s*[:=]|'

@@ -46,7 +46,7 @@
 | [浏览器截图导入](reference/screenshot-import.md) | `reference` | `current` |
 | [公告与页面更新提示](reference/site-notices.md) | `reference` | `current` |
 | [共享计分](../packages/scoring/README.md) | `reference` | `current` |
-| [Our Notes 本地养成导出工具](../packaging/growth-tool/README.md) | `reference` | `current` |
+| [OtoNote 本地个人数据导出工具](../packaging/growth-tool/README.md) | `reference` | `current` |
 | [浏览器截图识别原型](../tools/browser_card_import/README.md) | `reference` | `current` |
 
 ## 开发、部署和运维

@@ -108,6 +108,13 @@ def validate_config(source, role=None):
             raise ValueError('unknown production source')
     for site in c.get("sites", []):
         ZoneInfo(site.get("timezone", "Asia/Shanghai"))
+        if 'loginControl' in site:
+            control = site['loginControl']
+            if (c['role'] != 'admin' or not isinstance(control, dict)
+                    or not isinstance(control.get('directory'), str) or not Path(control['directory']).is_absolute()
+                    or not isinstance(control.get('users', []), list)
+                    or any(user not in c['auth'].get('users', []) for user in control.get('users', []))):
+                raise ValueError('login control requires a private directory and explicit administrators')
         for key in ('pathPatterns', 'resourcePatterns'):
             patterns = site.get(key, [])
             if not isinstance(patterns, list) or len(patterns) > 256:

@@ -1,5 +1,5 @@
 import { accountCapabilitiesUrl, accountServer } from './account-servers.mjs';
-import { maintenanceNotice } from './game-service-status.mjs';
+import { loginNotice, maintenanceNotice } from './game-service-status.mjs';
 
 export const GACHA_HANDOFF_KEY = 'ournotes:gacha-handoff:v1';
 const GACHA_MEMORY_SYMBOL = Symbol.for('ournotes.gacha.session.v1');
@@ -35,7 +35,7 @@ const ERROR_MESSAGES = {
   rate_limited: '请求过于频繁，请稍后再试。',
 };
 
-const FATAL_REASONS = new Set(['credentials_rejected', 'account_not_found', 'verification_required', 'rate_limited']);
+const FATAL_REASONS = new Set(['credentials_rejected', 'account_not_found']);
 
 export function stageGachaHandoff(snapshot, serverId, storage = globalThis.sessionStorage) {
   if (!snapshot || typeof snapshot !== 'object') return false;
@@ -81,9 +81,9 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
 
   const getState = () => ({ nonce, capabilities, serverId: activeServerId, maintenance, busy });
 
-  async function checkCapabilities(serverId) {
+  async function checkCapabilities(serverId, en = false) {
     if (busy) return { ok: false, reason: 'busy', message: '正在执行同步，请稍候。' };
-    checkAbort?.abort();
+    checkAbort?.abort('cancelled');
     nonce = null;
     capabilities = null;
     activeServerId = serverId ?? null;
@@ -105,12 +105,17 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
         credentials: 'same-origin',
         signal: controller.signal,
       });
+      if (response.status === 503) {
+        const body = await response.json().catch(() => null);
+        const reason = body?.error === 'login_paused' ? 'paused' : 'unavailable';
+        return { ok: false, reason, message: loginNotice(reason,en) };
+      }
       if (!response.ok) {
         return { ok: false, reason: 'unavailable', message: '登录服务暂不可用，请稍后重新检查。' };
       }
       const result = await response.json();
       if (
-        result?.enabled !== true ||
+        result?.enabled !== true || result.batchSync !== true ||
         typeof result.nonce !== 'string' ||
         !result.nonce ||
         (result.serverId && result.serverId !== serverId)
@@ -131,10 +136,11 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
         capabilities: result,
         maintenance,
         message: maintenance
-          ? maintenanceNotice(result.gameStatus)
-          : '共用登录服务已连接 · 每次点击手动同步，不保存密码或令牌',
+          ? maintenanceNotice(result.gameStatus,en?'en':'zh')
+          : en ? 'Connected. Manual sync only. Passwords and tokens are not saved.' : '共用登录服务已连接 · 每次点击手动同步，不保存密码或令牌',
       };
     } catch (error) {
+      if (controller.signal.reason === 'cancelled') return { ok:false, reason:'aborted', message:'连接检查已取消。' };
       return {
         ok: false,
         reason: error?.name === 'AbortError' ? 'timeout' : 'unavailable',
@@ -146,7 +152,15 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
     }
   }
 
-  function applyGameStatus(observation) {
+  function applyGameStatus(observation, status, en = false) {
+    if (status === 'paused' || status === 'unavailable') {
+      checkAbort?.abort('cancelled');
+      nonce = null;
+      return { blocked:true, maintenance, message:loginNotice(status,en) };
+    }
+    if (maintenance && observation?.status !== 'no_maintenance_signal' && observation?.status !== 'maintenance') {
+      return { maintenance, message:maintenanceNotice(capabilities?.gameStatus,en?'en':'zh') };
+    }
     maintenance = observation?.status === 'maintenance';
     if (capabilities) {
       capabilities = { ...capabilities, gameStatus: observation };
@@ -154,8 +168,8 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
     return {
       maintenance,
       message: maintenance
-        ? maintenanceNotice(observation)
-        : '共用登录服务已连接 · 每次点击手动同步，不保存密码或令牌',
+        ? maintenanceNotice(observation,en?'en':'zh')
+        : en ? 'Connected. Manual sync only. Passwords and tokens are not saved.' : '共用登录服务已连接 · 每次点击手动同步，不保存密码或令牌',
     };
   }
 
@@ -163,6 +177,11 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
     syncAbort?.abort();
   }
 
+  /**
+   * @param {{serverId: string | null, account: string, password: string, services?: string[],
+   *   arenaScope?: {seasonId?: string, bandId?: string} | null,
+   *   onProgress?: (step: {label: string, index: number, total: number, status: string}) => void}} options
+   */
   async function syncSelected({ serverId, account, password, services = [], arenaScope = null, onProgress = () => {} }) {
     let userAccount = typeof account === 'string' ? account.trim() : '';
     let userPassword = typeof password === 'string' ? password : '';
@@ -198,138 +217,95 @@ export function createAccountSyncClient({ fetcher = fetch, timeout = 150000 } = 
 
     busy = true;
     const controller = (syncAbort = new AbortController());
+    /** @type {Record<string, unknown>} */
     const results = {};
+    /** @type {Record<string, string>} */
     const errors = {};
     let nonceExpired = false;
     let abortedReason = null;
 
-    const endpoints = {
-      growth: {
-        url: '/api/growth-export/read/',
-        maxBytes: 2_000_000,
-        label: '卡库与养成档案',
-        buildBody: () => JSON.stringify({ serverId, account: userAccount, password: userPassword }),
-      },
-      gacha: {
-        url: '/api/growth-export/gacha-history/',
-        maxBytes: 2_000_000,
-        label: '抽卡记录',
-        buildBody: () => JSON.stringify({ serverId, account: userAccount, password: userPassword }),
-      },
-      arena: {
-        url: '/api/growth-export/arena-rank/',
-        maxBytes: 16_384,
-        label: '激奏舞台本人排名',
-        buildBody: () =>
-          JSON.stringify({
-            serverId,
-            seasonId: arenaScope?.seasonId,
-            bandId: arenaScope?.bandId,
-            account: userAccount,
-            password: userPassword,
-          }),
-      },
+    const specs = {
+      growth: { label: '卡库与养成档案', maxBytes: 2_000_000 },
+      gacha: { label: '抽卡记录', maxBytes: 2_000_000 },
+      arena: { label: '激奏舞台本人排名', maxBytes: 16_384 },
     };
-
+    const requested = selected.filter(id => {
+      if (id === 'gacha' && !capabilities?.gachaHistory) errors.gacha = '当前服务端未开放抽卡记录查询。';
+      if (id === 'arena' && (!capabilities?.arenaPersonal || !arenaScope?.seasonId || !arenaScope?.bandId)) {
+        errors.arena = '未指定激奏舞台赛季或乐队，已跳过个人排名查询。';
+      }
+      return !errors[id];
+    });
+    const timer = setTimeout(() => controller.abort(), timeout);
     try {
-      for (let i = 0; i < selected.length; i++) {
-        const serviceId = selected[i];
-        const spec = endpoints[serviceId];
-        if (serviceId === 'gacha' && capabilities && capabilities.gachaHistory !== true) {
-          errors[serviceId] = '当前服务端未开放抽卡记录查询。';
-          continue;
-        }
-        if (serviceId === 'arena' && (!capabilities?.arenaPersonal || !arenaScope?.seasonId || !arenaScope?.bandId)) {
-          errors[serviceId] = '未指定激奏舞台赛季或乐队，已跳过个人排名查询。';
-          continue;
-        }
-
-        onProgress({ serviceId, label: spec.label, index: i, total: selected.length, status: 'running' });
-        const timer = setTimeout(() => controller.abort(), timeout);
-        let body = '';
-        try {
-          body = spec.buildBody();
-          const response = await fetcher(spec.url, {
-            method: 'POST',
-            credentials: 'same-origin',
-            cache: 'no-store',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Growth-Nonce': nonce,
-            },
-            body,
-            signal: controller.signal,
-          });
-          body = '';
-          const declaredSize = Number(response.headers?.get?.('content-length'));
-          if (Number.isFinite(declaredSize) && declaredSize > spec.maxBytes) {
-            throw Object.assign(Error(`${spec.label}返回内容过大，未载入。`), { fatal: false });
-          }
-          const text = await response.text();
-          if (text.length > spec.maxBytes) {
-            throw Object.assign(Error(`${spec.label}返回内容过大，未载入。`), { fatal: false });
-          }
-          let parsed;
-          try {
-            parsed = JSON.parse(text);
-          } catch {
-            parsed = {};
-            if (response.status !== 403) {
-              throw Object.assign(Error(`${spec.label}返回异常，请稍后重试。`), { fatal: false });
-            }
-          }
-
-          if (parsed?.error === 'game_maintenance' || parsed?.gameStatus?.status === 'maintenance') {
+      if (requested.length) {
+        const scope = requested.includes('arena') ? { seasonId: arenaScope.seasonId, bandId: arenaScope.bandId } : {};
+        onProgress({ label: requested.map(id => specs[id].label).join('、'), index: 0, total: 1, status: 'running' });
+        const pending = fetcher('/api/growth-export/sync/', {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { 'Content-Type': 'application/json', 'X-Growth-Nonce': nonce },
+          body: JSON.stringify({ serverId, account: userAccount, password: userPassword, services: requested, ...scope }),
+          signal: controller.signal,
+        });
+        userAccount = userPassword = '';
+        const response = await pending;
+        const max = requested.reduce((n, id) => n + specs[id].maxBytes, 2048);
+        const declared = Number(response.headers?.get?.('content-length'));
+        if (declared > max) throw Error('oversized');
+        const text = await response.text();
+        if (text.length > max) throw Error('oversized');
+        let parsed;
+        try { parsed = JSON.parse(text); } catch { parsed = {}; }
+        if (!response.ok) {
+          if (response.status === 403) {
+            nonce = null;
+            nonceExpired = true;
+            abortedReason = 'expired';
+          } else if (parsed?.error === 'game_maintenance' || parsed?.gameStatus?.status === 'maintenance') {
             applyGameStatus(parsed.gameStatus ?? { status: 'maintenance' });
-            throw Object.assign(Error(maintenanceNotice(parsed.gameStatus ?? { status: 'maintenance' })), {
-              fatal: true,
-              code: 'game_maintenance',
-            });
+            abortedReason = 'maintenance';
+          } else if (parsed?.error === 'game_client_update_required') {
+            abortedReason = 'update';
+          } else if (response.status === 429) {
+            abortedReason = 'rate_limited';
+          } else if (parsed?.error === 'login_control_unavailable' || (response.status === 503 && !parsed?.error)) {
+            nonce = null;
+            abortedReason = 'unavailable';
+          } else if (['login_paused', 'sdk_service_800000', 'sdk_http_429'].includes(parsed?.error)
+              || ['verification_required', 'rate_limited'].includes(parsed?.reason)) {
+            nonce = null;
+            abortedReason = 'paused';
+          } else if (FATAL_REASONS.has(parsed?.reason)) {
+            abortedReason = parsed.reason;
+          } else {
+            abortedReason = 'failed';
           }
-          if (parsed?.error === 'game_client_update_required') {
-            throw Object.assign(Error('游戏要求新的客户端版本，本次同步已停止；请稍后重试。'), {
-              fatal: true,
-              code: 'game_client_update_required',
-            });
-          }
-          if (!response.ok) {
-            if (response.status === 403) {
-              nonce = null;
-              nonceExpired = true;
-              throw Object.assign(Error('本次连接校验已过期，请点击“重新检查”后再同步。'), {
-                fatal: true,
-                code: 'expired',
-              });
+          const messages = {
+            ...ERROR_MESSAGES, expired: '本次连接校验已过期，请点击“重新检查”。',
+            paused: '登录服务已暂停，请稍后重新检查或使用本地 JSON 导入。',
+            unavailable: '登录服务暂不可用，请稍后重新检查或使用本地 JSON 导入。',
+            update: '游戏要求更新客户端，本次同步已停止。',
+            maintenance: maintenance ? maintenanceNotice(capabilities.gameStatus) : '',
+            failed: '同步失败，请稍后重新检查。',
+          };
+          for (const id of requested) errors[id] = messages[abortedReason];
+        } else {
+          for (const id of requested) {
+            const value = parsed?.results?.[id];
+            if (value && typeof value === 'object' && !Array.isArray(value)
+                && JSON.stringify(value).length <= specs[id].maxBytes) {
+              results[id] = value;
+            } else {
+              errors[id] = specs[id].label + '读取未完成。';
             }
-            if (response.status === 429 || parsed?.reason === 'rate_limited') {
-              throw Object.assign(Error(ERROR_MESSAGES.rate_limited), { fatal: true, code: 'rate_limited' });
-            }
-            if (FATAL_REASONS.has(parsed?.reason)) {
-              throw Object.assign(Error(ERROR_MESSAGES[parsed.reason]), { fatal: true, code: parsed.reason });
-            }
-            const sdkCode =
-              typeof parsed?.error === 'string' && /^sdk_service_-?\d+$/.test(parsed.error) ? `（${parsed.error}）` : '';
-            throw Object.assign(Error(`${spec.label}读取未完成，请稍后重试。${sdkCode}`), { fatal: false });
           }
-
-          results[serviceId] = parsed.snapshot;
-          onProgress({ serviceId, label: spec.label, index: i, total: selected.length, status: 'done' });
-        } catch (error) {
-          body = '';
-          const message =
-            error?.name === 'AbortError' ? `${spec.label}读取超时或已取消。` : error?.message || `${spec.label}读取失败。`;
-          errors[serviceId] = message;
-          onProgress({ serviceId, label: spec.label, index: i, total: selected.length, status: 'error', message });
-          if (error?.fatal || error?.name === 'AbortError') {
-            abortedReason = error?.code ?? (error?.name === 'AbortError' ? 'aborted' : 'fatal');
-            break;
-          }
-        } finally {
-          body = '';
-          clearTimeout(timer);
         }
       }
+    } catch (error) {
+      abortedReason = error?.name === 'AbortError' ? 'aborted' : 'failed';
+      for (const id of requested) errors[id] = abortedReason === 'aborted' ? '读取超时或已取消。' : '同步请求未完成。';
     } finally {
+      clearTimeout(timer);
       userAccount = '';
       userPassword = '';
       busy = false;

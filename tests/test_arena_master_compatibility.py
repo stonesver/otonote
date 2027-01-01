@@ -2,6 +2,8 @@
 import copy
 import io
 import json
+from tools.ranking_sessions import RankingSessions
+from tests.login_fixture import login_guard
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -116,13 +118,13 @@ class ArenaMasterCompatibilityTests(unittest.TestCase):
         with patch.object(game, 'discover', side_effect=LoginError('arena_rank_tables_changed')):
             with self.assertRaises(LoginError):
                 run_capture(plan, Profile('FAKE'), 'synthetic', 'synthetic', Path('/unused'),
-                            game_factory=lambda p:game, sdk_factory=sdk, before_login=cooldown)
+                            game_factory=lambda p:game, sdk_factory=sdk, before_login=cooldown, sessions=RankingSessions(login_guard(self)))
         cooldown.assert_not_called(); sdk.assert_not_called()
-        sdk.side_effect = LoginError('sdk_network_or_tls_error')
+        sdk.return_value.login.side_effect = LoginError('sdk_network_or_tls_error')
         with patch.object(game, 'discover', return_value='host'):
             with self.assertRaises(LoginError):
                 run_capture(plan, Profile('FAKE'), 'synthetic', 'synthetic', Path('/unused'),
-                            game_factory=lambda p:game, sdk_factory=sdk, before_login=cooldown)
+                            game_factory=lambda p:game, sdk_factory=sdk, before_login=cooldown, sessions=RankingSessions(login_guard(self)))
         cooldown.assert_called_once()
 
     def test_personal_missing_public_rules_keeps_real_result_without_compatibility_claim(self):

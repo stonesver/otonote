@@ -38,14 +38,14 @@ jobs:
           mkdir -p "$context/tools"
           cp deploy/Dockerfile.growth "$context/Dockerfile"
           cp tools/growth-export-requirements.txt "$context/requirements.txt"
-          for module in growth_export growth_login growth_web game_service_status global_game_config gacha_history arena_personal; do
+          for module in growth_export growth_login growth_web game_service_status global_game_config gacha_history arena_personal arena_public ranking_regions login_guard; do
             cp "tools/$module.py" "$context/tools/"
           done
           cp tools/python-security-requirements.txt "$context/tools/"
           docker build --build-arg "BASE_IMAGE=$PYTHON_BASE" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$growth" "$context"
           docker run --rm --network none --entrypoint python "$capture" -c \
-            "import tools.arena_live,tools.arena_population,tools.collect_arena_rankings,tools.collect_player_rankings;from pathlib import Path;assert not list(Path('/app').rglob('*.xml'))"
+            "import tools.ranking_worker,tools.arena_live,tools.arena_population,tools.collect_arena_rankings,tools.collect_player_rankings;from pathlib import Path;assert not list(Path('/app').rglob('*.xml'))"
           docker run --rm --network none --entrypoint python "$growth" -c \
             "import tools.growth_web,tools.arena_personal;from pathlib import Path;assert not list(Path('/opt/ournotes-growth').rglob('*.xml'))"
           printf 'CAPTURE_IMAGE=%s\nGROWTH_IMAGE=%s\n' "$capture" "$growth" >> "$GITHUB_ENV"

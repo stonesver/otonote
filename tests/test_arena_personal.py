@@ -44,7 +44,7 @@ class ArenaPersonalTests(unittest.TestCase):
             self.assertEqual(game.master_version,expected)
 
     def test_one_read_per_user_authenticates_independently_in_selected_server_and_clears_auth(self):
-        value,profiles,logins=gateway();value.arena_factory=ArenaPersonalClient
+        value,profiles,logins=gateway(self);value.arena_factory=ArenaPersonalClient
         class PersonalTransport(Transport):
             def channel(self,target,*args,**kwargs):
                 channel=super().channel(target,*args,**kwargs);original=channel.unary_unary

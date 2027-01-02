@@ -326,7 +326,9 @@ function settings(){rows($('settings'),[
   ...config.sites.map(s=>[s.name,s.id,`网站公告${s.noticesEnabled?'已接入':'未配置'} · ${s.nodes?.length||0} 个资源节点`]),
   ...config.nodes.map(n=>[n.name,n.canPublish&&config.publicationReview?'可审核发布':'未开放发布审核'])]);}
 const loginSources = {web:'网页同步',event:'活动榜',finalize:'最终归档',arena:'激奏榜',population:'人数探测',live:'即时查询'};
-const loginActions = {init:'初始化',pause:'人工暂停',resume:'解除暂停'};
+const loginActions = {init:'初始化',pause:'人工暂停',resume:'解除全局暂停',
+  'pause-web':'暂停网页登录','resume-web':'解除网页暂停',
+  'pause-ranking-login':'暂停采集新登录','resume-ranking-login':'解除采集登录暂停'};
 const loginReasons = {initial:'初始化',manual:'人工操作',interrupted:'认证中断',rate_limited:'上游限流',verification_required:'需要安全验证'};
 let changingLogin = false, loginRevision = 0;
 function renderLoginControl(result, site, gen) {
@@ -338,13 +340,17 @@ function renderLoginControl(result, site, gen) {
   }
   const d=result.data;
   const heading=el('div',null,'panel-heading');
-  heading.append(el('h2',d.paused?'登录与会话复用已暂停':'允许登录与会话复用'));
-  if(result.canWrite){
-    const action=d.paused?'resume':'pause',button=el('button',d.paused?'解除暂停':'暂停登录');
+  heading.append(el('h2',!d.reuseAllowed?'登录与会话复用已暂停':d.paused?'SDK 新登录已熔断':'登录控制'));
+  const gates=[['网页登录',d.webPaused],['采集新登录',d.rankingPaused]]
+    .map(([name,held])=>name+(held?'已单独暂停':d.paused?'已熔断':'允许')).join(' · ');
+  const actions=d.paused?(d.reuseAllowed?['pause','resume']:['resume']):['pause'];
+  if(!result.canWrite)heading.append(el('span','只读'));
+  else for(const action of actions){
+    const button=el('button',action==='resume'?'解除全局暂停':'全部暂停');
     button.disabled=changingLogin;
     button.onclick=async()=>{
       if(changingLogin||gen!==generation||site!==siteId())return;
-      const prompt=d.paused?'确认已获准解除全局暂停？后续请求将可发起登录。此操作不启动服务，也不会执行测试登录。':'确认暂停所有网页账号同步和榜单登录及复用？已保存榜单仍可查看。';
+      const prompt=action==='resume'?'确认已获准解除全局暂停？单独暂停的通道仍关闭，其余通道可新登录。此操作不启动服务或测试登录。':'确认暂停所有网页账号同步和榜单登录及复用？已保存榜单仍可查看。';
       if(!window.confirm(prompt))return;
       changingLogin=true;loginRevision++;button.disabled=true;
       try{
@@ -356,9 +362,10 @@ function renderLoginControl(result, site, gen) {
       }finally{changingLogin=false;if(gen!==generation&&currentView==='growth')void refreshLogin(generation);}
     };
     heading.append(button);
-  } else heading.append(el('span','只读'));
+  }
   const source=d.source==='operator'?'管理员':loginSources[d.source]||'未知来源';
-  box.replaceChildren(heading,el('p',`${loginReasons[d.reason]||d.reason} · ${source} · ${stamp(d.changedAt)}`),
+  box.replaceChildren(heading,el('p',gates+(d.reuseAllowed?' · 允许复用匹配的榜单会话':' · 禁止复用榜单会话')),
+    el('p',`${loginReasons[d.reason]||d.reason} · ${source} · ${stamp(d.changedAt)}`),
     el('p',`最近 SDK 成功：${stamp(d.lastSuccessAt)} · 统计起点：${stamp(d.metricsSince)} · 更新于 ${stamp(d.generatedAt)}`,'caption'));
   rows($('login-actions'),d.actions.slice().reverse().map(a=>[loginActions[a.action],stamp(a.at),'版本 '+a.generation]),'暂无控制操作');
   if(!d.metricsSince){

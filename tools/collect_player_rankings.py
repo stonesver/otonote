@@ -489,6 +489,7 @@ def main(argv=None, *, sessions=None):
                 plan = read_plan(args.master_dir, event_id)
             if event_id is None:
                 result = {'status':'waiting', 'paused':False,
+                          'observedAt': datetime.now(timezone.utc).isoformat(),
                           'reason':'no_ended_event_to_archive' if args.mode == 'finalize' else 'no_active_event'}
                 code = 0
             elif args.mode == 'capture' and not plan['boards']:

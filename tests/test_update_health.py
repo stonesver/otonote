@@ -169,6 +169,29 @@ class HealthTests(unittest.TestCase):
         export_ranking(source, target)
         self.assertEqual(json.loads(target.read_text()), {'status': 'unavailable'})
 
+    def test_legacy_no_event_wait_ages_from_the_capture_file_not_the_export(self):
+        source, target = self.root/'capture.json', self.root/'ranking.json'
+        idle = {'status': 'waiting', 'paused': False, 'reason': 'no_active_event'}
+        source.write_text(json.dumps(idle))
+        os.utime(source, (self.now, self.now))
+        for age in (0, 901):
+            now = self.now + age
+            export_ranking(source, target)
+            os.utime(target, (now, now))
+            observed = health.sample(MemoryBucket(), self.root/'absent', target, self.root, 1, now)
+            self.assertEqual('all:ranking_stale' in {c['id'] for c in observed['conditions']}, age > 900)
+            if not age:
+                self.assertEqual(observed['ranking'], {'status': 'waiting', 'observedAt': self.now})
+        stamp = '2026-10-13T07:25:00Z'
+        source.write_text(json.dumps({**idle, 'observedAt': stamp}))
+        export_ranking(source, target)
+        self.assertEqual(json.loads(target.read_text())['observedAt'], stamp)
+        for invalid in ({'status': 'complete'}, {'status': 'failed'}, {'reason': 'unknown'}, {'paused': True},
+                        {'observedAt': None}):
+            source.write_text(json.dumps({**idle, **invalid}))
+            export_ranking(source, target)
+            self.assertEqual(json.loads(target.read_text()), {'status': 'unavailable'})
+
     def test_public_site_receipt_is_opt_in_and_separate_from_origin_and_alerts(self):
         def sample(origin=None):
             return health.sample(MemoryBucket(), self.root/'absent', self.root/'absent', self.root,

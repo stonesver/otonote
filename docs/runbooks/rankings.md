@@ -27,7 +27,7 @@ EN/韩服从网站已验证的 Global 投影选择活动，但每轮认证前必
 
 - 程序镜像由经过验证的源码构建，部署记录固定镜像 ID 或 digest。每次公开发现得到的 `game.client_version` 同时用于 SDK、游戏请求和榜单来源记录；榜单 protobuf 解码规则的历史来源版本单独说明。
 - 真实 `capture.env`、SDK XML、账号和密码只存在于受保护的运行目录。仓库仅保存 `deploy/player-rankings-capture.env.example` 字段模板。
-- 定时采集读取网站 `/content/current.json`，逐层校验 manifest 与 `projection/game-modes.json` 的 SHA-256，按 `Asia/Taipei` 的开始、结束时间选择唯一正在进行的 Global 活动，并从同一份公开投影取得歌曲和榜单开关。网站发布新活动内容后，下一次采集自动使用新活动。维护时仍可用 `--master-dir` 与 `--event <ID>` 从私有同版 Master 显式指定活动；正式 service 使用 `--event auto`。
+- 定时采集读取网站 `/content/current.json`，逐层校验 manifest 与 `projection/game-modes.json` 的 SHA-256，按 `Asia/Tokyo` 的开始、结束时间选择唯一正在进行的 Global 活动，并从同一份公开投影取得歌曲和榜单开关。网站发布新活动内容后，下一次采集自动使用新活动。维护时仍可用 `--master-dir` 与 `--event <ID>` 从私有同版 Master 显式指定活动。正式 service 使用 `--event auto`。
 - `RANKING_SDK_RESOURCES` 指向宿主机私有 SDK XML，运行时只读挂载为 `/run/ranking-sdk/resources.xml`。容器 UID 10001 必须有读取权限；宿主目录保持受限。不要把真实 XML 加入构建上下文。
 - 账号和密码继续由已有 credentials 目录只读挂载；榜单 observations 和运行 state 继续沿用既有持久目录。
 - 必须从干净 Python 基础镜像构建。不能将包含 SDK XML 的旧采集镜像作为基础镜像，再通过删除文件宣称完成脱敏；旧镜像层仍能恢复文件。
@@ -35,6 +35,8 @@ EN/韩服从网站已验证的 Global 投影选择活动，但每轮认证前必
 ## 故障定位
 
 运行状态只记录固定错误码、阶段、`clientVersion`、`discoverySeedVersion` 和公开活动 ID；未能确认实际版本时 clientVersion 为 null。阶段依次为选活动、配置、发现服务、SDK 登录、检查已有角色、游戏登录、读取榜单、原子发布。没有进行中的活动时状态为 `waiting/no_active_event`，不登录或覆盖旧快照；公开内容不可访问、哈希不符、活动时间异常或重叠时为 `ranking_event_selection_failed`，不永久暂停，下次调度重试。不要打印请求头、远端错误文本、账号或 SDK XML。
+
+工作台的“玩家榜采集”读取港澳台活动榜的任务状态。活动空档期的 `observedAt` 表示本轮检查时间，上一期榜单快照保持原时间。旧采集器在 `waiting/no_active_event` 状态下缺少该字段时，健康导出器使用采集器写入状态文件的时间。超过 15 分钟未更新仍会触发过期检查，持续 10 分钟后告警。
 
 进行中的活动同时关闭活动积分榜、单曲榜和总分榜时，采集任务记录 `waiting/event_rankings_disabled` 和活动 ID，正常结束。该轮只更新任务状态，保留已有榜单快照，跳过登录和归档计划登记。玩家排行榜默认显示“本期活动不设排行榜”，可通过活动选择器查看往期最终榜。
 

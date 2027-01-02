@@ -47,9 +47,8 @@ class CaptureRange:
                     p=directory/name
                     if p.exists() and json.loads(p.read_text()).get('paused'):raise LiveQueryError('arena_live_paused')
             try:
-                self.sessions.guard.available()
+                may_login = self.sessions.preflight(server)
             except LoginError:
-                self.sessions.clear()
                 raise LiveQueryError('arena_live_paused') from None
             if self.projection:
                 raw=Path(self.projection).read_bytes();digest=hashlib.sha256(raw).hexdigest()
@@ -61,8 +60,9 @@ class CaptureRange:
             # No SDK credentials are read until exact publication scope is verified.
             game=self.game_factory(plan);host=game.discover();account=password=''
             try:
-                account=(self.credentials/'account').read_text().strip();password=(self.credentials/'password').read_text().rstrip('\r\n')
-                if not account or not password:raise LoginError('ranking_credentials_required')
+                account=(self.credentials/'account').read_text().strip()
+                password=(self.credentials/'password').read_text().rstrip('\r\n') if may_login else None
+                if not account or (may_login and not password):raise LoginError('ranking_credentials_required')
                 with self.sessions.authorized('live', game, host, self.profile, account, password,
                                               self.sdk_factory, lambda stage: None) as auth:
                     payload=b''.join(integer(n,v) for n,v in enumerate([int(season),int(band),start,end],1))
@@ -72,6 +72,8 @@ class CaptureRange:
                     coverage=result['coverage'],observedAt=now.isoformat(),expiresAt=(now+timedelta(seconds=300)).isoformat(),
                     source=dict(method=RPC,clientVersion=game.client_version,contentReleaseId=plan['contentReleaseId'],projectionSha256=plan['projectionSha256']))
             except LoginError as exc:
+                if str(exc) in ('login_paused', 'login_control_unavailable', 'ranking_session_unavailable'):
+                    raise LiveQueryError('arena_live_paused') from None
                 if pause_required(str(exc)) or str(exc)=='ranking_credentials_required':
                     temp=self.status.with_suffix('.tmp');temp.write_text(json.dumps(dict(paused=True,error=str(exc))));os.chmod(temp,0o600);temp.replace(self.status)
                 raise LiveQueryError('arena_live_unavailable') from None

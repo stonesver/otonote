@@ -213,12 +213,15 @@ def main(argv=None, *, sessions=None):
             attempted=absolute(json.loads(population_attempt.read_text())['attemptedAt'])
             if (datetime.now(timezone.utc)-attempted).total_seconds()<21600:
                 print('Arena population capture is cooling down.');return 0
+        may_login = True
         if sessions is not None or args.resume:
             sessions = sessions or RankingSessions()
             try:
-                sessions.guard.available()
-            except LoginError:
-                sessions.clear()
+                may_login = sessions.preflight(args.server)
+            except LoginError as exc:
+                if str(exc) == 'ranking_session_unavailable':
+                    print('No reusable ranking session. Skipping capture.')
+                    return 0
                 print('Global login paused or unavailable.')
                 return 2
         account = password = ''
@@ -252,10 +255,11 @@ def main(argv=None, *, sessions=None):
                 credentials = os.environ.get('CREDENTIALS_DIRECTORY')
                 if credentials:
                     account = (Path(credentials) / 'account').read_text().strip()
-                    password = (Path(credentials) / 'password').read_text().rstrip('\r\n')
+                    password = (Path(credentials) / 'password').read_text().rstrip('\r\n') if may_login else None
                 else:
-                    account, password = os.environ.get('OURNOTES_RANKING_ACCOUNT', ''), os.environ.get('OURNOTES_RANKING_PASSWORD', '')
-                if not account or not password:
+                    account = os.environ.get('OURNOTES_RANKING_ACCOUNT', '')
+                    password = os.environ.get('OURNOTES_RANKING_PASSWORD', '') if may_login else None
+                if not account or (may_login and not password):
                     raise LoginError('ranking_credentials_required')
                 if args.population:
                     from tools.arena_population import ArenaPopulationClient,publish_populations
@@ -266,6 +270,9 @@ def main(argv=None, *, sessions=None):
                     paths = run_capture(plan, Profile.from_resources(args.sdk_resources), account, password, args.root, progress=progress, sessions=sessions)
                 result = dict(status='complete', paused=False, boards=len(paths), seasonId=plan['seasonId'])
         except LoginError as exc:
+            if str(exc) == 'ranking_session_unavailable':
+                print('No matching ranking session. Skipping capture.')
+                return 0
             if str(exc) in ('login_paused', 'login_control_unavailable', 'login_budget_exhausted'):
                 # A global stop during discovery cannot clear a task's local pause.
                 print('Global login paused, unavailable or limited.')

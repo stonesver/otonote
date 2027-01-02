@@ -451,12 +451,15 @@ def main(argv=None, *, sessions=None):
             print('Ranking capture already running.'); return 0
         if status_path.exists() and not args.resume and json.loads(status_path.read_text()).get('paused'):
             print('Ranking capture paused; operator action required.'); return 0
+        may_login = True
         if sessions is not None or args.resume:
             sessions = sessions or RankingSessions()
             try:
-                sessions.guard.available()
-            except LoginError:
-                sessions.clear()
+                may_login = sessions.preflight(args.server)
+            except LoginError as exc:
+                if str(exc) == 'ranking_session_unavailable':
+                    print('No reusable ranking session. Skipping capture.')
+                    return 0
                 print('Global login paused or unavailable.')
                 return 2
         account = password = ''
@@ -503,15 +506,15 @@ def main(argv=None, *, sessions=None):
                 profile = Profile.from_resources(args.sdk_resources)
                 if args.prompt:
                     account = getpass.getpass('Account (hidden): ')
-                    password = getpass.getpass('Password (hidden): ')
+                    password = getpass.getpass('Password (hidden): ') if may_login else None
                 elif os.environ.get('CREDENTIALS_DIRECTORY'):
                     credentials = Path(os.environ['CREDENTIALS_DIRECTORY'])
                     account = (credentials / 'account').read_text().strip()
-                    password = (credentials / 'password').read_text().rstrip('\r\n')
+                    password = (credentials / 'password').read_text().rstrip('\r\n') if may_login else None
                 else:
                     account = os.environ.get('OURNOTES_RANKING_ACCOUNT', '')
-                    password = os.environ.get('OURNOTES_RANKING_PASSWORD', '')
-                if not account or not password:
+                    password = os.environ.get('OURNOTES_RANKING_PASSWORD', '') if may_login else None
+                if not account or (may_login and not password):
                     raise LoginError('ranking_credentials_required')
                 publication = {'publisher': publish_final_observation} if args.mode == 'finalize' else {}
                 if sessions is not None:
@@ -524,6 +527,9 @@ def main(argv=None, *, sessions=None):
                           'boards':len(value['boards']), 'entries':sum(len(b['entries']) for b in value['boards'])}
                 code = 0
         except LoginError as exc:
+            if str(exc) == 'ranking_session_unavailable':
+                print('No matching ranking session. Skipping capture.')
+                return 0
             if str(exc) in ('login_paused', 'login_control_unavailable', 'login_budget_exhausted'):
                 # A global stop during discovery cannot clear a task's local pause.
                 print('Global login paused, unavailable or limited.')

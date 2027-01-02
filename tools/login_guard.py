@@ -16,8 +16,19 @@ DEFAULT_DIR = Path('/run/login-control')
 SOURCES = ('web', 'event', 'finalize', 'arena', 'population', 'live')
 LIMIT = 24  # Share the gateway's rolling minute budget with every SDK caller.
 SDK_ERROR = re.compile(r'sdk_(?:service_-?\d{1,10}|http_\d{3}|network_or_tls_error|response_too_large|operation_refused)')
-REASONS = ('initial', 'manual', 'interrupted', 'sdk_service_800000', 'sdk_http_429',
-           'rate_limited', 'verification_required')
+SDK_STOPS = ('sdk_service_800000', 'sdk_http_429', 'rate_limited', 'verification_required')
+REASONS = ('initial', 'manual', 'interrupted', *SDK_STOPS)
+CHANNEL_ACTIONS = {'pause-web': ('webPaused', True), 'resume-web': ('webPaused', False),
+                   'pause-ranking-login': ('rankingPaused', True), 'resume-ranking-login': ('rankingPaused', False)}
+
+
+def reuse_allowed(state):
+    # Only a known SDK rejection permits reads while the global gate is closed.
+    return not state['paused'] or state.get('reason') in SDK_STOPS
+
+
+def login_paused(state, source):
+    return state['paused'] or state.get('webPaused' if source == 'web' else 'rankingPaused', False)
 
 
 def record(state, key, now):
@@ -34,6 +45,8 @@ def record(state, key, now):
 def diagnostics(state):
     now = int(time.time())
     result = {k: state.get(k) for k in ('generation', 'paused', 'changedAt', 'lastSuccessAt', 'metricsSince')}
+    result.update(webPaused=state.get('webPaused', False), rankingPaused=state.get('rankingPaused', False),
+                  reuseAllowed=reuse_allowed(state))
     result['reason'] = state.get('reason') if state.get('reason') in REASONS else 'unknown'
     result['source'] = state.get('source') if state.get('source') in (*SOURCES, 'operator') else 'unknown'
     result['generatedAt'] = now
@@ -73,6 +86,9 @@ class LoginGuard:
         try:
             state = json.loads(self.path.read_bytes())
             if (not isinstance(state, dict) or type(state['paused']) is not bool
+                    or type(state.get('webPaused', False)) is not bool
+                    or type(state.get('rankingPaused', False)) is not bool
+                    or type(state.get('sessionGeneration', 0)) is not int
                     or type(state['generation']) is not int or not isinstance(state['counts'], dict)
                     or not isinstance(state['starts'], list)
                     or any(type(t) not in (float, int) for t in state['starts'])
@@ -106,7 +122,7 @@ class LoginGuard:
         try:
             with (self.directory / 'control.lock').open('r') as lock:
                 fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                return 'paused' if self.read()['paused'] else 'available'
+                return 'paused' if login_paused(self.read(), 'web') else 'available'
         except BlockingIOError:
             return 'checking'
         except (OSError, LoginError):
@@ -125,15 +141,26 @@ class LoginGuard:
                 state = self.read()
                 if action == 'status':
                     return state
-                if action not in ('pause', 'resume'):
+                if action not in ('pause', 'resume', *CHANNEL_ACTIONS):
                     raise ValueError('invalid_login_command')
-                if expected_generation is not None and (
-                        state['generation'] != expected_generation or state['paused'] == (action == 'pause')):
+                if expected_generation is not None and state['generation'] != expected_generation:
                     raise LoginError('login_control_changed')
-                state.update(paused=action == 'pause', reason='manual', generation=state['generation'] + 1)
-            state.update(changedAt=int(time.time()), source='operator')
+                if action in CHANNEL_ACTIONS:
+                    key, value = CHANNEL_ACTIONS[action]
+                    state[key] = value
+                else:
+                    can_change = state['paused'] if action == 'resume' else reuse_allowed(state)
+                    if expected_generation is not None and not can_change:
+                        raise LoginError('login_control_changed')
+                    if action == 'pause' or state.get('reason') == 'interrupted':
+                        state['sessionGeneration'] = state.get('sessionGeneration', 0) + 1
+                    state.update(paused=action == 'pause', reason='manual')
+                state['generation'] += 1
+            now = int(time.time())
+            if action not in CHANNEL_ACTIONS:
+                state.update(changedAt=now, source='operator')
             state['actions'] = (state.get('actions', []) + [
-                {'action': action, 'at': state['changedAt'], 'generation': state['generation']}])[-20:]
+                {'action': action, 'at': now, 'generation': state['generation']}])[-20:]
             self.save(state)
             return state
 
@@ -147,9 +174,9 @@ class LoginGuard:
         with self.locked():
             return self.check()
 
-    def check(self):
+    def check(self, source='web'):
         state = self.read()
-        if state['paused']:
+        if login_paused(state, source):
             raise LoginError('login_paused')
         return state
 
@@ -159,7 +186,7 @@ class LoginGuard:
         if source not in SOURCES:
             raise ValueError('unknown_login_source')
         with self.locked():
-            state = self.check()
+            state = self.check(source)
             now = time.time()
             state['starts'] = [t for t in state['starts'] if t > now - 60]
             if len(state['starts']) >= LIMIT:
@@ -185,12 +212,12 @@ class LoginGuard:
             record(state, 'success', now)
             state['lastSuccessAt'] = int(time.time())
             self.save(state)
-            return identity, state['generation']
+            return identity, state.get('sessionGeneration', 0)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('init', 'status', 'pause', 'resume'))
+    parser.add_argument('action', choices=('init', 'status', 'pause', 'resume', *CHANNEL_ACTIONS))
     parser.add_argument('--directory', type=Path, default=DEFAULT_DIR)
     args = parser.parse_args()
     result = LoginGuard(args.directory).command(args.action)

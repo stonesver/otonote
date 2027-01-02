@@ -110,6 +110,108 @@ class LoginControlTests(unittest.TestCase):
             self.submit(self.second, 'live')
         self.assertEqual(self.guard.read()['counts'], {'web': LIMIT, 'live': 1})
 
+    def test_channel_holds_survive_global_resume_and_do_not_release_each_other(self):
+        self.guard.command('pause-web')
+        self.assertEqual(self.second.public_status(), 'paused')
+        with self.assertRaisesRegex(LoginError, 'login_paused'):
+            self.submit(self.second, 'web')
+        self.submit(self.second, 'arena')
+        self.guard.command('pause-ranking-login')
+        self.guard.command('pause')
+        self.guard.command('resume')
+        view = diagnostics(self.second.read())
+        self.assertTrue(view['webPaused'] and view['rankingPaused'] and view['reuseAllowed'])
+        self.guard.command('resume-web')
+        self.assertEqual(self.second.public_status(), 'available')
+        self.submit(self.second, 'web')
+        for source in ('event', 'arena', 'population', 'finalize', 'live'):
+            with self.assertRaisesRegex(LoginError, 'login_paused'):
+                self.submit(self.second, source)
+        self.assertEqual(self.sdk.login.call_count, 2)
+        self.guard.command('resume-ranking-login')
+        self.submit(self.second, 'event')
+
+    def test_web_trip_preserves_other_regions_and_never_falls_back_to_login(self):
+        sessions = RankingSessions(self.guard)
+        game = Mock(server_id='global-hmt', server={'language': 'zh'}, client_version='1')
+        game.discover.return_value = 'host'
+        game.authenticate.side_effect = lambda *_: [('key', 'PRIVATE-GAME')]
+        factory = Mock(return_value=self.sdk)
+        def capture(plan, account='PRIVATE', *, reuse_only=False):
+            return collect_player_rankings.run_capture(
+                plan, Profile('fake'), account, None if reuse_only else 'FAKE', None, sessions=sessions,
+                game_factory=lambda _: game, sdk_factory=factory, publisher=lambda data, *_: data)
+        capture({})
+        game.server_id = 'global-en'
+        capture({})
+        self.sdk.login.side_effect = LoginError('sdk_service_800000')
+        with self.assertRaisesRegex(LoginError, 'sdk_service_800000'):
+            self.submit(self.second, 'web')
+        self.guard.command('pause-web')
+        self.assertEqual(self.guard.read()['source'], 'web')
+        self.assertFalse(sessions.preflight('global-en'))
+        with self.assertRaisesRegex(LoginError, 'ranking_session_unavailable'):
+            sessions.preflight('global-kr')
+        with self.assertRaisesRegex(LoginError, 'ranking_session_unavailable'):
+            capture({}, account='OTHER')
+        game.discover.return_value = 'another-host'
+        with self.assertRaisesRegex(LoginError, 'ranking_session_unavailable'):
+            capture({})
+        game.discover.return_value = 'host'
+        game.read_boards.side_effect = LoginError('game_rpc_unauthenticated')
+        with self.assertRaisesRegex(LoginError, 'game_rpc_unauthenticated'):
+            capture({})
+        with self.assertRaisesRegex(LoginError, 'ranking_session_unavailable'):
+            capture({})
+        game.read_boards.side_effect = None
+        game.server_id = 'global-hmt'
+        capture({'finalize': True}, reuse_only=True)
+        self.guard.command('resume')
+        capture({})
+        self.assertEqual(self.guard.read()['reuses'], {'event': 2, 'finalize': 1})
+        self.assertEqual(factory.call_count, 2)
+        self.assertEqual(game.authenticate.call_count, 2)
+        self.assertEqual(self.sdk.login.call_count, 3)
+
+    def test_empty_reuse_only_worker_skips_without_discovery_or_status_writes(self):
+        self.guard.command('pause-ranking-login')
+        sessions = RankingSessions(self.second)
+        with tempfile.TemporaryDirectory() as tmp:
+            args = ['--root', tmp, '--lock-dir', tmp, '--state-dir', tmp, '--sdk-resources', tmp, '--server', 'global-hmt']
+            with patch.object(collect_player_rankings, 'read_current_content_plan') as event, \
+                    patch.object(collect_arena_rankings, 'read_public_projection') as arena:
+                self.assertEqual(collect_player_rankings.main(args, sessions=sessions), 0)
+                self.assertEqual(collect_arena_rankings.main(args, sessions=sessions), 0)
+                event.assert_not_called()
+                arena.assert_not_called()
+            self.assertFalse(list(Path(tmp).glob('*.json')))
+        self.assertEqual(self.guard.read()['counts'], {})
+
+    def test_trip_after_discovery_and_manual_stop_during_sdk_pause(self):
+        sessions = RankingSessions(self.guard)
+        game = Mock(server_id='global-hmt', server={'language': 'zh'}, client_version='1')
+        game.authenticate.return_value = [('key', 'PRIVATE-GAME')]
+        def read(factory):
+            with sessions.authorized('event', game, 'host', Profile('fake'), 'A', 'P', factory, Mock()):
+                pass
+        read(lambda _: self.sdk)
+        game.server_id = 'global-kr'
+        self.assertTrue(sessions.preflight(game.server_id))
+        def trip(_):
+            self.sdk.login.side_effect = LoginError('sdk_http_429')
+            with self.assertRaisesRegex(LoginError, 'sdk_http_429'):
+                self.submit(self.second, 'web')
+            return self.sdk
+        with self.assertRaisesRegex(LoginError, 'login_paused'):
+            read(trip)
+        self.assertFalse(sessions.preflight('global-hmt'))
+        state = self.guard.read()
+        self.guard.command('pause', expected_generation=state['generation'])
+        with self.assertRaisesRegex(LoginError, 'login_paused'):
+            sessions.preflight('global-hmt')
+        self.assertFalse(sessions._sessions)
+        self.assertEqual(self.sdk.login.call_count, 2)
+
     def test_rank_jobs_share_only_matching_sessions_and_never_replay(self):
         sessions = RankingSessions(self.guard)
         game = Mock(server_id='global-en', server={'language': 'en'}, client_version='1')

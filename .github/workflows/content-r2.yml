@@ -99,6 +99,7 @@ jobs:
       OURNOTES_UPDATE_IMAGE: ${{ vars.OURNOTES_UPDATE_IMAGE }}
       OURNOTES_ARENA_REVIEW_BUNDLE_SHA256: ${{ (matrix.region == 'global' && vars.OURNOTES_ARENA_REVIEW_BUNDLE_SHA256) || (matrix.region == 'jp' && vars.OURNOTES_JP_ARENA_REVIEW_BUNDLE_SHA256) || '' }}
       SAVE_ARENA_CHANGES: ${{ matrix.region == 'global' && github.event_name == 'workflow_dispatch' && inputs.mode == 'shadow' && inputs.scheduled_for == '' }}
+      SAVE_JP_TARGET: ${{ matrix.region == 'jp' && github.event_name == 'workflow_dispatch' && inputs.mode == 'shadow' && inputs.scheduled_for == '' }}
       GLOBAL_STATE_PATHS: ${{ vars.R2_GLOBAL_STATE_PATHS }}
       GLOBAL_CONFIG_PATH: ${{ vars.R2_GLOBAL_CONFIG_PATH }}
       GLOBAL_DECODER_PROFILE_PATH: ${{ vars.R2_GLOBAL_DECODER_PROFILE_PATH }}
@@ -423,6 +424,11 @@ jobs:
             fi
           else
             common+=(--env OURNOTES_JP_VERSION_PROXY --env OURNOTES_JP_NETWORK_BINDINGS)
+            if [[ "$SAVE_JP_TARGET" == true ]] &&
+               review="$(mktemp -d "$STABLE_ROOT/.r2-state-stage-jp-review-XXXXXXXX")" &&
+               echo "JP_REVIEW_DIR=$review" >> "$GITHUB_ENV"; then
+              common+=(--env "OURNOTES_JP_REVIEW_DIR=$review")
+            fi
             probe+=(--metadata "$STABLE_ROOT/output/r2-jp/metadata.v39.dat"
                     --apk-root "$STABLE_ROOT/output/r2-jp/apks"
                     --unity-version-file "$STABLE_ROOT/output/r2-jp/unity-version.txt")
@@ -578,6 +584,12 @@ jobs:
         run: |
           python -m tools.r2_retry save client
           python -m tools.r2_retry save conversions
+      - name: Preserve signed JP client review target privately
+        if: failure() && env.SAVE_JP_TARGET == 'true' && steps.production_gate.outcome == 'failure' && env.JP_REVIEW_DIR != ''
+        continue-on-error: true
+        run: |
+          python -m tools.r2_diagnostics --jp-client --workspace "$JP_REVIEW_DIR" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve failed Global build diagnostics privately
         if: ${{ failure() && env.REGION == 'global' }}
         continue-on-error: true

@@ -21,6 +21,10 @@ class NetworkBindingReviewRequired(ValueError):
     reason_code = 'unknown_client_contract'
     detail_code = 'metadata'
 
+    def __init__(self, message, *, review_reason='invalid_binding'):
+        super().__init__(message)
+        self.review_reason = review_reason
+
 
 def reviewed_network_indices(version, metadata_sha):
     """Read operator-reviewed rotations without publishing real client mappings."""
@@ -48,7 +52,8 @@ def reviewed_network_indices(version, metadata_sha):
             bindings[identity] = indices
         return bindings.get((version, metadata_sha))
     except (ValueError, TypeError):
-        raise NetworkBindingReviewRequired('invalid reviewed JP network bindings') from None
+        raise NetworkBindingReviewRequired('invalid reviewed JP network bindings',
+                                           review_reason='invalid_config') from None
 
 
 def read_metadata(path):
@@ -123,7 +128,8 @@ def derive_binding(anchor_path, metadata_path, version):
     for value in known:
         matches = [i for i, item in enumerate(literals) if item == value]
         if len(matches) != 1:
-            raise NetworkBindingReviewRequired('JP NetworkConfig material has no unique new location')
+            raise NetworkBindingReviewRequired('JP NetworkConfig material has no unique new location',
+                                               review_reason='unmatched')
         indices.append(matches[0])
     return {'clientVersion': version, 'metadataSha256': hashlib.sha256(current).hexdigest(),
             'decoderProfile': row, 'networkIndices': indices}

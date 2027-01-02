@@ -1,4 +1,4 @@
-"""Preserve a failed Global compiler log or a private Arena review target.
+"""Preserve a failed Global compiler log or a private review target.
 
 The log may contain private paths or unmasked upstream messages. Never print it,
 put it in a public Actions artifact, or include exception text in CLI output.
@@ -119,18 +119,46 @@ def read_compile_failure(workspace: Path, *, include_arena=False):
         os.close(directory)
 
 
-def preserve(workspace: Path, client, bucket: str, run_id: str, attempt: str, *, include_arena=False) -> dict:
+def read_jp_target(workspace: Path):
+    """Accept only the signed package identity and a bounded review reason from the container."""
+    directory = _open_absolute_directory(workspace)
+    try:
+        try:
+            raw, _ = _read_regular(directory, 'client-target.json', MAX_JOURNAL_BYTES)
+        except FileNotFoundError:
+            return None
+    finally:
+        os.close(directory)
+    target = json.loads(raw)
+    if (not isinstance(target, dict)
+            or not isinstance(target.get('clientVersion'), str)
+            or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,4}', target['clientVersion'])
+            or len(target['clientVersion']) > 64
+            or type(target.get('versionCode')) is not int or not 0 < target['versionCode'] < 2**31
+            or target.get('reviewReason') not in ('unmatched', 'invalid_config', 'invalid_binding')
+            or not all(isinstance(target.get(k), str) and re.fullmatch('[a-f0-9]{64}', target[k])
+                       for k in ('metadataSha256', 'packageSetSha256'))):
+        raise ValueError('invalid JP client review target')
+    fields = {k: target[k] for k in ('clientVersion', 'versionCode', 'metadataSha256',
+                                     'packageSetSha256', 'reviewReason')}
+    body = json.dumps(fields, sort_keys=True).encode()
+    return dict(body=body, originalBytes=len(body), truncated=False, name='client-target.json')
+
+
+def preserve(workspace: Path, client, bucket: str, run_id: str, attempt: str, *,
+             include_arena=False, jp_client=False) -> dict:
     """Upload the immutable diagnostic and verify its complete R2 readback."""
     if not isinstance(run_id, str) or not _ID.fullmatch(run_id):
         raise ValueError('invalid Actions run ID')
     if not isinstance(attempt, str) or not _ID.fullmatch(attempt):
         raise ValueError('invalid Actions run attempt')
-    item = read_compile_failure(workspace, include_arena=include_arena)
+    item = read_jp_target(workspace) if jp_client else read_compile_failure(workspace, include_arena=include_arena)
     if item is None:
         return {'status': 'unavailable'}
     body = item['body']
     sha = hashlib.sha256(body).hexdigest()
-    key = f"diagnostics/global/{run_id}/{attempt}/{item['name']}"
+    region = 'jp' if jp_client else 'global'
+    key = f"diagnostics/{region}/{run_id}/{attempt}/{item['name']}"
     metadata = {'sha256': sha, 'original-bytes': str(item['originalBytes']),
                 'truncated': str(item['truncated']).lower()}
     client.put_object(Bucket=bucket, Key=key, Body=body, ContentLength=len(body),
@@ -155,14 +183,16 @@ def main(argv=None) -> int:
     parser.add_argument('--workspace', type=Path, required=True)
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--attempt', required=True)
-    parser.add_argument('--include-arena', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--include-arena', action='store_true')
+    mode.add_argument('--jp-client', action='store_true')
     args = parser.parse_args(argv)
     try:
         from tools.r2_state import PrivateS3Bucket
         private = PrivateS3Bucket.from_environment()
         result = preserve(args.workspace, private.client, private.bucket,
-                          args.run_id, args.attempt, include_arena=args.include_arena)
-        print(json.dumps(result, sort_keys=True))
+                          args.run_id, args.attempt, include_arena=args.include_arena, jp_client=args.jp_client)
+        print(json.dumps({'status': result['status']} if args.jp_client else result, sort_keys=True))
         return 0
     except Exception as error:
         # Even an exception string can contain a URL, private path, or credential.

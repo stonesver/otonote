@@ -1,6 +1,7 @@
 """Acquire a recommended JP client, verify it in isolation, then replace its seed."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -15,7 +16,7 @@ import zipfile
 
 from tools.global_remote_sync import file_hash, verify_apk_signature, write_json
 from tools.jp_client_profile import (ANCHOR_NAME, MAX_METADATA_BYTES, PROFILE_NAME,
-    derive_binding, validate_package)
+    NetworkBindingReviewRequired, derive_binding, validate_package)
 from tools.jp_phone_inputs import JP_APKSIG_SHA256, JP_APKSIG_URL, JP_CERTIFICATE_SHA256, JP_METADATA_SHA256
 from tools.jp_remote_sync import client_from_metadata
 from tools.resource_pipeline.adapters.global_public import (
@@ -132,6 +133,22 @@ def _extract_package(archive, apk_root):
     return package
 
 
+def _save_review_target(package, metadata, reason):
+    """Only a manual shadow supplies a fresh private directory outside the seed."""
+    directory = os.environ.get('OURNOTES_JP_REVIEW_DIR')
+    if not directory:
+        return
+    try:
+        target = dict(clientVersion=package['versionName'], versionCode=package['versionCode'],
+                      packageSetSha256=package['packageSetSha256'], metadataSha256=file_hash(metadata),
+                      reviewReason=reason)
+        with (Path(directory) / 'client-target.json').open('x', encoding='utf-8') as output:
+            json.dump(target, output, sort_keys=True)
+    except OSError:
+        # A diagnostic must never replace the original review failure.
+        return
+
+
 def prepare_client(archive, apksig, stage, *, anchor, expected_version, previous_code, retry=None):
     """All checks run against a temporary seed; no current state is changed."""
     from analysis.crypto.deobfuscate_paged_il2cpp_metadata import decode, read_sections
@@ -186,7 +203,11 @@ def prepare_client(archive, apksig, stage, *, anchor, expected_version, previous
     (stage/'unity-version.txt').write_text(SUPPORTED_UNITY+'\n')
     shutil.copyfile(anchor, stage/ANCHOR_NAME)
     version = package['versionName']
-    binding = derive_binding(stage/ANCHOR_NAME, metadata, version)
+    try:
+        binding = derive_binding(stage/ANCHOR_NAME, metadata, version)
+    except NetworkBindingReviewRequired as error:
+        _save_review_target(package, metadata, error.review_reason)
+        raise
     key, seed, _ = resolve_bundle_decoder(MetadataV39(metadata), version, profile=binding['decoderProfile'])
     samples = _verify_packaged_bundles(apk_root/'split_UnityDataAssetPack.apk', key, seed, decrypt_header)
     receipt = {'schemaVersion':2, 'region':'jp', 'status':'verified_seed',

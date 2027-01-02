@@ -29,7 +29,21 @@ XAPK 内的文件名和顺序可以改变，清单角色须唯一且齐全，未
 
 当旧绑定无法唯一匹配、受审配置格式错误或绑定无效时，运行回执标记
 `jp:client:unknown_client_contract:metadata`，Actions 摘要提示复核 NetworkConfig。
-核对签名版本和 metadata 摘要对应的受审配置，保留仍在使用的旧版绑定，再运行 shadow 验证。
+
+从默认分支手动运行 `content-r2.yml`，选择 `jp` 和 `shadow`，留空 `scheduled_for`。
+完整探测中，新包通过分包验签和版本检查后，若 NetworkConfig 仍需复核，宿主机会尝试
+将 `client-target.json` 写入私有桶的 `diagnostics/jp/<run_id>/<attempt>/` 并读回核对。
+记录只含客户端版本、构建号、分包集合和 metadata 的 SHA-256，以及复核原因。
+定时任务和自动晋级模式不保存该记录。旧基线自身校验失败时也不会生成新包记录。
+
+| `reviewReason` | 处理方法 |
+| --- | --- |
+| `unmatched` | 没有可用的精确配置，旧材料也无法唯一匹配。按记录中的版本与 metadata 摘要核对新版受审配置 |
+| `invalid_config` | 检查受审配置的 JSON 结构及是否有重复条目 |
+| `invalid_binding` | 绑定未通过校验，重新核对受审材料 |
+
+复核记录不能用作批准或成功回执。更新私有配置时保留仍在使用的旧版绑定，再运行
+`shadow` 验证。诊断写入或读回失败时，原探测仍失败，公开指针不变。
 
 未经核对的认证材料变化、metadata／Unity 结构不支持、HTTP 拒绝、维护或任何校验失败时停止，
 保留旧 seed 和公开内容。取得新包不等于内容生产完成。代理仅作用于允许的 Version

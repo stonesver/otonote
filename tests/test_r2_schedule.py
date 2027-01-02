@@ -157,6 +157,37 @@ class ScheduleTests(unittest.TestCase):
         self.assertIn('RUN_STEPS: ${{ toJSON(steps) }}', final)
         self.assertIn('tools.r2_run_record --status "$JOB_STATUS" --directory "$RUNNER_TEMP"', final)
 
+    def test_only_explicit_manual_jp_shadow_preserves_a_failed_client_target(self):
+        save = re.search(r'SAVE_JP_TARGET: \$\{\{ (.+) \}\}', self.text)[1]
+        manual = {'matrix.region': 'jp', 'github.event_name': 'workflow_dispatch',
+                  'inputs.mode': 'shadow', 'inputs.scheduled_for': ''}
+        self.assertTrue(expression(save, manual))
+        for field, value in [('matrix.region', 'global'), ('github.event_name', 'schedule'),
+                             ('inputs.mode', 'promote'), ('inputs.mode', 'auto'),
+                             ('inputs.scheduled_for', '2026-11-06T06:00:00Z')]:
+            with self.subTest(field=field, value=value):
+                self.assertFalse(expression(save, {**manual, field: value}))
+        probe = self.text.split('        id: production_gate\n')[1].split('      - name:')[0]
+        block = probe[probe.index('if [[ "$SAVE_JP_TARGET"'):probe.index('probe+=(--metadata')]
+        with tempfile.TemporaryDirectory() as root:
+            env_file = Path(root)/'env'
+            for directory, output, enabled in [(root + '/missing', env_file, False),
+                                               (root, root, False), (root, env_file, True)]:
+                command = 'set -euo pipefail\ncommon=(probe)\n' + block + 'echo "${common[@]}"'
+                result = subprocess.run(['bash', '-c', command], check=True, text=True, capture_output=True,
+                                        env=dict(os.environ, STABLE_ROOT=directory, GITHUB_ENV=str(output),
+                                                 SAVE_JP_TARGET='true'))
+                if enabled:
+                    path = env_file.read_text().strip().removeprefix('JP_REVIEW_DIR=')
+                    self.assertTrue(Path(path).is_dir())
+                    self.assertEqual(result.stdout.strip(), 'probe --env OURNOTES_JP_REVIEW_DIR=' + path)
+                else:
+                    self.assertEqual(result.stdout.strip(), 'probe')
+        upload = self.text.split('      - name: Preserve signed JP client review target privately')[1].split('      - name:')[0]
+        self.assertIn("failure() && env.SAVE_JP_TARGET == 'true' && steps.production_gate.outcome == 'failure'", upload)
+        self.assertIn('continue-on-error: true', upload)
+        self.assertIn('tools.r2_diagnostics --jp-client --workspace "$JP_REVIEW_DIR"', upload)
+
     def test_content_updates_have_no_archive_job(self):
         self.assertNotIn('  archive:\n', self.text)
         self.assertNotIn('CONTENT_ARCHIVE_ENABLED', self.text)

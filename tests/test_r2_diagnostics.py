@@ -1,4 +1,4 @@
-"""Private, bounded diagnostics for failed Global content compilation."""
+"""Private, bounded diagnostics for production failures."""
 
 import hashlib
 import io
@@ -138,6 +138,46 @@ class R2DiagnosticsTests(unittest.TestCase):
         self.journal.write_text(json.dumps({'status': 'failed', 'failedStep': 'verify-client',
                                             'runDirectory': str(self.run)}))
         self.assertIsNone(r2_diagnostics.read_compile_failure(self.workspace))
+
+    def test_jp_target_is_filtered_verified_and_never_printed(self):
+        target = dict(clientVersion='1.7.1', versionCode=10123, metadataSha256='a'*64,
+                      packageSetSha256='b'*64, reviewReason='unmatched')
+        (self.workspace/'client-target.json').write_text(json.dumps(dict(target, extra='private-marker')))
+        client = FakeClient()
+        output = io.StringIO()
+        with patch('tools.r2_state.PrivateS3Bucket.from_environment') as bucket, redirect_stdout(output):
+            bucket.return_value.client = client
+            bucket.return_value.bucket = 'private'
+            code = r2_diagnostics.main(['--jp-client', '--workspace', str(self.workspace),
+                                        '--run-id', '42', '--attempt', '2'])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output.getvalue()), {'status': 'stored'})
+        body, _ = client.objects['private', 'diagnostics/jp/42/2/client-target.json']
+        self.assertEqual(json.loads(body), target)
+        client.corrupt_readback = True
+        with self.assertRaisesRegex(ValueError, 'readback'):
+            r2_diagnostics.preserve(self.workspace, client, 'private', '42', '3', jp_client=True)
+
+    def test_jp_target_rejects_untrusted_fields_and_never_falls_back_to_a_log(self):
+        client = FakeClient()
+        self.log.write_bytes(b'old contents')
+        def preserve():
+            return r2_diagnostics.preserve(self.workspace, client, 'private', '42', '1', jp_client=True)
+
+        self.assertEqual(preserve(), {'status': 'unavailable'})
+        path = self.workspace/'client-target.json'
+        target = dict(clientVersion='1.7.1', versionCode=10123, metadataSha256='a'*64,
+                      packageSetSha256='b'*64, reviewReason='invalid_config')
+        for key, value in [('reviewReason', 'private-marker'), ('clientVersion', '1.7.1/path'),
+                           ('versionCode', True), ('metadataSha256', 'a'*63), ('packageSetSha256', None)]:
+            path.write_text(json.dumps({**target, key: value}))
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                preserve()
+        path.rename(self.workspace/'linked')
+        path.symlink_to(self.workspace/'linked')
+        with self.assertRaises(OSError):
+            preserve()
+        self.assertEqual(client.objects, {})
 
     def test_cli_never_prints_exception_message(self):
         output, errors = io.StringIO(), io.StringIO()

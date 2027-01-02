@@ -239,16 +239,79 @@ class RelocatedBindingTests(unittest.TestCase):
         return archive
 
     def test_new_client_intake_verifies_all_splits_and_three_actual_ciphertexts(self):
+        import os
         from tools import jp_client_upgrade as upgrade
         archive=self.make_archive();stage=self.root/'stage';stage.mkdir()
         jar=self.root/'apksig.jar';jar.write_bytes(b'fixture verifier')
-        with patch.object(upgrade,'JP_METADATA_SHA256',upgrade.file_hash(self.anchor)), \
+        review = self.root/'review'
+        review.mkdir()
+        with patch.dict(os.environ, {'OURNOTES_JP_REVIEW_DIR': str(review)}), \
+             patch.object(upgrade,'JP_METADATA_SHA256',upgrade.file_hash(self.anchor)), \
              patch.object(upgrade,'JP_APKSIG_SHA256',upgrade.file_hash(jar)), \
              patch.object(upgrade,'verify_apk_signature') as signature:
             result=upgrade.prepare_client(archive,jar,stage,anchor=self.anchor,expected_version='1.0.6',previous_code=10059)
         self.assertEqual(signature.call_count,3)
         self.assertEqual(len(result['verifiedBundleSamples']),3)
         self.assertEqual(result['binding']['networkIndices'],[2,0])
+        self.assertEqual(list(review.iterdir()), [])
+
+    def test_signed_client_review_keeps_only_target_identity_and_preserves_seed(self):
+        import os
+        from tools import jp_client_profile as profile, jp_client_upgrade as upgrade
+        self.metadata.write_bytes(metadata_fixture(relocated=True, rotate=True))
+        archive = self.make_archive(samples=0)
+        package = upgrade._extract_package(archive, self.root/'expected-apks')
+        target = dict(clientVersion='1.0.6', versionCode=10060, metadataSha256=upgrade.file_hash(self.metadata),
+                      packageSetSha256=package['packageSetSha256'])
+        invalid = json.dumps([dict(clientVersion='1.0.6', metadataSha256=target['metadataSha256'],
+                                   networkIndices=[99, 98])])
+        jar = self.root/'verifier'
+        jar.write_bytes(b'fixture')
+        seed = self.root/'seed'
+        seed.mkdir()
+        original = self.anchor.read_bytes()
+        (seed/'metadata.v39.dat').write_bytes(original)
+        (seed/profile.PROFILE_NAME).write_bytes(b'old receipt')
+        for reason, config in [('unmatched', ''), ('invalid_config', 'private-marker'), ('invalid_binding', invalid)]:
+            review = self.root/reason
+            review.mkdir()
+            with self.subTest(reason=reason), \
+                 patch.dict(os.environ, {'OURNOTES_JP_REVIEW_DIR': str(review), profile.NETWORK_BINDINGS_ENV: config}), \
+                 patch.object(upgrade, 'JP_METADATA_SHA256', upgrade.file_hash(self.anchor)), \
+                 patch.object(upgrade, 'JP_APKSIG_SHA256', upgrade.file_hash(jar)), \
+                 patch.object(upgrade, 'verify_apk_signature') as verify, \
+                 patch.object(upgrade, 'client_from_metadata') as client:
+                with self.assertRaises(profile.NetworkBindingReviewRequired):
+                    upgrade.upgrade_from_archive(seed, archive, jar, '1.0.6', 10059)
+                self.assertEqual(verify.call_count, 3)
+                client.assert_not_called()
+                self.assertEqual((seed/'metadata.v39.dat').read_bytes(), original)
+                self.assertEqual((seed/profile.PROFILE_NAME).read_bytes(), b'old receipt')
+                self.assertEqual(list(review.iterdir()), [review/'client-target.json'])
+                self.assertEqual(json.loads((review/'client-target.json').read_bytes()), dict(target, reviewReason=reason))
+
+    def test_review_is_optional_and_write_errors_cannot_mask_binding_failure(self):
+        import os
+        from contextlib import chdir
+        from tools import jp_client_profile as profile, jp_client_upgrade as upgrade
+        self.metadata.write_bytes(metadata_fixture(relocated=True, rotate=True))
+        archive = self.make_archive(samples=0)
+        jar = self.root/'verifier'
+        jar.write_bytes(b'fixture')
+        with chdir(self.root), patch.dict(os.environ, {profile.NETWORK_BINDINGS_ENV: ''}), \
+             patch.object(upgrade, 'JP_METADATA_SHA256', upgrade.file_hash(self.anchor)), \
+             patch.object(upgrade, 'JP_APKSIG_SHA256', upgrade.file_hash(jar)), \
+             patch.object(upgrade, 'verify_apk_signature'):
+            for name, destination in [('disabled', ''), ('not-a-directory', str(jar))]:
+                stage = self.root/name
+                stage.mkdir()
+                os.environ['OURNOTES_JP_REVIEW_DIR'] = destination
+                with self.subTest(name=name), self.assertRaisesRegex(
+                        profile.NetworkBindingReviewRequired, 'no unique new location'):
+                    upgrade.prepare_client(archive, jar, stage, anchor=self.anchor,
+                                           expected_version='1.0.6', previous_code=10059)
+                self.assertFalse((stage/profile.PROFILE_NAME).exists())
+        self.assertEqual(list(self.root.rglob('client-target.json')), [])
 
     def test_signed_retry_rechecks_every_split_and_the_live_version_before_install(self):
         import os
@@ -398,9 +461,12 @@ class RelocatedBindingTests(unittest.TestCase):
         package.assert_not_called()
 
     def test_intake_wrong_version_signer_and_failed_crypto_signature_leave_current_untouched(self):
+        import os
         from tools import jp_client_upgrade as upgrade
         from tools.jp_phone_inputs import JP_CERTIFICATE_SHA256
         jar=self.root/'verifier';jar.write_bytes(b'fixture')
+        review = self.root/'review'
+        review.mkdir()
         original=self.metadata.read_bytes()
         cases = [({'version':'1.0.5'}, 'package_mirror_lagging'),
                  ({'version':'1.0.7'}, 'package_version_mismatch'),
@@ -416,6 +482,7 @@ class RelocatedBindingTests(unittest.TestCase):
             archive=self.make_archive(**changes)
             stage=self.root/str(i);stage.mkdir()
             with self.subTest(i=i), patch.object(upgrade,'JP_METADATA_SHA256',upgrade.file_hash(self.anchor)), \
+                 patch.dict(os.environ, {'OURNOTES_JP_REVIEW_DIR': str(review)}), \
                  patch.object(upgrade,'JP_APKSIG_SHA256',upgrade.file_hash(jar)), \
                  patch('tools.resource_pipeline.package_intake.certificate_sha256_from_apk', return_value=certificate), \
                  patch('tools.global_remote_sync.subprocess.run', return_value=verifier):
@@ -423,6 +490,7 @@ class RelocatedBindingTests(unittest.TestCase):
                     upgrade.prepare_client(archive,jar,stage,anchor=self.anchor,expected_version='1.0.6',previous_code=10059)
                 self.assertEqual(caught.exception.reason_code, reason)
             self.assertEqual(self.metadata.read_bytes(),original)
+            self.assertEqual(list(review.iterdir()), [])
 
     def test_missing_duplicate_and_unknown_manifest_roles_fail_closed(self):
         from tools import jp_client_upgrade as upgrade
